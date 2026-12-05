@@ -67,7 +67,7 @@ public:
     // SampleMap and m_decodeQueue, and adjusts m_buffered to match.
     void adjustSampleStartTime(MediaSample& original, const MediaTime& offset);
 
-    bool reenqueueMediaForTime(const MediaTime&, bool isEnded = false);
+    bool reenqueueMediaForTime(const MediaTime&, bool isEnded = false, const MediaTime& decoderPreroll = MediaTime::zeroTime());
     MediaTime findSeekTimeForTargetTime(const MediaTime& targetTime, const MediaTime& negativeThreshold, const MediaTime& positiveThreshold);
     int64_t removeCodedFrames(const MediaTime& start, const MediaTime& end, const MediaTime& currentTime);
     PlatformTimeRanges removeSamples(const DecodeOrderSampleMap::MapType&, ASCIILiteral);

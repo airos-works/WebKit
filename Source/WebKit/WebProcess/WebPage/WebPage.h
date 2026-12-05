@@ -25,6 +25,10 @@
 
 #pragma once
 
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+#include "WebExtensionTabScriptExecution.h"
+#endif
+
 #include "APIObject.h"
 #include "MessageReceiver.h"
 #include "MessageSender.h"
@@ -192,6 +196,7 @@ struct NetworkInterceptionResolution;
 namespace WebCore {
 
 class AXIsolatedTree;
+class AccessibilityObject;
 class CachedPage;
 class CaptureDevice;
 class DocumentLoader;
@@ -964,6 +969,39 @@ public:
     bool suspendForProcessSwap();
 
     void sendSetWindowFrame(const WebCore::FloatRect&);
+#if PLATFORM(HAIKU)
+    // Pages [first, first + count) of the frame laid out for printInfo: one
+    // PDF (rasterScale 0), or 32-bit pictures of rasterScale pixels a point,
+    // one after the other, each pageSize. pageCount counts every page.
+    void drawPagesForPrintingHaiku(WebCore::FrameIdentifier, const PrintInfo&, uint32_t first, uint32_t count, float rasterScale, bool printBackgrounds,
+        CompletionHandler<void(std::optional<WebCore::SharedMemoryHandle>&&, uint32_t pageCount, WebCore::IntSize pageSize)>&&);
+    void setWindowFrameHaiku(const WebCore::FloatRect&);
+    const WebCore::FloatRect& windowFrameHaiku() const LIFETIME_BOUND { return m_windowFrameHaiku; }
+    // Picture in Picture (WebPageHaiku.cpp): the frames of the page's
+    // <video data-summit-pip=token>, in any frame, go to target (a
+    // flattened BMessage with the BMessenger "target", in hexadecimal),
+    // fitted into size.
+    void enterPictureInPictureHaiku(String&& token, String&& target, WebCore::IntSize);
+    void setPictureInPictureSizeHaiku(WebCore::IntSize);
+    void pictureInPictureCommandHaiku(String&& command);
+    void mediaRemoteCommandHaiku(String&& command);
+    void exitPictureInPictureHaiku();
+    void runBookmarkletHaiku(URL&&, WebCore::ScriptExecutionContextIdentifier, CompletionHandler<void(String&&)>&&);
+#endif
+#if PLATFORM(HAIKU) || (USE(SUMMIT) && USE(ATSPI))
+    // air/OS's screen reader, and Android's (summit#315) (WebPageAccessibilityHaiku.cpp, summit#226):
+    // the page's accessibility tree as JSON (enabled false turns it off),
+    // an action on one of its nodes, and a change WebCore reported.
+    void accessibilityTreeHaiku(bool enabled, CompletionHandler<void(String&&)>&&);
+    void accessibilityActionHaiku(uint64_t node, uint32_t action);
+    // What changed: the tree's shape (or anything else), one node, a node and
+    // its children, the focus, the focused field's caret, or only what a
+    // live region says.
+    enum class AccessibilityChangeHaiku : uint8_t { Tree, Node, Children, Focus, Caret, Announcement };
+    void accessibilityChangedHaiku(uint64_t node, AccessibilityChangeHaiku);
+    void accessibilityLiveRegionHaiku(WebCore::AccessibilityObject&, bool created);
+    void accessibilityAfterInspectorHaiku();
+#endif
 
     double textZoomFactor() const;
     void didSetTextZoomFactor(double);
@@ -1964,7 +2002,7 @@ public:
 #if ENABLE(WK_WEB_EXTENSIONS)
     WebExtensionControllerProxy* webExtensionControllerProxy() const
     {
-#if PLATFORM(COCOA)
+#if PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS)
         return m_webExtensionController.get();
 #else
         return nullptr;
@@ -2620,6 +2658,13 @@ private:
     void runJavaScript(WebFrame*, RunJavaScriptParameters&&, ContentWorldIdentifier, bool, CompletionHandler<void(RunJavaScriptResult&&)>&&);
     void runJavaScriptInFrameInScriptWorld(RunJavaScriptParameters&&, std::optional<WebCore::FrameIdentifier>, const ContentWorldData&, bool, CompletionHandler<void(RunJavaScriptResult&&)>&&);
     void clearContentWorld(ContentWorldIdentifier, CompletionHandler<void()>&&);
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    void waitForExtensionTabScript(WebExtensionContextIdentifier, ContentWorldIdentifier, const WebExtensionTabScriptTarget&, WebExtensionTabScriptRunAt, CompletionHandler<void(std::expected<WebExtensionTabScriptTarget, String>&&)>&&);
+    void executeExtensionTabScript(WebExtensionContextIdentifier, const ContentWorldData&, const WebExtensionTabScriptTarget&, const URL& authorizedURL, bool matchAboutBlank, const String& source, const URL& sourceURL, bool userGesture, CompletionHandler<void(WebExtensionTabScriptExecutionResult&&)>&&);
+    // scripting.insertCSS / removeCSS with frameIds or documentIds: the style
+    // sheets of one frame's document (WebCore has no frame-specific user sheets).
+    void changeExtensionTabStyleSheets(WebExtensionContextIdentifier, const WebExtensionTabScriptTarget&, const URL& authorizedURL, Vector<std::pair<String, URL>>&& styleSheets, bool authorLevel, bool remove, CompletionHandler<void(std::optional<String>&&)>&&);
+#endif
     void getAccessibilityTreeData(CompletionHandler<void(const std::optional<IPC::SharedBufferReference>&)>&&);
     void updateRenderingWithForcedRepaint(CompletionHandler<void()>&&);
     void takeSnapshot(std::optional<WebCore::FrameIdentifier> rootFrameID, WebCore::IntRect snapshotRect, WebCore::IntSize bitmapSize, SnapshotOptions, CompletionHandler<void(std::optional<ImageBufferBackendHandle>&&, WebCore::Headroom)>&&);
@@ -3179,8 +3224,28 @@ private:
 
     const Ref<WebUserContentController> m_userContentController;
 
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
-    const RefPtr<WebExtensionControllerProxy> m_webExtensionController;
+#if USE(SUMMIT)
+    WebCore::FloatRect m_windowFrameHaiku;
+    // A screen reader asked for the accessibility tree (summit#226).
+    bool m_accessibilityBridgeHaiku { false };
+    bool m_accessibilityEnabledByBridgeHaiku { false };
+    void sendAccessibilityChangesHaiku(bool tree);
+    HashSet<uint64_t> m_accessibilityDirtyNodesHaiku;
+    HashSet<uint64_t> m_accessibilityDirtyChildrenHaiku;
+    bool m_accessibilityFocusChangedHaiku { false };
+    bool m_accessibilityCaretMovedHaiku { false };
+    bool m_accessibilityTreeChangedHaiku { false };
+    bool m_accessibilityNodesQueuedHaiku { false };
+    bool m_accessibilityTreeQueuedHaiku { false };
+    Seconds m_accessibilityTreeCostHaiku;
+    uint64_t m_accessibilityFocusSentHaiku { 0 };
+    String m_accessibilityAnnouncementHaiku;
+    bool m_accessibilityAnnouncementAssertiveHaiku { false };
+    HashMap<uint64_t, String> m_accessibilityLiveRegionTextHaiku;
+#endif
+
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
+    RefPtr<WebExtensionControllerProxy> m_webExtensionController;
 #endif
 
     const UniqueRef<WebScreenOrientationManager> m_screenOrientationManager;

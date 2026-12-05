@@ -32,6 +32,7 @@
 #include "WebAutomationSessionMacros.h"
 #include "WebEventModifier.h"
 #include "WebPageProxy.h"
+#include <WebCore/Scrollbar.h>
 #include <optional>
 #include <wtf/glib/GRefPtr.h>
 #include <wtf/glib/GUniquePtr.h>
@@ -132,7 +133,21 @@ static void doMouseEvent(WebPageProxy& page, const WebCore::IntPoint& location, 
 static void doMotionEvent(WebPageProxy& page, const WebCore::IntPoint& location, uint32_t modifiers)
 {
     auto* view = page.wpeView();
-    GRefPtr<WPEEvent> event = adoptGRef(wpe_event_pointer_move_new(WPE_EVENT_POINTER_MOVE, view, WPE_INPUT_SOURCE_MOUSE, 0, static_cast<WPEModifiers>(modifiers), location.x(), location.y(), 0, 0));
+    double deltaX = 0;
+    double deltaY = 0;
+#if USE(SUMMIT)
+    // A mouse's moves carry how far it moved (movementX and movementY), as
+    // real ones do: from the last place WebDriver put the pointer in the view.
+    static GQuark lastLocationQuark = g_quark_from_static_string("summit-automation-pointer-location");
+    if (auto* last = static_cast<WebCore::IntPoint*>(g_object_get_qdata(G_OBJECT(view), lastLocationQuark))) {
+        deltaX = location.x() - last->x();
+        deltaY = location.y() - last->y();
+    }
+    g_object_set_qdata_full(G_OBJECT(view), lastLocationQuark, new WebCore::IntPoint(location), [](gpointer data) {
+        delete static_cast<WebCore::IntPoint*>(data);
+    });
+#endif
+    GRefPtr<WPEEvent> event = adoptGRef(wpe_event_pointer_move_new(WPE_EVENT_POINTER_MOVE, view, WPE_INPUT_SOURCE_MOUSE, 0, static_cast<WPEModifiers>(modifiers), location.x(), location.y(), deltaX, deltaY));
     wpe_view_event(view, event.get());
 }
 
@@ -488,7 +503,18 @@ void WebAutomationSession::platformSimulateWheelInteraction(WebPageProxy& page, 
 
 #if ENABLE(WPE_PLATFORM)
     auto* view = page.wpeView();
-    GRefPtr<WPEEvent> event = adoptGRef(wpe_event_scroll_new(view, WPE_INPUT_SOURCE_MOUSE, 0, static_cast<WPEModifiers>(0), delta.width(), delta.height(), false, false, locationInView.x(), locationInView.y()));
+    // A wheel action's delta is in CSS pixels, positive towards the end of the
+    // page. Sent as is, it was taken for that many wheel notches (each a line
+    // step of the view's size) with the sign the reverse of WPE's, where
+    // positive deltas scroll back: the page scrolled ~94 times too far the
+    // wrong way (Summit #306). Send the notches WebEventFactory scales back into
+    // the action's pixels: a discrete wheel scroll, which snaps at once as a
+    // mouse wheel does (and as air/OS sends wheel actions).
+    auto notches = [](int pixels, int viewSize) {
+        return pixels ? -static_cast<double>(pixels) / WebCore::Scrollbar::pixelsPerLineStep(viewSize) : 0.;
+    };
+    GRefPtr<WPEEvent> event = adoptGRef(wpe_event_scroll_new(view, WPE_INPUT_SOURCE_MOUSE, 0, static_cast<WPEModifiers>(0),
+        notches(delta.width(), wpe_view_get_width(view)), notches(delta.height(), wpe_view_get_height(view)), false, false, locationInView.x(), locationInView.y()));
     wpe_view_event(view, event.get());
 #endif
 }

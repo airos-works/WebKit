@@ -49,6 +49,15 @@ public:
     hb_position_t glyphWidth(hb_codepoint_t);
     void glyphWidths(unsigned count, const hb_codepoint_t* glyphs, unsigned glyphStride, hb_position_t* advances, unsigned advanceStride);
     void glyphExtents(hb_codepoint_t, hb_glyph_extents_t*);
+#if USE(SUMMIT)
+    // A subpixel font's glyph width, Skia's width without FreeType's scale
+    // rounding.
+    SkScalar exactWidthHaiku(const SkFont&, hb_codepoint_t, SkScalar width) const;
+    std::optional<SkScalar> verticalOriginYHaiku(const SkFont&, hb_codepoint_t) const;
+    // A glyph advance on the LayoutUnit grid (1/64 px), so that text split
+    // across boxes lands where the same text in one run does (#260).
+    static float layoutUnitAdvanceHaiku(float advance);
+#endif
 
     bool isColorBitmapFont() const { return m_isColorBitmapFont; }
 
@@ -63,6 +72,9 @@ private:
     HbUniquePtr<hb_font_t> m_font;
     SkFont m_scaledFont;
     bool m_isColorBitmapFont { false };
+#if USE(SUMMIT)
+    bool m_hasVerticalGlyphOrigins { false };
+#endif
 };
 
 } // namespace WebCore

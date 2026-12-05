@@ -1,0 +1,20 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.power (Summit #394): keeps the screen on as a playing video does.
+// https://developer.chrome.com/docs/extensions/reference/api/power
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIPower {
+
+    [RaisesStringException] void requestKeepAwake(DOMString level);
+    void releaseKeepAwake();
+    void reportActivity([Optional, CallbackHandler] function callback);
+    [ImplementedAs=levels] readonly attribute any Level;
+
+};

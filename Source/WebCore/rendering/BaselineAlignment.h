@@ -41,8 +41,10 @@ class RenderBox;
 // flex/grid to query a box's baseline outside any alignment context. They keep no per-context state, so
 // they live apart from the BaselineAlignmentState grouping machinery.
 struct BaselineAlignment {
+    static std::optional<LayoutUnit> lineBaselineForAlignment(const RenderBox&, ItemPosition);
     NODELETE static FontBaseline dominantBaseline(WritingMode);
     static WritingMode usedWritingModeForBaselineAlignment(LogicalBoxAxis alignmentContextAxis, WritingMode alignmentContainerWritingMode, WritingMode alignmentSubjectWritingMode);
+    static LayoutUnit synthesizedBaseline(LayoutUnit boxSize, FontBaseline, WritingMode, BoxAxis lineDirection);
     static LayoutUnit synthesizedBaseline(const RenderBox&, FontBaseline baselineType, WritingMode writingModeForSynthesis, BoxAxis lineDirection, BaselineSynthesisEdge);
     // How far below its line-over edge a box without baselines of its own has the given baseline.
     // https://drafts.csswg.org/css-inline-3/#baseline-synthesis-box

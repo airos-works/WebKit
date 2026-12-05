@@ -1,0 +1,7 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+[Conditional=WEBUSB, Exposed=Window, SecureContext]
+interface HIDInputReportEvent : Event {
+    [SameObject] readonly attribute HIDDevice device;
+    readonly attribute octet reportId;
+    [CachedAttribute] readonly attribute DataView data;
+};

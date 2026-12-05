@@ -39,6 +39,8 @@ class VM;
 
 namespace WebCore {
 
+class ScriptExecutionContext;
+
 class RTCEncodedFrame : public RefCounted<RTCEncodedFrame> {
 public:
     virtual ~RTCEncodedFrame() { }
@@ -51,10 +53,20 @@ public:
 
     uint64_t timestamp() const;
 
+    // True once the frame was written to a transform's writable, or its data
+    // buffer was detached: such a frame can no longer be copied.
+    bool isDetached() const;
+
     Ref<RTCRtpTransformableFrame> serialize();
 
 protected:
+    void readTiming(ScriptExecutionContext&, std::optional<DOMHighResTimeStamp>& receiveTime, std::optional<DOMHighResTimeStamp>& captureTime, std::optional<DOMHighResTimeStamp>& senderCaptureTimeOffset) const;
+    static void setTimingOptions(ScriptExecutionContext&, RTCRtpTransformableFrame&, std::optional<DOMHighResTimeStamp> receiveTime, std::optional<DOMHighResTimeStamp> captureTime, std::optional<DOMHighResTimeStamp> senderCaptureTimeOffset);
     explicit RTCEncodedFrame(Ref<RTCRtpTransformableFrame>&&);
+
+    // The frame is about to lose its platform frame: read what script may
+    // still ask for afterwards.
+    virtual void willBeConsumed() { }
 
     const Ref<RTCRtpTransformableFrame> m_frame;
     mutable RefPtr<JSC::ArrayBuffer> m_data;

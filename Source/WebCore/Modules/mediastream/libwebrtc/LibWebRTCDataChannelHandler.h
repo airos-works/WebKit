@@ -73,12 +73,12 @@ private:
     void OnMessage(const webrtc::DataBuffer&);
     void OnBufferedAmountChange(uint64_t);
 
-    void checkState();
-
     struct StateChange {
         RTCDataChannelState state;
         std::optional<webrtc::RTCError> error;
     };
+    StateChange currentState() const;
+    void checkState();
     using Message = Variant<StateChange, String, Ref<FragmentedSharedBuffer>>;
     using PendingMessages = Vector<Message>;
     void storeMessage(PendingMessages&, const webrtc::DataBuffer&);

@@ -28,6 +28,10 @@
 #include "config.h"
 #include "ToggleButtonAdwaita.h"
 
+#if PLATFORM(HAIKU) && USE(SKIA)
+#include "ControlLookHaiku.h"
+#endif
+
 #if USE(THEME_ADWAITA)
 
 #include "ColorBlending.h"
@@ -43,6 +47,16 @@ ToggleButtonAdwaita::ToggleButtonAdwaita(ControlPart& part, ControlFactoryAdwait
 
 void ToggleButtonAdwaita::draw(GraphicsContext& graphicsContext, const FloatRoundedRect& borderRect, float deviceScaleFactor, const ControlStyle& style)
 {
+    if (m_owningPart.get()->type() == StyleAppearance::Switch) {
+        drawSwitch(graphicsContext, borderRect, deviceScaleFactor, style);
+        return;
+    }
+#if PLATFORM(HAIKU) && USE(SKIA)
+    // As Haiku applications draw them (#114).
+    if (paintControlLookHaiku(graphicsContext, m_owningPart.get()->type() == StyleAppearance::Checkbox ? ControlLookPartHaiku::Checkbox : ControlLookPartHaiku::Radio,
+        borderRect.rect(), deviceScaleFactor, style))
+        return;
+#endif
     if (m_owningPart.get()->type() == StyleAppearance::Checkbox)
         drawCheckbox(graphicsContext, borderRect, deviceScaleFactor, style);
     else
@@ -209,6 +223,58 @@ void ToggleButtonAdwaita::drawRadio(GraphicsContext& graphicsContext, const Floa
         Adwaita::paintFocus(graphicsContext, borderRect.rect(), toggleFocusOffset, focusColor(accentColor), Adwaita::PaintRounded::Yes);
 
     if (!style.states.contains(ControlStyle::State::Enabled))
+        graphicsContext.endTransparencyLayer();
+}
+
+// <input type=checkbox switch> (Summit #147): a rounded track, in the accent
+// colour when on, with a round white thumb at its end; as Safari draws it.
+void ToggleButtonAdwaita::drawSwitch(GraphicsContext& graphicsContext, const FloatRoundedRect& borderRect, float /*deviceScaleFactor*/, const ControlStyle& style)
+{
+    GraphicsContextStateSaver stateSaver(graphicsContext);
+    FloatRect track = borderRect.rect();
+    if (track.width() < track.height() * 1.5f) {
+        float height = track.width() / 1.8f;
+        track.move(0, (track.height() - height) / 2);
+        track.setHeight(height);
+    }
+    bool dark = style.states.contains(ControlStyle::State::DarkAppearance);
+    bool on = style.states.contains(ControlStyle::State::Checked);
+    bool enabled = style.states.contains(ControlStyle::State::Enabled);
+    if (!enabled)
+        graphicsContext.beginTransparencyLayer(disabledOpacity);
+
+    float radius = track.height() / 2;
+    Color accentColor = this->accentColor(style);
+    Color offColor = dark ? Color(SRGBA<uint8_t> { 255, 255, 255, 38 }) : Color(SRGBA<uint8_t> { 0, 0, 0, 38 });
+    Color trackColor = on ? accentColor : offColor;
+    if (style.states.contains(ControlStyle::State::Hovered) && enabled)
+        trackColor = blendSourceOver(trackColor, Color(dark ? Color::white : Color::black).colorWithAlphaMultipliedBy(0.08));
+    Path path;
+    path.addRoundedRect(track, FloatSize(radius, radius));
+    graphicsContext.setFillRule(WindRule::NonZero);
+    graphicsContext.setFillColor(trackColor);
+    graphicsContext.fillPath(path);
+
+    float inset = std::max(1.0f, track.height() * 0.1f);
+    float thumbSize = track.height() - 2 * inset;
+    FloatRect thumb(track.x() + inset, track.y() + inset, thumbSize, thumbSize);
+    bool leftToRight = !style.states.contains(ControlStyle::State::InlineFlippedWritingMode);
+    if (on == leftToRight)
+        thumb.setX(track.maxX() - inset - thumbSize);
+    path.clear();
+    path.addEllipseInRect(thumb);
+    graphicsContext.setFillColor(Color(SRGBA<uint8_t> { 0, 0, 0, 40 }));
+    graphicsContext.save();
+    graphicsContext.translate(0, std::max(0.5f, thumbSize * 0.04f));
+    graphicsContext.fillPath(path);
+    graphicsContext.restore();
+    graphicsContext.setFillColor(Color::white);
+    graphicsContext.fillPath(path);
+
+    if (style.states.contains(ControlStyle::State::Focused))
+        Adwaita::paintFocus(graphicsContext, track, toggleFocusOffset, focusColor(accentColor));
+
+    if (!enabled)
         graphicsContext.endTransparencyLayer();
 }
 

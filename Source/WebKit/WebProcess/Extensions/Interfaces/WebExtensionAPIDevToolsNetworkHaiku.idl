@@ -1,0 +1,13 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPIDevToolsNetworkHaiku {
+    [NeedsPageIdentifier] void getHAR([Optional, CallbackHandler] function callback);
+
+    readonly attribute WebExtensionAPIEvent onNavigated;
+    readonly attribute WebExtensionAPIEvent onRequestFinished;
+};

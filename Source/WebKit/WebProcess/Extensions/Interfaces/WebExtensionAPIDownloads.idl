@@ -1,0 +1,38 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPIDownloads {
+
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumState] readonly attribute any State;
+    [Platform=SUMMIT, ImplementedAs=enumDangerType] readonly attribute any DangerType;
+    [Platform=SUMMIT, ImplementedAs=enumInterruptReason] readonly attribute any InterruptReason;
+    [Platform=SUMMIT, ImplementedAs=enumFilenameConflictAction] readonly attribute any FilenameConflictAction;
+    [Platform=SUMMIT, ImplementedAs=enumHttpMethod] readonly attribute any HttpMethod;
+    // The calling page starts the transfer, so its blob: URLs resolve in the network process.
+    [RaisesStringException, NeedsPageIdentifier] void download([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void search([JSONValue] any query, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void cancel(double downloadId, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void erase([JSONValue] any query, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void open(double downloadId, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void pause(double downloadId, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void resume(double downloadId, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeFile(double downloadId, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void acceptDanger(double downloadId, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void setUiOptions([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getFileIcon(double downloadId, [Optional, JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void show(double downloadId, [Optional, CallbackHandler] function callback);
+    void showDefaultFolder([Optional, CallbackHandler] function callback);
+    // Chrome's older setUiOptions, and drag (refused: see the implementation).
+    void setShelfEnabled(boolean enabled, [Optional, CallbackHandler] function callback);
+    void drag(double downloadId, [Optional, CallbackHandler] function callback);
+
+    readonly attribute WebExtensionAPIEvent onCreated;
+    readonly attribute WebExtensionAPIEvent onChanged;
+    readonly attribute WebExtensionAPIEvent onErased;
+    readonly attribute WebExtensionAPIEvent onDeterminingFilename;
+};

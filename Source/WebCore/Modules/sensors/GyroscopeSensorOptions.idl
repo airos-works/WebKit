@@ -1,0 +1,12 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// https://w3c.github.io/gyroscope/#dictdef-gyroscopesensoroptions
+[
+    Conditional=GENERIC_SENSORS
+] enum GyroscopeLocalCoordinateSystem { "device", "screen" };
+
+[
+    Conditional=GENERIC_SENSORS
+] dictionary GyroscopeSensorOptions : SensorOptions {
+    GyroscopeLocalCoordinateSystem referenceFrame = "device";
+};

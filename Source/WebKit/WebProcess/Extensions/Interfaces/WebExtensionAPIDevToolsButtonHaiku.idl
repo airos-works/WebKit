@@ -1,0 +1,12 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// A panel's status bar button (ExtensionPanel.createStatusBarButton).
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPIDevToolsButtonHaiku {
+    [ProcessArgumentsLeftToRight, RaisesStringException, NeedsPageIdentifier] void update([Optional] DOMString iconPath, [Optional] DOMString tooltipText, [Optional] boolean disabled);
+    readonly attribute WebExtensionAPIEvent onClicked;
+};

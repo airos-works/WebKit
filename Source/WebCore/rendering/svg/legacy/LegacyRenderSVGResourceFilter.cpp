@@ -39,6 +39,17 @@
 #include "Settings.h"
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
+#if USE(SUMMIT)
+#include "SVGFEGaussianBlurElement.h"
+#include "SVGFilterPrimitiveStandardAttributes.h"
+#include "Chrome.h"
+#include "ChromeClient.h"
+#include "ElementChildIteratorInlines.h"
+#include "Page.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#endif
 
 namespace WebCore {
 
@@ -125,6 +136,40 @@ auto LegacyRenderSVGResourceFilter::applyResource(RenderElement& renderer, const
 
     // Determine scale factor for filter. The size of intermediate ImageBuffers shouldn't be bigger than kMaxFilterSize.
     ImageBuffer::sizeNeedsClamping(filterData->sourceImageRect.size(), filterScale);
+
+#if USE(SUMMIT)
+    // A filter whose result is a wide Gaussian blur is smooth however fine
+    // the grid it is worked out on, so it is worked out on one where the
+    // blur is 8 pixels and drawn scaled up. Next.js's blurred picture
+    // placeholder (a 320x200 SVG ending in feGaussianBlur stdDeviation=20,
+    // the background of every <img placeholder="blur">) covering a 1121x631
+    // picture at 175 % blurred 1962x1104 pixels with a deviation of 120 on
+    // the main thread when the picture's tile was recorded: 100-360 ms for
+    // each picture of rockstargames.com/VI's gallery that came into view.
+    // SUMMIT_SVG_BLUR_FILTER_SCALE=0 works every filter out at full size.
+    static const bool reducesBlurredFilters = [] {
+        const char* value = getenv("SUMMIT_SVG_BLUR_FILTER_SCALE");
+        return !value || value[0] != '0' || value[1];
+    }();
+    // Only in an SVG document drawn as a picture (a background, an <img>):
+    // there the result is scaled like any picture, while the edges of a
+    // filter region in a page's own SVG could move by a pixel.
+    RefPtr page = renderer.document().page();
+    if (reducesBlurredFilters && page && page->chrome().client().isSVGImageChromeClient()
+        && filterElement->primitiveUnits() == SVGUnitTypes::SVG_UNIT_TYPE_USERSPACEONUSE) {
+        RefPtr<SVGFilterPrimitiveStandardAttributes> lastPrimitive;
+        for (Ref primitive : childrenOfType<SVGFilterPrimitiveStandardAttributes>(filterElement.get()))
+            lastPrimitive = WTF::move(primitive);
+        if (RefPtr blur = dynamicDowncast<SVGFEGaussianBlurElement>(lastPrimitive)) {
+            float deviationX = blur->stdDeviationX() * filterScale.width();
+            float deviationY = blur->stdDeviationY() * filterScale.height();
+            constexpr float smoothDeviation = 8;
+            float deviation = std::min(deviationX, deviationY);
+            if (std::isfinite(deviation) && deviation > smoothDeviation)
+                filterScale.scale(std::max(smoothDeviation / deviation, 1.0f / 16));
+        }
+    }
+#endif
 
     auto preferredFilterModes = protect(renderer.page())->preferredFilterRenderingModes(*context);
     auto renderingOptions(renderer.settings().showDebugBorders() ? std::make_optional(FilterRenderingOption::ShowDebugOverlay) : std::nullopt);

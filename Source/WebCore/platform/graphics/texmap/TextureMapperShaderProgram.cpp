@@ -21,6 +21,9 @@
 
 #include "config.h"
 #include "TextureMapperShaderProgram.h"
+#if USE(SUMMIT)
+#include "GLContext.h"
+#endif
 
 #if USE(TEXTURE_MAPPER)
 
@@ -135,13 +138,16 @@ static const char* vertexTemplateCommon =
                 // Calculate the 2D direction from the center to the vertex in the viewport space (homogeneous coordinates).
                 // Subtract after the reduction to common denominator, centerInViewportCoordinates.w * v_nonProjectedPosition.w.
                 vec2 direction = v_nonProjectedPosition.xy * centerInViewportCoordinates.w - centerInViewportCoordinates.xy * v_nonProjectedPosition.w;
-                if (length(direction) > 0.) {
-                    float oldDistance = distance(v_nonProjectedPosition.xyz, centerInViewportCoordinates.xyz);
-                    // Move the vertex toward the direction from the center to the vertex.
-                    v_nonProjectedPosition += vec4(normalize(direction) * antialiasInflationDistance * v_nonProjectedPosition.w, 0., 0.);
-                    float newDistance = distance(v_nonProjectedPosition.xyz, centerInViewportCoordinates.xyz);
-                    // Move v_texCoord based on 3D distance inflation ratio.
-                    v_texCoord += normalize(position - center) * (newDistance - oldDistance) / oldDistance;
+                // Extrapolate along the same center-to-corner vector in both
+                // spaces. Choose the local fraction that moves the projected
+                // vertex one pixel, accounting for the change in w.
+                vec4 radial = v_nonProjectedPosition - centerInViewportCoordinates;
+                float w = v_nonProjectedPosition.w;
+                float divisor = length(direction) - antialiasInflationDistance * w * radial.w;
+                if (w > 0. && centerInViewportCoordinates.w > 0. && divisor > 0.) {
+                    float fraction = antialiasInflationDistance * w * w / divisor;
+                    v_nonProjectedPosition += radial * fraction;
+                    v_texCoord += (position - center) * fraction;
                 }
                 v_antialias = 0.;
             }
@@ -227,9 +233,15 @@ static const char* fragmentTemplateHeaderCommonVariables =
         uniform mat4 u_textureSpaceMatrix;
         uniform mat4 u_textureColorSpaceMatrix;
     )
+    "\n"
+    // Antialiased draws calculate transformed texture coordinates in the
+    // fragment shader. Keep the matrix precision through the texture lookup.
+    GLSL_DIRECTIVE(ifndef ENABLE_Antialiasing)
     STRINGIFY(
         precision mediump float;
-    );
+    )
+    "\n"
+    GLSL_DIRECTIVE(endif);
 
 // Input/output variables definition for both OpenGL ES < 3.2.
 static const char* fragmentTemplateLT320Vars =
@@ -381,6 +393,8 @@ static const char* fragmentTemplateCommon =
         }
 
         void applyTextureRGB(inout vec4 color, vec2 texCoord) { color = u_textureColorSpaceMatrix * texture2D(s_sampler, texCoord); }
+        void applyTextureRGBIdentity(inout vec4 color, vec2 texCoord) { color = texture2D(s_sampler, texCoord); }
+        void applyTextureBGRA(inout vec4 color, vec2 texCoord) { color = texture2D(s_sampler, texCoord).bgra; }
 
         void applyPremultiply(inout vec4 color) { color = vec4(color.rgb * color.a, color.a); }
 
@@ -501,6 +515,13 @@ static const char* fragmentTemplateCommon =
             color = texture2D(s_sampler, coord);
         }
 
+        vec2 mirrorBlurCoord(vec2 coord, vec2 low, vec2 high)
+        {
+            vec2 origin = low - u_texelSize * 0.5;
+            vec2 extent = high - low + u_texelSize;
+            return clamp(origin + extent - abs(mod(coord - origin, 2.0 * extent) - extent), low, high);
+        }
+
         void applyBlurFilter(inout vec4 color, vec2 texCoord)
         {
             vec2 step = u_blurDirection * u_texelSize;
@@ -511,8 +532,8 @@ static const char* fragmentTemplateCommon =
 
             for (int i = 1; i < GaussianKernelHalfSize; i++) {
                 vec2 offset = step * u_gaussianKernelOffset[i];
-                total += texture2D(s_sampler, clamp(texCoord + offset, min, max)) * u_gaussianKernel[i];
-                total += texture2D(s_sampler, clamp(texCoord - offset, min, max)) * u_gaussianKernel[i];
+                total += texture2D(s_sampler, blurCoord(texCoord + offset, min, max)) * u_gaussianKernel[i];
+                total += texture2D(s_sampler, blurCoord(texCoord - offset, min, max)) * u_gaussianKernel[i];
             }
 
             color = total;
@@ -575,10 +596,14 @@ static const char* fragmentTemplateCommon =
             return clamp(0.5 - d, 0.0, 1.0);
         }
 
-        float roundedRectCoverage(highp vec2 p, highp vec4 bounds, highp vec2 topLeftRadii, highp vec2 topRightRadii, highp vec2 bottomLeftRadii, highp vec2 bottomRightRadii)
+        float roundedRectCoverage(highp vec2 p, highp vec4 bounds, highp vec2 topLeftRadii, highp vec2 topRightRadii, highp vec2 bottomLeftRadii, highp vec2 bottomRightRadii, highp float localUnitsPerPixel)
         {
-            if (p.x < bounds.x || p.y < bounds.y || p.x >= bounds.z || p.y >= bounds.w)
+            // The straight sides get a one pixel wide coverage ramp like the corners, so that a rotated
+            // clip has smooth edges (in device pixels: pixel centres of an axis-aligned clip stay 0 or 1).
+            highp float edgeDistance = min(min(p.x - bounds.x, bounds.z - p.x), min(p.y - bounds.y, bounds.w - p.y)) / localUnitsPerPixel;
+            if (edgeDistance <= -0.5)
                 return 0.0;
+            float edgeCoverage = clamp(edgeDistance + 0.5, 0.0, 1.0);
 
             highp vec2 topLeftCenter = bounds.xy + topLeftRadii;
             highp vec2 topRightCenter = bounds.zy + (topRightRadii * vec2(-1, 1));
@@ -586,18 +611,18 @@ static const char* fragmentTemplateCommon =
             highp vec2 bottomRightCenter = bounds.zw + (bottomRightRadii * vec2(-1, -1));
 
             if (p.x < topLeftCenter.x && p.y < topLeftCenter.y)
-                return ellipsisCoverage(p, topLeftCenter, topLeftRadii);
+                return min(edgeCoverage, ellipsisCoverage(p, topLeftCenter, topLeftRadii));
 
             if (p.x > topRightCenter.x && p.y < topRightCenter.y)
-                return ellipsisCoverage(p, topRightCenter, topRightRadii);
+                return min(edgeCoverage, ellipsisCoverage(p, topRightCenter, topRightRadii));
 
             if (p.x < bottomLeftCenter.x && p.y > bottomLeftCenter.y)
-                return ellipsisCoverage(p, bottomLeftCenter, bottomLeftRadii);
+                return min(edgeCoverage, ellipsisCoverage(p, bottomLeftCenter, bottomLeftRadii));
 
             if (p.x > bottomRightCenter.x && p.y > bottomRightCenter.y)
-                return ellipsisCoverage(p, bottomRightCenter, bottomRightRadii);
+                return min(edgeCoverage, ellipsisCoverage(p, bottomRightCenter, bottomRightRadii));
 
-            return 1.0;
+            return edgeCoverage;
         }
 
         void applyRoundedRectClip(inout vec4 color)
@@ -629,7 +654,8 @@ static const char* fragmentTemplateCommon =
                 highp vec2 topRightRadii = u_roundedRect[(rectIndex * 3) + 1].zw;
                 highp vec2 bottomLeftRadii = u_roundedRect[(rectIndex * 3) + 2].xy;
                 highp vec2 bottomRightRadii = u_roundedRect[(rectIndex * 3) + 2].zw;
-                float coverage = roundedRectCoverage(fragCoord.xy, bounds, topLeftRadii, topRightRadii, bottomLeftRadii, bottomRightRadii);
+                highp float localUnitsPerPixel = max(length(u_roundedRectInverseTransformMatrix[rectIndex][0].xy), 0.000001);
+                float coverage = roundedRectCoverage(fragCoord.xy, bounds, topLeftRadii, topRightRadii, bottomLeftRadii, bottomRightRadii, localUnitsPerPixel);
 
                 // Pixels outside the rect have coverage 0.0.
                 // Pixels inside the rect have coverage 1.0.
@@ -697,6 +723,14 @@ Ref<TextureMapperShaderProgram> TextureMapperShaderProgram::create(TextureMapper
 
     StringBuilder optionsApplierBuilder;
     SET_APPLIER_FROM_OPTIONS(TextureRGB);
+#if USE(SUMMIT)
+    if (options.contains(TextureMapperShaderProgram::TextureRGB)) {
+        if (options.contains(TextureMapperShaderProgram::TextureBGRA))
+            optionsApplierBuilder.append("#undef applyTextureRGBIfNeeded\n#define applyTextureRGBIfNeeded applyTextureBGRA\n"_s);
+        else if (options.contains(TextureMapperShaderProgram::TextureRGBIdentity))
+            optionsApplierBuilder.append("#undef applyTextureRGBIfNeeded\n#define applyTextureRGBIfNeeded applyTextureRGBIdentity\n"_s);
+    }
+#endif
     SET_APPLIER_FROM_OPTIONS(TextureYUV);
     SET_APPLIER_FROM_OPTIONS(TextureYUVA);
     SET_APPLIER_FROM_OPTIONS(TextureNV12);
@@ -756,6 +790,9 @@ Ref<TextureMapperShaderProgram> TextureMapperShaderProgram::create(TextureMapper
         fragmentShaderBuilder.append(unsafeSpan(GLSL_DIRECTIVE(define GaussianKernelHalfSize u_gaussianKernelHalfSize)));
     else
         fragmentShaderBuilder.append(unsafeSpan(GLSL_DIRECTIVE(define GaussianKernelHalfSize GAUSSIAN_KERNEL_MAX_HALF_SIZE)));
+
+    fragmentShaderBuilder.append(options.contains(TextureMapperShaderProgram::MirrorBlurEdges)
+        ? "#define blurCoord mirrorBlurCoord\n"_s : "#define blurCoord clamp\n"_s);
 
     // Append the common header.
     fragmentShaderBuilder.append(unsafeSpan(fragmentTemplateHeaderCommon));
@@ -818,6 +855,9 @@ static UTF8CString getProgramLog(GLuint program)
 
 TextureMapperShaderProgram::TextureMapperShaderProgram(const String& vertex, const String& fragment)
 {
+#if USE(SUMMIT)
+    m_contextState = GLContext::currentState();
+#endif
     m_vertexShader = glCreateShader(GL_VERTEX_SHADER);
     {
         auto vertexCString = makeUTF8CString(vertex);
@@ -851,6 +891,10 @@ TextureMapperShaderProgram::TextureMapperShaderProgram(const String& vertex, con
 
 TextureMapperShaderProgram::~TextureMapperShaderProgram()
 {
+#if USE(SUMMIT)
+    if (m_contextState && !m_contextState->canDeleteResources())
+        return;
+#endif
     if (!m_id)
         return;
 

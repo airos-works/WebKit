@@ -1,0 +1,22 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.system.storage: the computer's volumes.
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPISystemStorage {
+
+    void getInfo([Optional, CallbackHandler] function callback);
+    void ejectDevice(DOMString id, [Optional, CallbackHandler] function callback);
+    void getAvailableCapacity(DOMString id, [Optional, CallbackHandler] function callback);
+    [ImplementedAs=storageUnitTypes] readonly attribute any StorageUnitType;
+    [ImplementedAs=ejectDeviceResultCodes] readonly attribute any EjectDeviceResultCode;
+    readonly attribute WebExtensionAPIEvent onAttached;
+    readonly attribute WebExtensionAPIEvent onDetached;
+
+};

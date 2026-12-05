@@ -33,6 +33,7 @@
 #include "Document.h"
 #include "Element.h"
 #include "FrameSelection.h"
+#include "HTMLNames.h"
 #include "HTMLSlotElement.h"
 #include "LayoutState.h"
 #include "LayoutTreeBuilder.h"
@@ -64,6 +65,8 @@
 #include "StyleTreeResolver.h"
 #include "TextManipulationController.h"
 #include <wtf/Scope.h>
+#include <wtf/WallTime.h>
+#include <wtf/text/StringBuilder.h>
 #include <wtf/SystemTracing.h>
 
 #if ENABLE(CONTENT_CHANGE_OBSERVER)
@@ -150,6 +153,44 @@ void RenderTreeUpdater::commit(std::unique_ptr<Style::Update> styleUpdate)
     m_styleUpdate = nullptr;
 }
 
+#if USE(SUMMIT)
+// SUMMIT_REBUILD_TRACE=<renderers>: report renderer subtrees of at least that many
+// renderers that are torn down to be built again, and why.
+static unsigned summitRebuildTraceThreshold()
+{
+    static unsigned threshold = [] {
+        const char* value = getenv("SUMMIT_REBUILD_TRACE");
+        return value && *value ? static_cast<unsigned>(atoi(value)) : 0u;
+    }();
+    return threshold;
+}
+
+static String summitRebuildDescription(const Element& element)
+{
+    StringBuilder builder;
+    builder.append(element.localName());
+    if (element.hasID())
+        builder.append('#', element.getIdAttribute());
+    auto& classNames = element.getAttribute(HTMLNames::classAttr);
+    if (!classNames.isEmpty())
+        builder.append('.', StringView(classNames.string()).left(28));
+    if (auto* renderer = element.renderer())
+        builder.append('[', renderer->renderName(), ']');
+    return builder.toString();
+}
+
+static unsigned summitRendererCount(const Element& element)
+{
+    auto* renderer = element.renderer();
+    if (!renderer)
+        return 0;
+    unsigned count = 0;
+    for (const RenderObject* descendant = renderer; descendant; descendant = descendant->nextInPreOrder(renderer))
+        ++count;
+    return count;
+}
+#endif
+
 void RenderTreeUpdater::updateRebuildRoots()
 {
     auto findNewRebuildRoot = [&](auto& root) -> RefPtr<Element> {
@@ -172,6 +213,16 @@ void RenderTreeUpdater::updateRebuildRoots()
                 return false;
             return rootRenderer && rootRenderer->isInFlow() && !rootRenderer->isInline();
         };
+#if USE(SUMMIT)
+        if (summitRebuildTraceThreshold()) {
+            const char* reason = isInsideAnonymousFlexItemWithSiblings() ? "anonymous-flex-item" : isBlockInInline() ? "block-in-inline" : RenderTreeBuilder::isRebuildRootForChildren(*renderingAncestor->renderer()) ? "ruby" : nullptr;
+            if (reason) {
+                auto count = summitRendererCount(*renderingAncestor);
+                if (count >= summitRebuildTraceThreshold())
+                    WTFLogAlways("Summit rebuild: %s rebuilds %s (%u renderers) for %s\n", reason, makeUTF8CString(summitRebuildDescription(*renderingAncestor)).legacyCStringPointer(), count, makeUTF8CString(summitRebuildDescription(root)).legacyCStringPointer());
+            }
+        }
+#endif
         if (isInsideAnonymousFlexItemWithSiblings() || isBlockInInline() || RenderTreeBuilder::isRebuildRootForChildren(*renderingAncestor->renderer()))
             return renderingAncestor;
         return nullptr;
@@ -450,6 +501,16 @@ void RenderTreeUpdater::updateElementRenderer(Element& element, const Style::Ele
     }();
 
     if (shouldTearDownRenderers) {
+#if USE(SUMMIT)
+        if (summitRebuildTraceThreshold()) {
+            auto count = summitRendererCount(element);
+            if (count >= summitRebuildTraceThreshold()) {
+                auto* oldStyle = element.renderOrDisplayContentsStyle();
+                WTFLogAlways("Summit rebuild: renderer change tears down %s (%u renderers) display %s at %.0f\n", makeUTF8CString(summitRebuildDescription(element)).legacyCStringPointer(), count,
+                    !oldStyle ? "no-style" : oldStyle->display() == elementUpdate.style->display() ? "same" : "changed", WallTime::now().secondsSinceEpoch().milliseconds());
+            }
+        }
+#endif
         if (!element.renderer()) {
             // We may be tearing down a descendant renderer cached in renderTreePosition.
             renderTreePosition().invalidateNextSibling();
@@ -768,6 +829,14 @@ void RenderTreeUpdater::tearDownRenderersAfterSlotChange(Element& host)
     if (!host.renderer() && !host.hasDisplayContents())
         return;
 
+#if USE(SUMMIT)
+    if (summitRebuildTraceThreshold()) {
+        unsigned count = summitRendererCount(host);
+        if (count >= summitRebuildTraceThreshold())
+            WTFLogAlways("Summit rebuild: slot change tears down what %s holds (%u renderers)\n", makeUTF8CString(summitRebuildDescription(host)).legacyCStringPointer(), count);
+    }
+#endif
+
     RenderTreeBuilder builder(*view);
 
     tearDownDescendantRenderers(host, TeardownType::RendererUpdate, builder);
@@ -908,6 +977,13 @@ template<RenderTreeUpdater::TeardownScope scope>
 void RenderTreeUpdater::tearDownRenderersInternal(Element& root, TeardownType teardownType, RenderTreeBuilder& builder)
 {
     Vector<Element*, 30> teardownStack;
+#if USE(SUMMIT)
+    if (summitRebuildTraceThreshold() && teardownType != TeardownType::RendererUpdate && teardownType != TeardownType::RendererUpdateCancelingAnimations) {
+        auto count = summitRendererCount(root);
+        if (count >= summitRebuildTraceThreshold())
+            WTFLogAlways("Summit rebuild: teardown %d of %s (%u renderers)\n", static_cast<int>(teardownType), makeUTF8CString(summitRebuildDescription(root)).legacyCStringPointer(), count);
+    }
+#endif
 
     auto push = [&](Element& element) {
         if constexpr (scope == TeardownScope::DescendantsOnly) {

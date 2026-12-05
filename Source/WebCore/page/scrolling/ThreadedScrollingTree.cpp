@@ -37,6 +37,7 @@
 #include "ScrollingTreeNode.h"
 #include "ScrollingTreeOverflowScrollProxyNode.h"
 #include "ScrollingTreeScrollingNode.h"
+#include <wtf/NeverDestroyed.h>
 #include <wtf/RunLoop.h>
 #include <wtf/SetForScope.h>
 #include <wtf/SystemTracing.h>
@@ -114,6 +115,9 @@ void ThreadedScrollingTree::willSendEventToMainThread(const PlatformWheelEvent&)
 void ThreadedScrollingTree::waitForEventToBeProcessedByMainThread(const PlatformWheelEvent& wheelEvent)
 {
     ASSERT(ScrollingThread::isCurrentThread());
+#if USE(SUMMIT)
+    ScrollingTraceScopeHaiku traceScope("waiting for the main thread to take a wheel event");
+#endif
 
     if (!wheelEvent.isGestureStart())
         return;
@@ -272,6 +276,9 @@ void ThreadedScrollingTree::scrollingTreeNodeDidScroll(ScrollingTreeScrollingNod
     }
 
     LOG_WITH_STREAM(Scrolling, stream << "ThreadedScrollingTree::scrollingTreeNodeDidScroll " << node.scrollingNodeID() << " to " << scrollPosition << " triggering main thread rendering update");
+#if USE(SUMMIT)
+    m_scrolledSincePositionsAppliedHaiku = true;
+#endif
     addPendingScrollUpdateWithDeferReason(WTF::move(scrollUpdate), WheelEventTestMonitor::DeferReason::ScrollingThreadSyncNeeded);
 }
 
@@ -422,12 +429,32 @@ void ThreadedScrollingTree::setActiveScrollSnapIndices(ScrollingNodeID nodeID, s
 void ThreadedScrollingTree::lockLayersForHitTesting()
 {
     m_layerHitTestMutex.lock();
+#if USE(SUMMIT)
+    m_layersLockedForHitTestingAtHaiku = ScrollingTraceScopeHaiku::enabled() ? MonotonicTime::now() : MonotonicTime();
+#endif
 }
 
 void ThreadedScrollingTree::unlockLayersForHitTesting()
 {
+#if USE(SUMMIT)
+    auto lockedAt = m_layersLockedForHitTestingAtHaiku;
+#endif
     m_layerHitTestMutex.unlock();
+#if USE(SUMMIT)
+    if (lockedAt)
+        ScrollingTraceScopeHaiku::report("the main thread kept the layers from hit tests", MonotonicTime::now() - lockedAt);
+#endif
 }
+
+#if USE(SUMMIT)
+bool ThreadedScrollingTree::canHitTestWithoutWaitingHaiku()
+{
+    if (!m_layerHitTestMutex.tryLock())
+        return false;
+    m_layerHitTestMutex.unlock();
+    return true;
+}
+#endif
 
 void ThreadedScrollingTree::didScheduleRenderingUpdate()
 {
@@ -444,11 +471,25 @@ void ThreadedScrollingTree::willStartRenderingUpdate()
         return;
 
     tracePoint(ScrollingThreadRenderUpdateSyncStart);
+#if USE(SUMMIT)
+    ScrollingTraceScopeHaiku traceScope("the main thread waited for the scrolling thread");
+#endif
 
     // Wait for the scrolling thread to acquire m_treeLock. This ensures that any pending wheel events are processed.
     BinarySemaphore semaphore;
     ScrollingThread::dispatch([protectedThis = Ref { *this }, &semaphore]() {
         Locker treeLocker { protectedThis->m_treeLock };
+#if USE(SUMMIT)
+        // A wheel event can retarget an animation after the compositor sampled
+        // the next frame, but before this rendering update. Sample it again
+        // after pending input and before synchronizing the DOM scroll position,
+        // so scroll events and rAF observe the position that frame will paint.
+        if (protectedThis->hasNodeWithActiveScrollAnimations()) {
+            auto sampleTime = std::max(protectedThis->scrollAnimationSampleTimeHaiku(MonotonicTime::now()), protectedThis->m_lastScrollAnimationSampleHaiku);
+            protectedThis->m_lastScrollAnimationSampleHaiku = sampleTime;
+            protectedThis->serviceScrollAnimations(sampleTime);
+        }
+#endif
         semaphore.signal();
         protectedThis->waitForRenderingUpdateCompletionOrTimeout();
     });
@@ -458,8 +499,30 @@ void ThreadedScrollingTree::willStartRenderingUpdate()
     m_state = SynchronizationState::InRenderingUpdate;
 }
 
+#if USE(SUMMIT)
+static Lock scrollAnimationStartedCallbackLock;
+static Function<void()>& scrollAnimationStartedCallback() WTF_REQUIRES_LOCK(scrollAnimationStartedCallbackLock)
+{
+    static NeverDestroyed<Function<void()>> callback;
+    return callback;
+}
+
+void ThreadedScrollingTree::setScrollAnimationStartedCallback(Function<void()>&& callback)
+{
+    Locker locker { scrollAnimationStartedCallbackLock };
+    scrollAnimationStartedCallback() = WTF::move(callback);
+}
+#endif
+
 void ThreadedScrollingTree::hasNodeWithAnimatedScrollChanged(bool hasNodeWithAnimatedScroll)
 {
+#if USE(SUMMIT)
+    if (hasNodeWithAnimatedScroll) {
+        Locker locker { scrollAnimationStartedCallbackLock };
+        if (auto& callback = scrollAnimationStartedCallback())
+            callback();
+    }
+#endif
     auto scrollingCoordinator = m_scrollingCoordinator;
     if (!scrollingCoordinator)
         return;
@@ -477,6 +540,9 @@ void ThreadedScrollingTree::hasNodeWithAnimatedScrollChanged(bool hasNodeWithAni
 // commit layer positions.
 void ThreadedScrollingTree::waitForRenderingUpdateCompletionOrTimeout()
 {
+#if USE(SUMMIT)
+    ScrollingTraceScopeHaiku traceScope("waiting for the rendering update");
+#endif
     ASSERT(ScrollingThread::isCurrentThread());
     RELEASE_ASSERT(m_treeLock.isLocked());
 
@@ -524,6 +590,9 @@ void ThreadedScrollingTree::renderingUpdateComplete()
         m_stateCondition.notifyOne();
 
     m_state = SynchronizationState::Idle;
+#if USE(SUMMIT)
+    m_scrolledSincePositionsAppliedHaiku = false;
+#endif
 }
 
 void ThreadedScrollingTree::scheduleDelayedRenderingUpdateDetectionTimer(Seconds delay)
@@ -544,6 +613,9 @@ void ThreadedScrollingTree::delayedRenderingUpdateDetectionTimerFired()
     Locker locker { m_treeLock };
     if (canUpdateLayersOnScrollingThread())
         applyLayerPositionsInternal();
+#if USE(SUMMIT)
+    m_scrolledSincePositionsAppliedHaiku = false;
+#endif
     m_state = SynchronizationState::Desynchronized;
 }
 
@@ -551,19 +623,87 @@ void ThreadedScrollingTree::displayDidRefreshOnScrollingThread()
 {
     TraceScope tracingScope(ScrollingThreadDisplayDidRefreshStart, ScrollingThreadDisplayDidRefreshEnd, displayID());
     ASSERT(ScrollingThread::isCurrentThread());
+#if USE(SUMMIT)
+    std::optional<ScrollingTraceScopeHaiku> waitsForLock;
+    waitsForLock.emplace("a display refresh waited for the lock");
+#endif
 
     Locker locker { m_treeLock };
     
     auto now = MonotonicTime::now();
     m_lastDisplayDidRefreshTime = now;
+#if USE(SUMMIT)
+    waitsForLock.reset();
+    ScrollingTraceScopeHaiku traceScope("a display refresh");
+    // Never sampled earlier than before: a frame due time can be later than
+    // the next refresh's now.
+    auto sampleTime = std::max(scrollAnimationSampleTimeHaiku(now), m_lastScrollAnimationSampleHaiku);
+    // A later wheel event may retarget the curve after the main thread has
+    // read this frame's position. Do not change that position on another timer
+    // tick for the same frame. willStartRenderingUpdate() explicitly resamples
+    // pending input before the DOM snapshot; the next frame takes later input.
+    if (sampleTime > m_lastScrollAnimationSampleHaiku) {
+        m_lastScrollAnimationSampleHaiku = sampleTime;
+        serviceScrollAnimations(sampleTime);
+    }
+#else
     serviceScrollAnimations(now);
+#endif
 
-    if (m_state != SynchronizationState::Idle && canUpdateLayersOnScrollingThread())
+#if USE(SUMMIT)
+    // SUMMIT_SCROLL_SYNC_TRACE=1 prints what each refresh found.
+    static const bool traceSync = [] {
+        const char* value = getenv("SUMMIT_SCROLL_SYNC_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    if (traceSync) {
+        fprintf(stderr, "Summit scroll sync: state=%d scheduled=%d scrolled=%d canUpdate=%d\n", static_cast<int>(m_state),
+            m_renderingUpdateWasScheduled.load(), m_scrolledSincePositionsAppliedHaiku.load(), canUpdateLayersOnScrollingThread());
+    }
+    // The main thread schedules the rendering update a scroll asks for. While
+    // it is busy, which it is for a tenth of a second at a time in a page that
+    // is loading, nothing is scheduled, the tree stays idle, and the scroll
+    // would not show before the main thread is free. Such a scroll is given
+    // the same millisecond as a scheduled update and then shown from here.
+    // SUMMIT_SCROLL_WITHOUT_MAIN=0 waits for the main thread as before.
+    static const bool scrollsWithoutMain = [] {
+        const char* value = getenv("SUMMIT_SCROLL_WITHOUT_MAIN");
+        return !value || value[0] != '0' || value[1];
+    }();
+    bool scrollAwaitsMainThread = scrollsWithoutMain && m_scrolledSincePositionsAppliedHaiku && canUpdateLayersOnScrollingThread();
+#else
+    bool scrollAwaitsMainThread = false;
+#endif
+
+    if (m_state != SynchronizationState::Idle && canUpdateLayersOnScrollingThread()) {
         applyLayerPositionsInternal();
+#if USE(SUMMIT)
+        m_scrolledSincePositionsAppliedHaiku = false;
+#endif
+    }
+
+#if USE(SUMMIT)
+    // SUMMIT_SCROLL_FRAME_TRACE=1: each new position of the page, the time it
+    // was sampled for and when (ThreadedCompositor prints each frame's).
+    static const bool traceFrames = [] {
+        const char* value = getenv("SUMMIT_SCROLL_FRAME_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    if (traceFrames && rootNode()) {
+        static float lastY = -1;
+        float y = rootNode()->currentScrollPosition().y();
+        if (y != lastY) {
+            lastY = y;
+            fprintf(stderr, "Summit scroll sample: at=%lld sample=%lld y=%.2f state=%d\n",
+                static_cast<long long>(now.secondsSinceEpoch().microseconds()),
+                static_cast<long long>(sampleTime.secondsSinceEpoch().microseconds()), y, static_cast<int>(m_state));
+        }
+    }
+#endif
 
     switch (m_state) {
     case SynchronizationState::Idle: {
-        if (m_renderingUpdateWasScheduled) {
+        if (m_renderingUpdateWasScheduled || scrollAwaitsMainThread) {
             m_state = SynchronizationState::WaitingForRenderingUpdate;
             constexpr auto maxStartRenderingUpdateDelay = 1_ms;
             scheduleDelayedRenderingUpdateDetectionTimer(maxStartRenderingUpdateDelay);

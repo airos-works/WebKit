@@ -34,7 +34,7 @@ struct Cookie;
 
 namespace CookieUtil {
 
-std::optional<Cookie> parseCookieHeader(const String&);
+std::optional<Cookie> parseCookieHeader(const String&, bool* isPartitioned = nullptr);
 
 bool isIPAddress(const String&);
 

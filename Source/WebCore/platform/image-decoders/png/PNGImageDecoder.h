@@ -33,6 +33,9 @@
 #if USE(LCMS)
 #include "LCMSUniquePtr.h"
 #endif
+#if USE(LCMS) && PLATFORM(HAIKU)
+#include "ImageDecoderICCHaiku.h"
+#endif
 
 namespace WebCore {
 
@@ -141,7 +144,10 @@ namespace WebCore {
         std::array<png_byte, 12 + 13> m_dataIHDR;
         std::array<png_byte, 12 + 256 * 3> m_dataPLTE;
         std::array<png_byte, 12 + 256> m_datatRNS;
-#if USE(LCMS)
+#if USE(LCMS) && PLATFORM(HAIKU)
+    // Shared by every decoder of an image with the same embedded profile.
+    RefPtr<SharedLCMSTransformHaiku> m_iccTransform;
+#elif USE(LCMS)
     LCMSTransformPtr m_iccTransform;
 #endif
 

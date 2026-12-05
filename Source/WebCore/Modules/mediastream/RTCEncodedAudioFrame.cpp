@@ -32,26 +32,34 @@
 
 namespace WebCore {
 
-Ref<RTCEncodedAudioFrame> RTCEncodedAudioFrame::create(RTCEncodedAudioFrame& frame, const Options& options)
+ExceptionOr<Ref<RTCEncodedAudioFrame>> RTCEncodedAudioFrame::create(ScriptExecutionContext& context, RTCEncodedAudioFrame& frame, const Options& options)
 {
+    // A copy is made as a structured clone is: a frame that was written or
+    // whose data was transferred has nothing left to copy.
+    if (frame.isDetached())
+        return Exception { ExceptionCode::DataCloneError, "The frame was consumed or its data is detached"_s };
+
     auto rtcFrame = frame.serialize();
-    if (options.metadata)
-        rtcFrame->setOptions(*options.metadata);
+    if (options.metadata) {
+        auto& metadata = *options.metadata;
+        rtcFrame->setOptions(metadata);
+        setTimingOptions(context, rtcFrame, metadata.receiveTime, metadata.captureTime, metadata.senderCaptureTimeOffset);
+    }
     return create(WTF::move(rtcFrame));
 }
 
 RTCEncodedAudioFrame::RTCEncodedAudioFrame(Ref<RTCRtpTransformableFrame>&& frame)
     : RTCEncodedFrame(WTF::move(frame))
+    , m_metadata(m_frame->audioMetadata())
 {
 }
 
 RTCEncodedAudioFrame::~RTCEncodedAudioFrame() = default;
 
-const RTCEncodedAudioFrame::Metadata& RTCEncodedAudioFrame::getMetadata()
+const RTCEncodedAudioFrame::Metadata& RTCEncodedAudioFrame::getMetadata(ScriptExecutionContext& context)
 {
-    if (!m_metadata)
-        m_metadata = m_frame->audioMetadata();
-    return *m_metadata;
+    readTiming(context, m_metadata.receiveTime, m_metadata.captureTime, m_metadata.senderCaptureTimeOffset);
+    return m_metadata;
 }
 
 } // namespace WebCore

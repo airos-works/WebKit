@@ -26,6 +26,7 @@
 #include "FrameInfoData.h"
 #include "ITPThirdPartyData.h"
 #include "NetworkProcessMessages.h"
+#include "NetworkProcessProxy.h"
 #include "WebKitCookieManagerPrivate.h"
 #include "WebKitDownloadPrivate.h"
 #include "WebKitInitialize.h"
@@ -668,4 +669,29 @@ WebKitDownload* webkit_network_session_download_uri(WebKitNetworkSession* sessio
     return download.leakRef();
 }
 
+
+#if USE(SOUP) && USE(SUMMIT)
+// Summit's Tor tabs (#357): makes the session (an ephemeral one) the Tor
+// session, every request through tor's SOCKS port with a circuit per site.
+// settingsJSON is core/Tor.cpp's tor::EngineSettingsJSON (the port, the
+// isolation secret and the sites' circuit generations); sent again whenever
+// tor's port or a site's generation changes. Network processes launched
+// later get it before anything else. Port 0 while tor connects: nothing loads.
+extern "C" WEBKIT_API void webkit_summit_network_session_set_tor(WebKitNetworkSession*, const char* settingsJSON);
+
+void webkit_summit_network_session_set_tor(WebKitNetworkSession* session, const char* settingsJSON)
+{
+    g_return_if_fail(WEBKIT_IS_NETWORK_SESSION(session));
+    Ref websiteDataStore = webkitWebsiteDataManagerGetDataStore(session->priv->websiteDataManager.get());
+    String json = String::fromUTF8(settingsJSON ? settingsJSON : "");
+    // The session's own proxy is a closed loopback port: it is part of the
+    // session's parameters, so a session that a network process makes again
+    // after a crash cannot load anything before it has the Tor settings too.
+    if (json.isEmpty())
+        websiteDataStore->setNetworkProxySettings({ });
+    else
+        websiteDataStore->setNetworkProxySettings(WebCore::SoupNetworkProxySettings(WebCore::SoupNetworkProxySettings::Mode::Custom, UTF8CString::unsafeFromUTF8("socks5://127.0.0.1:1"), { }, { }));
+    NetworkProcessProxy::setTorSettingsSoup(websiteDataStore->sessionID(), WTF::move(json));
+}
+#endif
 #endif // ENABLE(2022_GLIB_API)

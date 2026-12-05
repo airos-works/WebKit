@@ -473,6 +473,11 @@ static void bindOpenGL(Vector<UTF8CString>& args)
         "--dev-bind-try"_s, "/dev/nvidiactl"_s, "/dev/nvidiactl"_s,
         "--dev-bind-try"_s, "/dev/nvidia0"_s, "/dev/nvidia0"_s,
         "--dev-bind-try"_s, "/dev/nvidia"_s, "/dev/nvidia"_s,
+#if USE(SUMMIT)
+        // CUDA, which GStreamer's NVDEC decoders run on, fails to initialize without the unified
+        // memory device, and videos then decode on the CPU.
+        "--dev-bind-try"_s, "/dev/nvidia-uvm"_s, "/dev/nvidia-uvm"_s,
+#endif
         // Adreno
         "--dev-bind-try"_s, "/dev/kgsl-3d0"_s, "/dev/kgsl-3d0"_s,
         "--dev-bind-try"_s, "/dev/ion"_s, "/dev/ion"_s,

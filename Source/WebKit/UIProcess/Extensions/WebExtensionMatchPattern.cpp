@@ -28,9 +28,6 @@
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 
-#include "WebProcessMessages.h"
-#include "WebProcessPool.h"
-#include <WebCore/LegacySchemeRegistry.h>
 #include <WebCore/LocalizedStrings.h>
 #include <WebCore/PublicSuffixStore.h>
 #include <wtf/HashMap.h>
@@ -50,19 +47,37 @@ static constexpr ASCIILiteral allHostsAndSchemesPattern = "*://*/*"_s;
 
 WebExtensionMatchPattern::URLSchemeSet& WebExtensionMatchPattern::extensionSchemes()
 {
+#if USE(SUMMIT_EXTENSIONS)
+    // chrome-extension: pages of Chrome-ID extensions installed since 23 Oct
+    // 2026 (WebExtensionController::restoreNativeBaseURL).
+    // moz-extension: pages of Firefox packages (#380).
+    static MainRunLoopNeverDestroyed<URLSchemeSet> schemes = std::initializer_list<String> { "webkit-extension"_s, "chrome-extension"_s, "moz-extension"_s };
+#else
     static MainRunLoopNeverDestroyed<URLSchemeSet> schemes = std::initializer_list<String> { "webkit-extension"_s };
+#endif
     return schemes;
 }
 
 WebExtensionMatchPattern::URLSchemeSet& WebExtensionMatchPattern::validSchemes()
 {
+#if USE(SUMMIT_EXTENSIONS)
+    // Also Firefox's ws, wss and data (and Chrome's ws and wss) patterns.
+    static MainRunLoopNeverDestroyed<URLSchemeSet> schemes = std::initializer_list<String> { "*"_s, "http"_s, "https"_s, "file"_s, "ftp"_s, "ws"_s, "wss"_s, "data"_s,
+        "webkit-extension"_s, "chrome-extension"_s, "moz-extension"_s };
+#else
     static MainRunLoopNeverDestroyed<URLSchemeSet> schemes = std::initializer_list<String> { "*"_s, "http"_s, "https"_s, "file"_s, "ftp"_s, "webkit-extension"_s };
+#endif
     return schemes;
 }
 
 WebExtensionMatchPattern::URLSchemeSet& WebExtensionMatchPattern::supportedSchemes()
 {
+#if USE(SUMMIT_EXTENSIONS)
+    static MainRunLoopNeverDestroyed<URLSchemeSet> schemes = std::initializer_list<String> { "*"_s, "http"_s, "https"_s, "ftp"_s, "ws"_s, "wss"_s, "data"_s,
+        "webkit-extension"_s, "chrome-extension"_s, "moz-extension"_s };
+#else
     static MainRunLoopNeverDestroyed<URLSchemeSet> schemes = std::initializer_list<String> { "*"_s, "http"_s, "https"_s, "webkit-extension"_s };
+#endif
     return schemes;
 }
 
@@ -90,21 +105,6 @@ NODELETE static HashMap<String, RefPtr<WebExtensionMatchPattern>>& patternCache(
 {
     static MainRunLoopNeverDestroyed<HashMap<String, RefPtr<WebExtensionMatchPattern>>> cache;
     return cache;
-}
-
-void WebExtensionMatchPattern::registerCustomURLScheme(const String& urlScheme)
-{
-    auto canonicalScheme = URLParser::maybeCanonicalizeScheme(urlScheme);
-    ASSERT(canonicalScheme);
-
-    extensionSchemes().addVoid(canonicalScheme.value());
-    validSchemes().addVoid(canonicalScheme.value());
-    supportedSchemes().addVoid(canonicalScheme.value());
-
-    LegacySchemeRegistry::registerURLSchemeAsAllowingServiceWorkerClients(canonicalScheme.value());
-
-    for (auto& pool : WebProcessPool::allProcessPools())
-        pool->sendToAllProcesses(Messages::WebProcess::RegisterURLSchemeAsWebExtension(urlScheme));
 }
 
 bool WebExtensionMatchPattern::isWebExtensionURL(const URL& url)
@@ -334,6 +334,11 @@ String WebExtensionMatchPattern::stringWithScheme(const String& differentScheme)
 
     if (m_matchesAllURLs)
         return allURLsPattern;
+#if USE(SUMMIT_EXTENSIONS)
+    // Firefox's data: patterns have no host.
+    if (differentScheme.isEmpty() && scheme() == "data"_s)
+        return makeString("data:"_s, path());
+#endif
     return makeString(differentScheme.isEmpty() ? scheme() : differentScheme, "://"_s, host(), path());
 }
 
@@ -344,7 +349,7 @@ Vector<String> WebExtensionMatchPattern::expandedStrings(OptionSet<Options> opti
 
     if (m_matchesAllURLs) {
         auto strings = compactMap(supportedSchemes(), [&](auto& scheme) -> std::optional<String> {
-            if (scheme == "*"_s)
+            if (scheme == "*"_s || scheme == "data"_s)
                 return std::nullopt;
             return makeString(scheme, "://*/*"_s);
         });
@@ -368,9 +373,23 @@ bool WebExtensionMatchPattern::isValidScheme(const String& scheme)
     return !scheme.isEmpty() && validSchemes().contains(scheme);
 }
 
-bool WebExtensionMatchPattern::matchesURL(const URL& urlToMatch, OptionSet<Options> options) const
+bool WebExtensionMatchPattern::matchesURL(const URL& url, OptionSet<Options> options) const
 {
     ASSERT(!options.contains(Options::MatchBidirectionally));
+
+#if USE(SUMMIT_EXTENSIONS)
+    // A WebSocket URL matches as its HTTP(S) equivalent, as in Chrome: host
+    // permissions and webRequest filters cover ws: and wss: connections.
+    // A ws: or wss: pattern itself matches only WebSocket URLs.
+    URL urlToMatch = url;
+    bool webSocketPattern = !m_matchesAllURLs && isValid() && (pattern().scheme() == "ws"_s || pattern().scheme() == "wss"_s);
+    if (!webSocketPattern && url.protocolIs("ws"_s))
+        urlToMatch.setProtocol("http"_s);
+    else if (!webSocketPattern && url.protocolIs("wss"_s))
+        urlToMatch.setProtocol("https"_s);
+#else
+    const URL& urlToMatch = url;
+#endif
 
     if (!isValid() || !urlToMatch.isValid())
         return false;
@@ -378,6 +397,8 @@ bool WebExtensionMatchPattern::matchesURL(const URL& urlToMatch, OptionSet<Optio
     if (m_matchesAllURLs) {
         if (urlToMatch.protocolIsFile())
             return options.contains(Options::AllowFileScheme);
+        if (urlToMatch.protocolIsData())
+            return false;
         return supportedSchemes().contains(urlToMatch.protocol().toString());
     }
 

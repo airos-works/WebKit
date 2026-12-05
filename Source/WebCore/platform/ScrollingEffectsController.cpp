@@ -405,10 +405,15 @@ void ScrollingEffectsController::adjustDeltaForSnappingIfNeeded(float& deltaX, f
         auto extents = m_client.scrollExtents();
 
         auto originalOffset = LayoutPoint(scrollOffset.x() / scale, scrollOffset.y() / scale);
-        auto newOffset = LayoutPoint((scrollOffset.x() + deltaX) / scale, (scrollOffset.y() + deltaY) / scale);
+        // A wheel step past the end lands at the end: snapping the unclamped destination missed a
+        // snap area that covers the snapport there and snapped back (#180, overscroll-snap).
+        auto maximumOffset = extents.maximumScrollOffset();
+        auto newOffset = LayoutPoint(std::clamp(scrollOffset.x() + deltaX, 0.0f, maximumOffset.x()) / scale, std::clamp(scrollOffset.y() + deltaY, 0.0f, maximumOffset.y()) / scale);
 
-        auto offsetX = snapOffsetsInfo()->closestSnapOffset(ScrollEventAxis::Horizontal, LayoutSize(extents.contentsSize), newOffset, deltaX, originalOffset.x()).first;
-        auto offsetY = snapOffsetsInfo()->closestSnapOffset(ScrollEventAxis::Vertical, LayoutSize(extents.contentsSize), newOffset, deltaY, originalOffset.y()).first;
+        // The snapport, not the contents: with the contents' size, a snap area larger than the
+        // snapport never "covers" it, and a wheel scroll inside such an area snapped back (#180).
+        auto offsetX = snapOffsetsInfo()->closestSnapOffset(ScrollEventAxis::Horizontal, LayoutSize(extents.snapportSize), newOffset, deltaX, originalOffset.x()).first;
+        auto offsetY = snapOffsetsInfo()->closestSnapOffset(ScrollEventAxis::Vertical, LayoutSize(extents.snapportSize), newOffset, deltaY, originalOffset.y()).first;
 
         deltaX = (offsetX - originalOffset.x()) * scale;
         deltaY = (offsetY - originalOffset.y()) * scale;
@@ -478,6 +483,23 @@ bool ScrollingEffectsController::handleWheelEvent(const PlatformWheelEvent& whee
         return false;
 
 #if ENABLE(SMOOTH_SCROLLING)
+#if PLATFORM(HAIKU)
+    if (m_client.scrollAnimationEnabled() && !m_inScrollGesture && ScrollAnimationSmooth::wheelPhysicsEnabledHaiku()) {
+        CheckedPtr animation = dynamicDowncast<ScrollAnimationSmooth>(m_currentAnimation.get());
+        if (!animation || !animation->isActive()) {
+            // A finished animation is still m_currentAnimation until the next
+            // animation callback. Let go of it before it is replaced: a
+            // CheckedPtr outliving its object terminates the process.
+            animation = nullptr;
+            if (CheckedPtr currentAnimation = m_currentAnimation.get())
+                currentAnimation->stop();
+            m_currentAnimation = makeUnique<ScrollAnimationSmooth>(*this);
+            animation = downcast<ScrollAnimationSmooth>(m_currentAnimation.get());
+        }
+        animation->startOrContinueWheelScrollHaiku(scrollOffset, { deltaX, deltaY }, wheelEvent.timestamp());
+        return true;
+    }
+#endif
     if (m_client.scrollAnimationEnabled() && !m_inScrollGesture) {
         if (!retargetAnimatedScrollBy({ deltaX, deltaY }))
             startAnimatedScrollToDestination(scrollOffset, scrollOffset + FloatSize { deltaX, deltaY });

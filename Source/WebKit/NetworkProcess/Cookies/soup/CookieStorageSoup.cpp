@@ -29,9 +29,19 @@ void startObservingCookieChanges(NetworkStorageSession& storageSession, Function
     storageSession.setCookieObserverHandler(WTF::move(callback));
 }
 
+#if USE(SUMMIT_COOKIE_CHANGES)
+void startObservingCookieChangesWithDetails(NetworkStorageSession& storageSession, Function<void(Vector<WebCore::CookieChange>&&)>&& callback)
+{
+    storageSession.setCookieChangesHandler(WTF::move(callback));
+}
+#endif
+
 void stopObservingCookieChanges(NetworkStorageSession& storageSession)
 {
     storageSession.setCookieObserverHandler(nullptr);
+#if USE(SUMMIT_COOKIE_CHANGES)
+    storageSession.setCookieChangesHandler(nullptr);
+#endif
 }
 
 } // namespace WebKit

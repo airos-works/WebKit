@@ -113,7 +113,7 @@ private:
     SimpleRange m_range;
 };
 
-void checkTextOfParagraph(TextCheckerClient&, StringView, OptionSet<TextCheckingType>, Vector<TextCheckingResult>&, const VisibleSelection& currentSelection);
+void checkTextOfParagraph(TextCheckerClient&, StringView, OptionSet<TextCheckingType>, Vector<TextCheckingResult>&, const VisibleSelection& currentSelection, Node* = nullptr);
 
 NODELETE bool unifiedTextCheckerEnabled(const LocalFrame*);
 NODELETE bool platformDrivenTextCheckerEnabled();

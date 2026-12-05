@@ -362,7 +362,7 @@ void RemoteInspectorSocketEndpoint::acceptInetSocketIfEnabled(ConnectionID id)
                 return;
 
             Socket::close(*socket);
-        } else {
+        } else if (!Socket::lastAcceptFailureIsTransient()) {
             // If accept() returns error, we have to start over with bind() and listen().
             // By closing socket here, listen() will be called again at the next loop of worker thread.
             Socket::close(connection->socket);

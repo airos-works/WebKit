@@ -39,6 +39,7 @@
 #include <wtf/EnumSet.h>
 #include <wtf/Lock.h>
 #include <wtf/MainThread.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/ThreadSafeWeakPtr.h>
 
@@ -94,6 +95,12 @@ public:
 #if USE(SKIA)
         virtual void didPaintPreRenderedTile(CoordinatedPlatformLayer&) = 0;
 #endif
+#if USE(SUMMIT)
+        // When the compositor composes the frame that shows a change made
+        // now: the scrolling thread samples its scroll animations at that
+        // time, so that each frame shows them a frame further on.
+        virtual std::optional<MonotonicTime> nextFrameTimeHaiku(MonotonicTime) const { return std::nullopt; }
+#endif
     };
 
     static Ref<CoordinatedPlatformLayer> create();
@@ -114,14 +121,40 @@ public:
 
 #if USE(TEXTURE_MAPPER)
     TextureMapperLayer& ensureTarget();
+#if ENABLE(DAMAGE_TRACKING)
+    // Damage tracking in the TextureMapper compositor (air/OS).
+    void setDamagePropagationEnabled(bool enabled) { m_damagePropagationEnabled = enabled; }
+    void setDamageInGlobalCoordinateSpace(std::shared_ptr<Damage> damage) { m_damageInGlobalCoordinateSpace = WTF::move(damage); }
+#endif
 #else
     SkiaCompositingLayer& ensureTarget();
+#if USE(SUMMIT)
+    // Any thread (a video's frames); replaced on the main thread after a lost GL context.
+    sk_sp<GrContextThreadSafeProxy> threadSafeGrContext() const
+    {
+        Locker locker { m_threadSafeGrContextLock };
+        return m_threadSafeGrContext;
+    }
+#else
     sk_sp<GrContextThreadSafeProxy> threadSafeGrContext() const { return m_threadSafeGrContext; }
+#endif
 
     void setDamagePropagationEnabled(bool enabled) { m_damagePropagationEnabled = enabled; }
     void setDamageInGlobalCoordinateSpace(std::shared_ptr<Damage> damage) { m_damageInGlobalCoordinateSpace = WTF::move(damage); }
 #endif
     void invalidateTarget();
+#if USE(SUMMIT)
+    // Whether the layer stays where it is in the viewport while the page
+    // scrolls: it then gets no tiles ahead of the scroll.
+    bool setStaysInViewportHaiku(bool);
+    void resetBackingStoreAfterContextLossHaiku();
+    // A page hidden for a while gives back its GPU memory (LayerTreeHost):
+    // the compositor drops the layer's target and tiles like
+    // invalidateTarget(), but a video frame it shows goes back to be
+    // composited again when the page is shown, with the rest of the layer
+    // (resetBackingStoreAfterContextLossHaiku()).
+    void releaseTargetWhileHiddenHaiku();
+#endif
 
     void setPosition(const FloatPoint&) WTF_REQUIRES_LOCK(m_lock);
     void setPositionForScrolling(const FloatPoint&);
@@ -185,6 +218,18 @@ public:
     void setVideoContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&, RequireComposition);
     void clearVideoContentsBuffer();
     void discardVideoContentsBuffer();
+#if USE(SUMMIT)
+    // setVideoContentsBuffer(..., RequireComposition::No), and what happened
+    // to the frame before: whether a composition took it, and whether the
+    // new frame replaces one no composition has shown while compositions
+    // show this layer's frames (a frame the compositor had no time for,
+    // CoordinatedPlatformLayerBufferProxy).
+    struct VideoContentsHandoverHaiku {
+        bool tookPrevious { true };
+        bool replacesUnshown { false };
+    };
+    VideoContentsHandoverHaiku setVideoContentsBufferHaiku(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&);
+#endif
 #if !USE(TEXTURE_MAPPER)
     // This can be used from any thread.
     void setOffscreenCanvasContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&, PlaceholderFrameIdentifier, const std::optional<IntRect>& dirtyRect);
@@ -246,7 +291,7 @@ public:
 
     void flushCompositingState(const OptionSet<CompositionReason>&);
 
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(TEXTURE_MAPPER)
     bool hasPendingTilesCreation() const { assertIsMainThread(); return m_pendingTilesCreation; }
 #endif
     bool hasPendingBackingStoreTileUpdates() const;
@@ -256,6 +301,9 @@ public:
 #endif
     bool isCompositionRequiredOrOngoing() const;
     void requestComposition(CompositionReason);
+#if USE(SUMMIT)
+    std::optional<MonotonicTime> nextFrameTimeHaiku(MonotonicTime now) const { return m_client ? m_client->nextFrameTimeHaiku(now) : std::nullopt; }
+#endif
     void didApplyLayerScrollingPositions();
     RunLoop* compositingRunLoop() const;
     int maxTextureSize() const;
@@ -275,9 +323,16 @@ private:
 
     bool needsBackingStore() const;
     void purgeBackingStores();
+#if USE(SUMMIT)
+    // What a new contents buffer changes: where the contents are painted, not the whole layer.
+    std::optional<Damage> contentsDamageHaiku() const REQUIRE_LOCK_OR_MAIN_THREAD;
+#endif
 
 #if USE(TEXTURE_MAPPER)
     void flushCompositingStateOnTarget(const OptionSet<CompositionReason>&, TextureMapperLayer&);
+    // Nothing without ENABLE(DAMAGE_TRACKING).
+    void addDamage(Damage&&) WTF_REQUIRES_LOCK(m_lock);
+    void damageWholeLayer() WTF_REQUIRES_LOCK(m_lock);
 #else
     const FloatSize& sizeOnMainThread() const WTF_IGNORES_THREAD_SAFETY_ANALYSIS { assertIsMainThread(); return m_size; }
 
@@ -319,7 +374,7 @@ private:
         ContentsRectClipsDescendants,
         ContentsTiling,
         ContentsVisible,
-#if !USE(TEXTURE_MAPPER)
+#if !USE(TEXTURE_MAPPER) || ENABLE(DAMAGE_TRACKING)
         Damage,
 #endif
         DebugIndicators,
@@ -408,14 +463,20 @@ private:
 #else
     RefPtr<SkiaCompositingLayer> m_target;
     sk_sp<GrContextThreadSafeProxy> m_threadSafeGrContext;
+#if USE(SUMMIT)
+    mutable Lock m_threadSafeGrContextLock;
+#endif
 #endif
 
     // Accessed only from the main thread.
     bool m_drawsContent WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(TEXTURE_MAPPER)
     bool m_pendingTilesCreation WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
 #endif
     bool m_needsTilesUpdate WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
+#if USE(SUMMIT)
+    bool m_staysInViewportHaiku WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
+#endif
     FloatRect m_visibleRect WTF_GUARDED_BY_CAPABILITY(mainThread);
     IntRect m_transformedVisibleRect WTF_GUARDED_BY_CAPABILITY(mainThread);
     Vector<IntRect, 1> m_dirtyRegion WTF_GUARDED_BY_CAPABILITY(mainThread);
@@ -519,6 +580,11 @@ private:
     Color m_debugBorderColor WTF_GUARDED_BY_LOCK(m_lock);
     float m_debugBorderWidth WTF_GUARDED_BY_LOCK(m_lock) { 0 };
     int m_repaintCount WTF_GUARDED_BY_LOCK(m_lock) { -1 };
+#if ENABLE(DAMAGE_TRACKING)
+    std::optional<Damage> m_damage WTF_GUARDED_BY_LOCK(m_lock);
+    bool m_damagePropagationEnabled { false };
+    std::shared_ptr<Damage> m_damageInGlobalCoordinateSpace;
+#endif
 #else
     std::atomic<float> m_contentsScale { 1. };
 #endif
@@ -531,6 +597,10 @@ private:
     struct {
         Lock lock;
         std::optional<std::unique_ptr<CoordinatedPlatformLayerBuffer>> buffer WTF_GUARDED_BY_LOCK(lock);
+#if USE(SUMMIT)
+        // When a composition last took a frame (setVideoContentsBufferHaiku()).
+        MonotonicTime takenAtHaiku WTF_GUARDED_BY_LOCK(lock);
+#endif
     } m_videoContents;
 
     struct {

@@ -30,6 +30,10 @@
 #include "JSWebExtensionAPICookies.h"
 #include "WebExtensionAPIEvent.h"
 #include "WebExtensionAPIObject.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include "WebExtensionPackageFamily.h"
+#endif
+#include <wtf/JSONValues.h>
 
 OBJC_CLASS NSArray;
 OBJC_CLASS NSDictionary;
@@ -41,6 +45,21 @@ class WebExtensionAPICookies : public WebExtensionAPIObject, public JSWebExtensi
     WEB_EXTENSION_DECLARE_JS_WRAPPER_CLASS(WebExtensionAPICookies, cookies, cookies);
 
 public:
+#if USE(SUMMIT_EXTENSIONS)
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    RefPtr<JSON::Object> enumSameSiteStatus();
+    RefPtr<JSON::Object> enumOnChangedCause();
+#endif
+    void get(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String&);
+    void getAll(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String&);
+    void set(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String&);
+    void remove(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String&);
+    void getPartitionKey(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String&);
+    void getAllCookieStores(Ref<WebExtensionCallbackHandler>&&);
+    WebExtensionAPIEvent& onChanged() LIFETIME_BOUND;
+#if USE(SUMMIT_EXTENSIONS)
+    WebExtensionPackageFamily packageFamily() const;
+#endif
 #if PLATFORM(COCOA)
     void get(NSDictionary *details, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
     void getAll(NSDictionary *details, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
@@ -48,18 +67,15 @@ public:
     void set(NSDictionary *details, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
     void remove(NSDictionary *details, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
 
-    void getAllCookieStores(Ref<WebExtensionCallbackHandler>&&);
-
     NODELETE NSDictionary *sameSiteStatus();
-
-    WebExtensionAPIEvent& onChanged() LIFETIME_BOUND;
 
 private:
     using ParsedDetails = std::tuple<std::optional<PAL::SessionID>, String, URL>;
     static std::optional<ParsedDetails> parseCookieDetails(NSDictionary *details, NSArray *requiredKeys, NSString **outExceptionString);
 
-    const RefPtr<WebExtensionAPIEvent> m_onChanged;
 #endif
+private:
+    RefPtr<WebExtensionAPIEvent> m_onChanged;
 };
 
 } // namespace WebKit

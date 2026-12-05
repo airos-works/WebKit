@@ -171,9 +171,21 @@ std::unique_ptr<WebCore::CertificateInfo> createCertificateInfo(std::optional<lo
     if (!verifyResult || !ssl)
         return nullptr;
 
-    auto certChain = SSL_get_peer_cert_chain(ssl);
-
-    return makeUnique<WebCore::CertificateInfo>(*verifyResult, pemDataFromCtx(StackOfX509(certChain)));
+    auto certificateChain = pemDataFromCtx(StackOfX509(SSL_get_peer_cert_chain(ssl)));
+#if PLATFORM(HAIKU)
+    // Resumed TLS sessions can omit the chain, but OpenSSL retains the peer
+    // certificate in the session. Preserve that actual certificate for the
+    // committed page's security details instead of losing the lock on reload.
+    if (certificateChain.isEmpty()) {
+        std::unique_ptr<X509, deleter<X509>> peer { SSL_get1_peer_certificate(ssl) };
+        if (peer) {
+            BIO bio(peer.get());
+            if (auto certificate = bio.getDataAsVector())
+                certificateChain.append(WTF::move(*certificate));
+        }
+    }
+#endif
+    return makeUnique<WebCore::CertificateInfo>(*verifyResult, WTF::move(certificateChain));
 }
 
 WebCore::CertificateInfo::CertificateChain createCertificateChain(X509_STORE_CTX* ctx)
@@ -184,19 +196,20 @@ WebCore::CertificateInfo::CertificateChain createCertificateChain(X509_STORE_CTX
     return pemDataFromCtx(StackOfX509(ctx));
 }
 
-#if OS(WINDOWS)
-static String toString(const ASN1_STRING* name)
+// Named apart from WTF's variadic toString(), which is the better match for
+// a non-const ASN1_STRING* and turned every name into "true" (the pointer
+// became a bool). It was also only compiled on Windows.
+static String asn1StringToString(const ASN1_STRING* name)
 {
     unsigned char* data { nullptr };
     auto length = ASN1_STRING_to_UTF8(&data, name);
     if (length <= 0)
         return String();
 
-    String result({ byteCast<Latin1Character>(data), static_cast<size_t>(length) });
+    auto result = String::fromUTF8(std::span { byteCast<char8_t>(data), static_cast<size_t>(length) });
     OPENSSL_free(data);
     return result;
 }
-#endif
 
 static String getSubjectEntry(const X509* x509, int nid)
 {
@@ -216,7 +229,7 @@ static String getSubjectEntry(const X509* x509, int nid)
     if (!entryData)
         return String();
 
-    return toString(entryData);
+    return asn1StringToString(entryData);
 }
 
 static String getCommonName(const X509* x509)
@@ -306,7 +319,7 @@ static void getSubjectAltName(const X509* x509, Vector<String>& dnsNames, Vector
             continue;
 
         if (value->type == GEN_DNS) {
-            auto dnsName = toString(value->d.dNSName);
+            auto dnsName = asn1StringToString(value->d.dNSName);
             if (!dnsName.isNull())
                 dnsNames.append(WTF::move(dnsName));
         } else if (value->type == GEN_IPADD) {

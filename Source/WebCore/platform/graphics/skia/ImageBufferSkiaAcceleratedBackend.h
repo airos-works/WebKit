@@ -38,6 +38,10 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 class GrDirectContext;
 
 namespace WebCore {
+#if USE(SUMMIT)
+class GLContextState;
+class GLFence;
+#endif
 
 class GraphicsContextSkia;
 class SkiaSwitchableCanvas;
@@ -66,8 +70,32 @@ private:
     void putPixelBuffer(const PixelBufferSourceView&, const IntRect& srcRect, const IntPoint& destPoint, AlphaPremultiplication destFormat) final;
 
     GrDirectContext* grContext() const;
+#if USE(SUMMIT)
+    bool ensureSurfaceAfterContextLossHaiku();
+    bool ensureRasterSurfaceAfterContextLossHaiku();
+    sk_sp<GrDirectContext> m_surfaceContextHaiku;
+    RefPtr<GLContextState> m_surfaceStateHaiku;
+#endif
     void replayCanvasRecordingContextIfNeeded();
     void ensureCanvasRecordingContext();
+
+#if USE(SUMMIT)
+    // The canvas raster thread (summit#307, SkiaCanvasRasterQueue): the
+    // surface lives there; this thread only records, and hands each
+    // recording over with a fence when it drew GPU images of its context.
+    struct RasterRecordingHaiku {
+        sk_sp<SkPicture> picture;
+        std::unique_ptr<GLFence> fence;
+    };
+    RasterRecordingHaiku takeRasterRecordingHaiku();
+    static void replayOnRasterThreadHaiku(SkSurface&, GrDirectContext*, RasterRecordingHaiku&&);
+    void flushContextOnRasterThreadHaiku();
+    void prepareForDisplayOnRasterThreadHaiku();
+    RefPtr<NativeImage> createNativeImageReferenceOnRasterThreadHaiku();
+    bool m_rasterThreadHaiku { false };
+    // The raster thread's context generation the surface is of.
+    unsigned m_rasterGenerationHaiku { 0 };
+#endif
 
 #if USE(COORDINATED_GRAPHICS)
     RefPtr<GraphicsLayerContentsDisplayDelegate> layerContentsDisplayDelegate() final;

@@ -58,7 +58,12 @@ static Vector<String> ruleIdMapToString(Vector<double> ruleIDs)
 
 void WebExtensionDeclarativeNetRequestSQLiteStore::updateRulesByRemovingIDs(Vector<double> ruleIDs, Ref<JSON::Array> rules, CompletionHandler<void(const String& errorMessage)>&& completionHandler)
 {
-    deleteRules(ruleIDs, [protectedThis = Ref { *this }, ruleIDs = WTF::move(ruleIDs), rules = WTF::move(rules), completionHandler = WTF::move(completionHandler)](const String& errorMessage) mutable {
+    // The IDs are copied before the completion moves them: the order in
+    // which a call's arguments are made is unspecified, and GCC made the
+    // completion first, so the rules to remove were none and removals did
+    // nothing.
+    auto ruleIDsToDelete = ruleIDs;
+    deleteRules(WTF::move(ruleIDsToDelete), [protectedThis = Ref { *this }, ruleIDs = WTF::move(ruleIDs), rules = WTF::move(rules), completionHandler = WTF::move(completionHandler)](const String& errorMessage) mutable {
         if (!errorMessage.isEmpty()) {
             completionHandler(errorMessage);
             return;
@@ -319,6 +324,7 @@ SchemaVersion WebExtensionDeclarativeNetRequestSQLiteStore::migrateToCurrentSche
 {
     assertIsCurrent(queue());
 
+#if PLATFORM(COCOA)
     auto currentDatabaseSchemaVersion = databaseSchemaVersion();
     if (currentDatabaseSchemaVersion == 1) {
         // We need to migrate existing data to the format understood by the new C++ SQLite Store parser
@@ -331,6 +337,8 @@ SchemaVersion WebExtensionDeclarativeNetRequestSQLiteStore::migrateToCurrentSche
         setDatabaseSchemaVersion(currentDeclarativeNetRequestSchemaVersion);
         return currentDeclarativeNetRequestSchemaVersion;
     }
+#endif
+
     return WebExtensionSQLiteStore::migrateToCurrentSchemaVersionIfNeeded();
 }
 

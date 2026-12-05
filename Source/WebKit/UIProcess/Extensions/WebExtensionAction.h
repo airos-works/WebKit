@@ -70,6 +70,15 @@ public:
     explicit WebExtensionAction(WebExtensionContext&);
     explicit WebExtensionAction(WebExtensionContext&, WebExtensionTab&);
     explicit WebExtensionAction(WebExtensionContext&, WebExtensionWindow&);
+#if USE(SUMMIT_EXTENSIONS)
+    // A page action (manifest page_action, pageAction.*): its own button,
+    // hidden unless shown for the tab (show(), show_matches), with the
+    // default page action as the tab's fallback.
+    enum class PageActionTag : bool { PageAction };
+    WebExtensionAction(WebExtensionContext&, PageActionTag);
+    WebExtensionAction(WebExtensionContext&, WebExtensionTab&, PageActionTag);
+    bool isPageAction() const { return m_isPageAction; }
+#endif
 
     enum class FallbackWhenEmpty { No, Yes };
 
@@ -103,6 +112,13 @@ public:
 
     String badgeText() const;
     void setBadgeText(const String&);
+#if USE(SUMMIT_EXTENSIONS)
+    // Packed 0xRRGGBBAA; null setters restore scope inheritance.
+    uint32_t badgeBackgroundColor() const;
+    uint32_t badgeTextColor() const;
+    void setBadgeBackgroundColor(std::optional<uint32_t>);
+    void setBadgeTextColor(std::optional<uint32_t>);
+#endif
 
     bool hasUnreadBadgeText() const;
     void setHasUnreadBadgeText(bool);
@@ -153,6 +169,10 @@ public:
 #endif
 
 private:
+#if USE(SUMMIT_EXTENSIONS)
+    friend class ExtensionActionPopupHaiku;
+    std::optional<uint32_t> customBadgeTextColor() const;
+#endif
     RefPtr<WebExtensionAction> fallbackAction() const;
 
     void clearIconCache();
@@ -191,9 +211,16 @@ private:
 #endif
     String m_customLabel;
     String m_customBadgeText;
+#if USE(SUMMIT_EXTENSIONS)
+    std::optional<uint32_t> m_customBadgeBackgroundColor;
+    std::optional<uint32_t> m_customBadgeTextColor;
+#endif
     ssize_t m_blockedResourceCount { 0 };
     std::optional<bool> m_customEnabled;
     std::optional<bool> m_hasUnreadBadgeText;
+#if USE(SUMMIT_EXTENSIONS)
+    bool m_isPageAction { false };
+#endif
     bool m_presentsPopupWhenReady : 1 { false };
     bool m_popupPresented : 1 { false };
     bool m_updatePending : 1 { false };

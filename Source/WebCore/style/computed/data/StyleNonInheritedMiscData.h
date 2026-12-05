@@ -119,6 +119,7 @@ public:
     PREFERRED_TYPE(UserDrag) unsigned userDrag : 2;
     PREFERRED_TYPE(ObjectFit) unsigned objectFit : 3;
     PREFERRED_TYPE(Resize) unsigned resize : 3;
+    PREFERRED_TYPE(bool) unsigned hasBackdropRootAnimation : 1 { false };
 
 private:
     NonInheritedMiscData();

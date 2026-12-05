@@ -697,6 +697,15 @@ static inline ExceptionOr<void> checkPreReplacementValidity(ContainerNode& newPa
     return checkAcceptChild(newParent, newChild, &oldChild, AcceptChildOperation::Replace, shouldValidateChildParent);
 }
 
+// Summit (#281): most API insertions build detached trees from newly created nodes. A node
+// with no parent needs no removal step, so it cannot run script before it is inserted; a
+// non-fragment node in this document needs no adoption. Such a node takes the single-child
+// insertion path (as the parser and replaceAll do) instead of a one-entry NodeVector.
+static inline bool canUseSingleChildInsertion(const ContainerNode& newParent, const Node& newChild)
+{
+    return !newChild.parentNode() && !newChild.isDocumentFragment() && &newChild.document() == &newParent.document();
+}
+
 ExceptionOr<void> ContainerNode::insertBefore(Node& newChild, RefPtr<Node>&& refChild)
 {
     // Check that this node is not "floating".
@@ -717,6 +726,19 @@ ExceptionOr<void> ContainerNode::insertBefore(Node& newChild, RefPtr<Node>&& ref
 
     Ref<ContainerNode> protectedThis(*this);
     Ref next = refChild.releaseNonNull();
+
+    if (canUseSingleChildInsertion(*this, newChild)) {
+        Ref protectedNewChild { newChild };
+        InspectorInstrumentation::willInsertDOMNode(protect(document()), *this);
+
+        executeNodeInsertionWithScriptAssertion(*this, newChild, next.ptr(), ChildChange::Source::API, ReplacedAllChildren::No, [&] {
+            newChild.setTreeScopeRecursively(treeScope());
+            insertBeforeCommon(next, newChild);
+        });
+
+        dispatchSubtreeModifiedEvent();
+        return { };
+    }
 
     uint64_t beforeScriptExecutionCount = ScriptController::scriptExecutionCount();
 
@@ -1052,6 +1074,19 @@ ExceptionOr<void> ContainerNode::appendChild(Node& newChild)
 ExceptionOr<void> ContainerNode::appendChildWithoutPreInsertionValidityCheck(Node& newChild)
 {
     Ref protectedThis { *this };
+
+    if (canUseSingleChildInsertion(*this, newChild)) {
+        Ref protectedNewChild { newChild };
+        InspectorInstrumentation::willInsertDOMNode(protect(document()), *this);
+
+        executeNodeInsertionWithScriptAssertion(*this, newChild, nullptr, ChildChange::Source::API, ReplacedAllChildren::No, [&] {
+            newChild.setTreeScopeRecursively(treeScope());
+            appendChildCommon(newChild);
+        });
+
+        dispatchSubtreeModifiedEvent();
+        return { };
+    }
 
     uint64_t beforeScriptExecutionCount = ScriptController::scriptExecutionCount();
 

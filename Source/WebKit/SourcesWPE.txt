@@ -42,6 +42,7 @@ NetworkProcess/cache/NetworkCacheIOChannelGLib.cpp
 
 NetworkProcess/glib/DNSCache.cpp
 NetworkProcess/glib/NetworkMDNSRegisterGLib.cpp
+NetworkProcess/webrtc/MDNSResponderSummit.cpp @no-unify
 NetworkProcess/glib/WebKitCachedResolver.cpp
 NetworkProcess/glib/WebKitOverridingResolver.cpp
 

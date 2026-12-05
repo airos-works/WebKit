@@ -49,6 +49,7 @@ if (USE_TEXTURE_MAPPER)
         platform/graphics/texmap/coordinated/CoordinatedImageBackingStoreTextureMapper.cpp
         platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferNativeImage.cpp
         platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferRGB.cpp
+        platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferYUV.cpp
         platform/graphics/texmap/coordinated/CoordinatedPlatformLayerTextureMapper.cpp
     )
 

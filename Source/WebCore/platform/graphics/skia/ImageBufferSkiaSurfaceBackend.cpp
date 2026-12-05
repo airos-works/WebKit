@@ -59,9 +59,9 @@ unsigned ImageBufferSkiaSurfaceBackend::calculateBytesPerRow(const IntSize& back
 ImageBufferSkiaSurfaceBackend::ImageBufferSkiaSurfaceBackend(const ImageBufferParameters& parameters, sk_sp<SkSurface>&& surface, RenderingMode renderingMode)
     : ImageBufferSkiaBackend(parameters)
     , m_surface(WTF::move(surface))
-    , m_context(*m_surface->getCanvas(), renderingMode, parameters.purpose)
+    , m_context(makeUnique<GraphicsContextSkia>(*m_surface->getCanvas(), renderingMode, parameters.purpose))
 {
-    m_context.applyDeviceScaleFactor(parameters.resolutionScale);
+    m_context->applyDeviceScaleFactor(parameters.resolutionScale);
 }
 
 ImageBufferSkiaSurfaceBackend::~ImageBufferSkiaSurfaceBackend() = default;

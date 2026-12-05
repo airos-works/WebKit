@@ -28,7 +28,7 @@
 
 #include "BaselineAlignmentInlines.h"
 #include "FontMetrics.h"
-#include "RenderBox.h"
+#include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -92,6 +92,15 @@ size_t BaselineAlignmentState::sharedGroupIndex(WritingMode alignmentSubjectWrit
     return const_cast<BaselineAlignmentState*>(this)->findCompatibleSharedGroup(alignmentSubjectWritingMode, preference);
 }
 
+std::optional<LayoutUnit> BaselineAlignment::lineBaselineForAlignment(const RenderBox& box, ItemPosition preference)
+{
+    ASSERT(preference == ItemPosition::Baseline || preference == ItemPosition::LastBaseline);
+    auto baseline = preference == ItemPosition::Baseline ? box.firstLineBaseline() : box.lastLineBaseline();
+    if (baseline && (box.isHorizontalWritingMode() ? box.isScrollContainerY() : box.isScrollContainerX()))
+        return std::clamp(*baseline, 0_lu, box.logicalHeight());
+    return baseline;
+}
+
 float BaselineAlignment::baselineOffsetFromAlphabeticBaseline(AlignmentBaseline baseline, const FontMetrics& fontMetrics)
 {
     auto ascent = fontMetrics.ascent();
@@ -139,6 +148,11 @@ LayoutUnit BaselineAlignment::synthesizedBaseline(const RenderBox& box, FontBase
     else if (edge == BaselineSynthesisEdge::MarginBox)
         boxSize += lineDirection == BoxAxis::Horizontal ? box.verticalMarginExtent() : box.horizontalMarginExtent();
 
+    return synthesizedBaseline(boxSize, baselineType, writingModeForSynthesis, lineDirection);
+}
+
+LayoutUnit BaselineAlignment::synthesizedBaseline(LayoutUnit boxSize, FontBaseline baselineType, WritingMode writingModeForSynthesis, BoxAxis lineDirection)
+{
     if (baselineType == FontBaseline::Alphabetic) {
         // When synthesizing the alphabetic baseline for a box we are determining the distance
         // to the line-under edge. For a box with vertical-lr writing mode the location

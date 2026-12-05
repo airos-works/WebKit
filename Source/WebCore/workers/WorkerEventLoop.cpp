@@ -30,6 +30,8 @@
 #include "Microtasks.h"
 #include "WorkerOrWorkletGlobalScope.h"
 #include "WorkerOrWorkletThread.h"
+#include <JavaScriptCore/VM.h>
+#include <wtf/MainThread.h>
 
 namespace WebCore {
 
@@ -54,6 +56,19 @@ void WorkerEventLoop::scheduleToRun()
     // Post this task with a special event mode, so that it can be separated from other
     // kinds of tasks so that queued microtasks can run even if other tasks are ignored.
     globalScope->postTaskForMode([eventLoop = Ref { *this }] (ScriptExecutionContext& context) {
+#if USE(SUMMIT)
+        // A worker on the main thread (an extension's service worker) cycles
+        // the main run loop for synchronous loads such as importScripts(),
+        // with its script still on the stack. Run its tasks and microtasks
+        // once that script has returned: a microtask checkpoint needs an
+        // empty JavaScript stack, and Tampermonkey registers its event
+        // listeners until its first microtask runs. A cycle only runs work
+        // queued before it began, so posting again cannot spin.
+        if (isMainThread() && context.vm().entryScope) {
+            eventLoop->scheduleToRun();
+            return;
+        }
+#endif
         eventLoop->run(context.vm());
     }, WorkerEventLoop::taskMode());
 }

@@ -23,10 +23,23 @@
 #include "IntSize.h"
 #include <wtf/Noncopyable.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/ThreadSafeWeakPtr.h>
 
-#if !PLATFORM(GTK) && !PLATFORM(WPE)
+#if USE(SUMMIT) && defined(__egl_h_) && !defined(EPOXY_EGL_H)
+// ANGLE's EGL headers came first (WebGL's translation units, as on GTK and
+// WPE), and epoxy's cannot follow them. Mesa's Haiku EGL platform declares
+// EGLNativeWindowType as khronos_uintptr_t, which is this type.
+typedef unsigned long GLNativeWindowType;
+#elif !PLATFORM(GTK) && !PLATFORM(WPE)
+// Haiku's libepoxy declares the Khronos types itself rather than including
+// KHR/khrplatform.h, so whichever of the two is seen first wins and the other
+// conflicts. Everywhere else in WebCore epoxy is preferred when it is in use.
+#if USE(LIBEPOXY)
+#include <epoxy/egl.h>
+#else
 #include <EGL/eglplatform.h>
+#endif
 typedef EGLNativeWindowType GLNativeWindowType;
 #else
 typedef uint64_t GLNativeWindowType;
@@ -49,6 +62,29 @@ typedef void* EGLSurface;
 namespace WebCore {
 class GLDisplay;
 class PlatformDisplay;
+
+#if USE(SUMMIT)
+// GL objects may outlive their creating context. Keep their share-group identity
+// and loss state alive independently, including after a replacement is created.
+class GLContextState final : public ThreadSafeRefCounted<GLContextState> {
+public:
+    static Ref<GLContextState> create() { return adoptRef(*new GLContextState); }
+    void shareWith(const GLContextState& other) { m_shareGroup = other.m_shareGroup; }
+    bool sharesObjectsWith(const GLContextState& other) const { return m_shareGroup.ptr() == other.m_shareGroup.ptr(); }
+    bool isLost() const { return m_shareGroup->lost.load(); }
+    void markLost() { m_shareGroup->lost.store(true); }
+    void didDestroyContext() { m_destroyed.store(true); }
+    bool canDeleteResources(bool contextLocal = false) const;
+
+private:
+    struct ShareGroup final : ThreadSafeRefCounted<ShareGroup> {
+        std::atomic<bool> lost { false };
+    };
+    GLContextState() = default;
+    Ref<ShareGroup> m_shareGroup { adoptRef(*new ShareGroup) };
+    std::atomic<bool> m_destroyed { false };
+};
+#endif
 
 class GLContext final : public GLContextWrapper
 #if ENABLE(MEDIA_TELEMETRY)
@@ -95,6 +131,11 @@ public:
     bool unmakeContextCurrent();
     WEBCORE_EXPORT void swapBuffers();
     GCGLContext platformContext() const;
+#if USE(SUMMIT)
+    static RefPtr<GLContextState> currentState();
+    GLContextState& resourceState() const { return m_resourceState.get(); }
+    bool checkForContextLoss();
+#endif
 
     struct GLExtensions {
         bool OES_texture_npot { false };
@@ -155,6 +196,9 @@ private:
 #endif
 
     static bool getEGLConfig(EGLDisplay, EGLConfig*, int);
+#if USE(SUMMIT)
+    void initializeResetStatusFunction();
+#endif
 
 #if !LOG_DISABLED || !RELEASE_LOG_DISABLED
     bool enableDebugLogging();
@@ -176,6 +220,12 @@ private:
 #endif
 
     ThreadSafeWeakPtr<GLDisplay> m_display;
+#if USE(SUMMIT)
+    const Ref<GLContextState> m_resourceState { GLContextState::create() };
+    using ResetStatusFunction = unsigned (*)();
+    ResetStatusFunction m_resetStatusFunction { nullptr };
+    bool m_didInitializeResetStatusFunction { false };
+#endif
     mutable unsigned m_version { 0 };
     EGLContext m_context { nullptr };
     EGLSurface m_surface { nullptr };

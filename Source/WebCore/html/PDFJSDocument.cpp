@@ -51,6 +51,9 @@
 #include <JavaScriptCore/JSGlobalObjectInlines.h>
 #include <JavaScriptCore/JSString.h>
 #include <JavaScriptCore/ObjectConstructor.h>
+#if USE(SUMMIT)
+#include <pal/text/TextEncoding.h>
+#endif
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -148,6 +151,23 @@ Ref<DocumentParser> PDFJSDocument::createParser()
     return PDFJSDocumentParser::create(*this);
 }
 
+#if USE(SUMMIT)
+LocalFrame* PDFJSDocument::viewerFrame() const
+{
+    return m_iframe ? dynamicDowncast<LocalFrame>(m_iframe->contentFrame()) : nullptr;
+}
+
+static String pdfFilenameHaiku(PDFJSDocument& document)
+{
+    String filename;
+    if (auto* documentLoader = document.loader())
+        filename = documentLoader->response().suggestedFilename();
+    if (filename.isEmpty() && (document.url().protocolIsInHTTPFamily() || document.url().protocolIsFile()))
+        filename = PAL::decodeURLEscapeSequences(document.url().lastPathComponent());
+    return filename.isEmpty() ? "document.pdf"_s : filename;
+}
+#endif
+
 void PDFJSDocument::createDocumentStructure()
 {
     // Description of parameters:
@@ -157,6 +177,12 @@ void PDFJSDocument::createDocumentStructure()
     appendChild(rootElement);
 
     frame()->injectUserScripts(UserScriptInjectionTime::DocumentStart);
+
+#if USE(SUMMIT)
+    // Document::setTitle requires a connected HTML root and head.
+    rootElement->appendChild(HTMLHeadElement::create(*this));
+    setTitle(pdfFilenameHaiku(*this));
+#endif
 
     Ref body = HTMLBodyElement::create(*this);
     body->setAttribute(styleAttr, "margin: 0px;height: 100vh;"_s);
@@ -180,6 +206,11 @@ void PDFJSDocument::updateDuringParsing()
 
 void PDFJSDocument::finishedParsing()
 {
+#if USE(SUMMIT)
+    // Empty PDFs still need a viewer and a useful invalid-document error.
+    if (!m_iframe)
+        createDocumentStructure();
+#endif
     ASSERT(m_iframe);
     m_isFinishedParsing = true;
     if (m_isContentScriptLoaded)
@@ -194,6 +225,10 @@ void PDFJSDocument::postMessageToIframe(const String& name, JSC::JSObject* data)
 
     JSC::JSObject* message = JSC::constructEmptyObject(globalObject);
     message->putDirect(vm, vm.propertyNames->message, JSC::jsNontrivialString(vm, name));
+#if USE(SUMMIT)
+    message->putDirect(vm, JSC::Identifier::fromString(vm, "sourceURL"_s), JSC::jsNontrivialString(vm, url().string()));
+    message->putDirect(vm, JSC::Identifier::fromString(vm, "filename"_s), JSC::jsNontrivialString(vm, pdfFilenameHaiku(*this)));
+#endif
     if (data)
         message->putDirect(vm, JSC::Identifier::fromString(vm, "data"_s), data);
 
@@ -215,6 +250,16 @@ void PDFJSDocument::sendPDFArrayBuffer()
 {
     auto* documentLoader = loader();
     ASSERT(documentLoader);
+#if USE(SUMMIT)
+    auto bytes = documentLoader->mainResourceData();
+    auto arrayBuffer = bytes ? bytes->tryCreateArrayBuffer() : JSC::ArrayBuffer::tryCreate(0, 1);
+    if (arrayBuffer) {
+        auto& vm = globalObject()->vm();
+        JSC::JSLockHolder lock(vm);
+        auto* dataObject = JSC::JSArrayBuffer::create(vm, globalObject()->arrayBufferStructure(arrayBuffer->sharingMode()), WTF::move(arrayBuffer));
+        postMessageToIframe("open-pdf"_s, dataObject);
+    }
+#else
     if (auto mainResourceData = documentLoader->mainResourceData()) {
         if (auto arrayBuffer = mainResourceData->tryCreateArrayBuffer()) {
             auto& vm = globalObject()->vm();
@@ -223,6 +268,7 @@ void PDFJSDocument::sendPDFArrayBuffer()
             postMessageToIframe("open-pdf"_s, dataObject);
         }
     }
+#endif
 }
 
 void PDFJSDocument::finishLoadingPDF()
@@ -250,6 +296,8 @@ void PDFJSDocument::injectStyleAndContentScript()
     link->setAttribute(hrefAttr, "webkit-pdfjs-viewer://pdfjs/extras/cocoa/style.css"_s);
 #elif PLATFORM(GTK) || PLATFORM(WPE)
     link->setAttribute(hrefAttr, "webkit-pdfjs-viewer://pdfjs/extras/adwaita/style.css"_s);
+#elif USE(SUMMIT)
+    link->setAttribute(hrefAttr, "webkit-pdfjs-viewer://pdfjs/extras/haiku/style.css"_s);
 #endif
     contentDocument->head()->appendChild(link);
 
@@ -257,7 +305,11 @@ void PDFJSDocument::injectStyleAndContentScript()
     m_script = HTMLScriptElement::create(scriptTag, *contentDocument, false);
     ASSERT(m_listener);
     m_script->addEventListener(eventNames().loadEvent, *m_listener);
+#if USE(SUMMIT)
+    m_script->setAttribute(srcAttr, "webkit-pdfjs-viewer://pdfjs/extras/haiku/content-script.js"_s);
+#else
     m_script->setAttribute(srcAttr, "webkit-pdfjs-viewer://pdfjs/extras/content-script.js"_s);
+#endif
     contentDocument->body()->appendChild(*m_script);
 
     m_injectedStyleAndScript = true;

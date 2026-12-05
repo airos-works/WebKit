@@ -33,7 +33,7 @@
 ] dictionary Report {
     [ImplementationRequired] DOMString type;
     [ImplementationRequired] DOMString url;
-    [ImplementationRequired] (COEPInheritenceViolationReportBody or CORPViolationReportBody or CSPViolationReportBody or DeprecationReportBody or IntegrityViolationReportBody or TestReportBody)? body;
+    [ImplementationRequired] (COEPInheritenceViolationReportBody or CORPViolationReportBody or CSPViolationReportBody or DeprecationReportBody or IntegrityViolationReportBody or PermissionsPolicyViolationReportBody or TestReportBody)? body;
 };
 
 // https://html.spec.whatwg.org/#queue-a-cross-origin-embedder-policy-inheritance-violation
@@ -92,6 +92,18 @@
     [ImplementationRequired] USVString blockedURL;
     [ImplementationRequired] USVString destination;
     [ImplementationRequired] boolean reportOnly;
+};
+
+// https://w3c.github.io/webappsec-permissions-policy/#reporting
+[
+    JSGenerateToJSObject
+] dictionary PermissionsPolicyViolationReportBody {
+    [ImplementationRequired] DOMString featureId;
+    [ImplementationRequired] DOMString? sourceFile;
+    [ImplementationRequired] long? lineNumber;
+    [ImplementationRequired] long? columnNumber;
+    [ImplementationRequired] DOMString disposition;
+    [ImplementationRequired] DOMString? message;
 };
 
 // https://w3c.github.io/reporting/#generate-test-report-command

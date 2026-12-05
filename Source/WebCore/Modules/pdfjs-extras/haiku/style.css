@@ -1,0 +1,15 @@
+/* Copyright (C) 2026 air/OS contributors. SPDX-License-Identifier: BSD-2-Clause */
+/* Viewing, navigation, zoom, search and saving; editing is disabled in code. */
+#openFile, #secondaryOpenFile,
+#editorModeButtons, #editorModeSeparator, #editorUndoBar { display: none !important; }
+#summit-pdf-error {
+    box-sizing: border-box;
+    width: min(36rem, calc(100% - 3rem));
+    margin: 3rem auto;
+    padding: 1.5rem;
+    border: 1px solid #b9b9b9;
+    border-radius: 6px;
+    color: #242424;
+    background: #fff;
+    font: 16px/1.5 system-ui, sans-serif;
+}

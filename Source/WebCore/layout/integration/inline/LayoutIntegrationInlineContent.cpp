@@ -155,6 +155,51 @@ std::optional<size_t> InlineContent::firstBoxIndexForLayoutBox(const Layout::Box
     return it->value;
 }
 
+std::optional<size_t> InlineContent::textBoxIndexForOffset(const Layout::Box& layoutBox, unsigned offset) const
+{
+    auto first = firstBoxIndexForLayoutBox(layoutBox);
+    if (!first || !offset)
+        return first;
+
+    auto& boxes = m_displayContent.boxes;
+    constexpr size_t indexStride = 64;
+    if (boxes.size() < 2 * indexStride || boxes[*first].isLastForLayoutBox()
+        || offset <= boxes[*first].text().end())
+        return first;
+
+    // This index is only used for text whose visual and logical orders agree.
+    // Keep one entry per 64 boxes, and share the layout cache's invalidation
+    // lifetime. Long text fields otherwise scan all preceding lines many times
+    // for every key press, even when layout itself is incremental.
+    if (!m_textOffsetIndexCache)
+        m_textOffsetIndexCache = makeUnique<TextOffsetIndexCache>();
+    auto& indexes = m_textOffsetIndexCache->ensure(layoutBox, [&] {
+        Vector<size_t> indexes;
+        size_t count = 0;
+        for (size_t i = *first; i < boxes.size(); ++i) {
+            auto& box = boxes[i];
+            if (&box.layoutBox() != &layoutBox)
+                continue;
+            ASSERT(box.isTextOrSoftLineBreak());
+            if (!(count++ % indexStride))
+                indexes.append(i);
+            if (box.isLastForLayoutBox())
+                break;
+        }
+        indexes.shrinkToFit();
+        return indexes;
+    }).iterator->value;
+
+    // Include the preceding box and its end+1 boundary for upstream positions,
+    // wrapped lines, collapsed whitespace, and affinity at a line break.
+    auto candidate = std::lower_bound(indexes.begin(), indexes.end(), offset - 1, [&](size_t index, unsigned value) {
+        return boxes[index].text().end() < value;
+    });
+    if (candidate != indexes.begin())
+        --candidate;
+    return *candidate;
+}
+
 // Returns a block level box if the line is for block-in-inline.
 const InlineDisplay::Box* InlineContent::blockLevelBoxForLine(const InlineDisplay::Line& line) const
 {
@@ -209,6 +254,7 @@ const Vector<SVGTextFragment>& InlineContent::svgTextFragments(size_t index) con
 void InlineContent::releaseCaches()
 {
     m_firstBoxIndexCache = { };
+    m_textOffsetIndexCache = { };
     m_inlineBoxIndexCache = { };
 }
 

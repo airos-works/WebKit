@@ -2277,6 +2277,10 @@ void Node::moveTreeToNewScope(Node& root, TreeScope& oldScope, TreeScope& newSco
     Ref newDocument = newScope.documentScope();
     bool newScopeIsUAShadowTree = newScope.rootNode().hasBeenInUserAgentShadowTree();
     if (&oldDocument.get() != &newDocument.get()) {
+        // Summit (#290): adopted nodes may be observation targets that are now in a fully active
+        // document, so dormant intersection observers look at their targets again. (The fast
+        // adoption path below does not call Element::didMoveToNewDocument.)
+        IntersectionObserver::documentsMayHaveBecomeFullyActive();
         oldDocument->incrementReferencingNodeCount();
         RefPtr oldScopeScopedRegistry = scopedCustomElementRegistry(oldScope);
         bool isFastCase = isDocumentEligibleForFastAdoption(oldDocument) && !newScopeIsUAShadowTree;

@@ -265,7 +265,11 @@ void AudioWorkletNode::process(size_t framesToProcess)
             if (auto& input = inputs[inputIndex]) {
                 for (unsigned channelIndex = 0; channelIndex < input->numberOfChannels(); ++channelIndex) {
                     auto* channel = input->channel(channelIndex);
+#if USE(SUMMIT)
+                    AudioUtilities::applyNoise(channel->mutableSpan(), 0.01, context().noiseInjectionSalt());
+#else
                     AudioUtilities::applyNoise(channel->mutableSpan(), 0.01);
+#endif
                 }
             }
         }

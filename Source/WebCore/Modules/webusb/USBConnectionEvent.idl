@@ -1,0 +1,9 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+[Conditional=WEBUSB, Exposed=Window, SecureContext]
+interface USBConnectionEvent : Event {
+  constructor([AtomString] DOMString type, USBConnectionEventInit eventInitDict);
+  [SameObject] readonly attribute USBDevice device;
+};
+dictionary USBConnectionEventInit : EventInit {
+    required USBDevice device;
+};

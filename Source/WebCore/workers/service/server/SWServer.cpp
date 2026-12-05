@@ -694,7 +694,12 @@ void SWServer::scheduleJob(ServiceWorkerJobData&& jobData)
         ASSERT(protectedThis->m_connections.contains(jobData.connectionIdentifier()) || jobData.connectionIdentifier() == Process::identifier());
 
         auto registrationKey = jobData.registrationKey();
-        protectedThis->validateRegistrationDomain(WebCore::RegistrableDomain(jobData.topOrigin), jobData.type, protectedThis->m_scopeToRegistrationMap.contains(registrationKey), [weakThis = WTF::move(weakThis), jobData = WTF::move(jobData)] (bool isValid) mutable {
+        // Read before the completion moves jobData: a call's arguments are
+        // made in no set order (GCC makes the completion first).
+        WebCore::RegistrableDomain topDomain { jobData.topOrigin };
+        auto jobType = jobData.type;
+        bool hasRegistration = protectedThis->m_scopeToRegistrationMap.contains(registrationKey);
+        protectedThis->validateRegistrationDomain(WTF::move(topDomain), jobType, hasRegistration, [weakThis = WTF::move(weakThis), jobData = WTF::move(jobData)] (bool isValid) mutable {
             RefPtr protectedThis = weakThis.get();
             if (!protectedThis)
                 return;

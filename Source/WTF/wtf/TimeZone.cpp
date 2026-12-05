@@ -44,7 +44,7 @@ void timeZoneDidChange()
     g_lastTimeZoneID.fetch_add(1, std::memory_order_relaxed);
 }
 
-#if !USE(TIME_ZONE_CHANGE_NOTIFICATIONS)
+#if !USE(TIME_ZONE_CHANGE_NOTIFICATIONS) && !PLATFORM(HAIKU)
 void listenForTimeZoneChangeNotifications() { }
 #endif
 

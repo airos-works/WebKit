@@ -255,6 +255,7 @@ ExceptionOr<void> SourceBuffer::setTimestampOffset(double offset)
 
     // 7. Update the attribute to the new value.
     m_private->setTimestampOffset(newTimestampOffset);
+    m_private->resetParserTimestampOffset();
 
     m_private->resetTimestampOffsetInTrackBuffers();
 

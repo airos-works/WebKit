@@ -87,6 +87,10 @@ inline void CollectionTraversal<CollectionTraversalType::Descendants>::traverseB
 template <typename CollectionClass>
 inline auto CollectionTraversal<CollectionTraversalType::WeakPtrDescendants>::begin(const CollectionClass& collection, ContainerNode& rootNode) -> Iterator
 {
+    if constexpr (requires { collection.isDefinitelyEmpty(); }) {
+        if (collection.isDefinitelyEmpty())
+            return nullptr;
+    }
     auto it = descendantsOfType<Element>(rootNode).begin();
     while (it && !collection.elementMatches(protect(*it)))
         ++it;
@@ -98,6 +102,10 @@ inline auto CollectionTraversal<CollectionTraversalType::WeakPtrDescendants>::be
 template <typename CollectionClass>
 inline auto CollectionTraversal<CollectionTraversalType::WeakPtrDescendants>::last(const CollectionClass& collection, ContainerNode& rootNode) -> Iterator
 {
+    if constexpr (requires { collection.isDefinitelyEmpty(); }) {
+        if (collection.isDefinitelyEmpty())
+            return nullptr;
+    }
     ElementDescendantIterator<Element> it { rootNode, ElementTraversal::lastWithin(rootNode) };
     while (it && !collection.elementMatches(protect(*it)))
         --it;

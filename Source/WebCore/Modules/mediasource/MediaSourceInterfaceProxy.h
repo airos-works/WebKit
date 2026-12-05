@@ -49,6 +49,7 @@ public:
     virtual void monitorSourceBuffers() = 0;
     virtual bool isClosed() const = 0;
     virtual bool isEnded() const = 0;
+    virtual bool isPlaybackEnded() const = 0;
     virtual MediaTime duration() const = 0;
     virtual PlatformTimeRanges buffered() const = 0;
     virtual PlatformTimeRanges seekable() const = 0;

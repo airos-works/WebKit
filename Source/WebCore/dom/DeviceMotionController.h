@@ -57,6 +57,9 @@ public:
     NODELETE DeviceClient& client() final;
 
     static DeviceMotionController* from(Page*);
+#if !PLATFORM(IOS_FAMILY)
+    WEBCORE_EXPORT static void provideTo(Page&, DeviceMotionClient&);
+#endif
     static bool isActiveAt(Page*);
 
 private:

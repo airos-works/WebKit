@@ -1,0 +1,6 @@
+// Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause
+// https://html.spec.whatwg.org/multipage/system-state.html#custom-handlers
+[Conditional=CUSTOM_PROTOCOL_HANDLERS] interface mixin NavigatorContentUtils {
+    [SecureContext] undefined registerProtocolHandler(DOMString scheme, USVString url);
+    [SecureContext] undefined unregisterProtocolHandler(DOMString scheme, USVString url);
+};

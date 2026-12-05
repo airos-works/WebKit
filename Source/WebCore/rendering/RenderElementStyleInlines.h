@@ -57,6 +57,14 @@ inline bool RenderElement::hasAppleVisualEffectRequiringBackdropFilter() const {
 inline bool RenderElement::mayContainOutOfFlowPositionedObjects(const Style::ComputedStyle* styleToUse) const
 {
     auto shouldApplyLayoutOrPaintContainment = [this](const auto& style) {
+        // Summit (#289): layout and paint containment come only from `contain` (container-type
+        // adds style and size containment, see usedContain()) and from content-visibility. Reject
+        // ordinary renderers on those style bits before fetching the element.
+        if (!style.contain().containsAny({ Style::ContainValue::Layout, Style::ContainValue::Paint })
+            && style.contentVisibility() != ContentVisibility::Hidden
+            && style.contentVisibility() != ContentVisibility::Auto)
+            return false;
+
         RefPtr element = this->element();
         if (!element)
             return false;

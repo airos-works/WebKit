@@ -29,9 +29,11 @@
 #if ENABLE(WK_WEB_EXTENSIONS)
 
 #include "WebExtensionContext.h"
+#include "WebExtensionController.h"
 #include "WebExtensionScriptInjectionParameters.h"
-
+#include "WebUserContentControllerProxy.h"
 #include <wtf/Borrow.h>
+#include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
 
@@ -98,6 +100,23 @@ void WebExtensionRegisteredScript::merge(WebExtensionRegisteredScriptParameters&
 
     if (!parameters.world && m_parameters.world)
         parameters.world = m_parameters.world.value();
+
+#if USE(SUMMIT_EXTENSIONS)
+    if (!parameters.userScriptSources && m_parameters.userScriptSources)
+        parameters.userScriptSources = m_parameters.userScriptSources.value();
+
+    if (!parameters.includeGlobs && m_parameters.includeGlobs)
+        parameters.includeGlobs = m_parameters.includeGlobs.value();
+
+    if (!parameters.excludeGlobs && m_parameters.excludeGlobs)
+        parameters.excludeGlobs = m_parameters.excludeGlobs.value();
+
+    if (!parameters.cookieStoreIdentifiers && m_parameters.cookieStoreIdentifiers)
+        parameters.cookieStoreIdentifiers = m_parameters.cookieStoreIdentifiers.value();
+
+    if (!parameters.userScriptWorldIdentifier && m_parameters.userScriptWorldIdentifier)
+        parameters.userScriptWorldIdentifier = m_parameters.userScriptWorldIdentifier.value();
+#endif
 }
 
 void WebExtensionRegisteredScript::addUserScript(const String& identifier, API::UserScript& userScript)

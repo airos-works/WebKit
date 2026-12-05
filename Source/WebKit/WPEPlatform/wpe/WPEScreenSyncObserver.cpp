@@ -63,6 +63,15 @@ WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(ObserverCallback);
  */
 struct _WPEScreenSyncObserverPrivate {
     Lock lock;
+#if USE(SUMMIT)
+    // Held from the change of the callbacks to the start() or stop() it calls
+    // for. Without it a stop() for the last callback, removed on the sync
+    // thread, could run after a start() for a callback added meanwhile on the
+    // main thread (which found the observer still running): the observer then
+    // stayed stopped with a callback, and its page got no more frames (a
+    // stalled Speedometer on Android).
+    Lock startStopLock;
+#endif
     HashMap<unsigned, std::unique_ptr<ObserverCallback>> callbacks WTF_GUARDED_BY_LOCK(lock);
 };
 
@@ -108,6 +117,9 @@ guint wpe_screen_sync_observer_add_callback(WPEScreenSyncObserver* observer, WPE
     g_return_val_if_fail(syncFunc, 0);
 
     auto* priv = observer->priv;
+#if USE(SUMMIT)
+    Locker startStopLocker { priv->startStopLock };
+#endif
     bool shouldStart = false;
     unsigned nextCallbackID = 0;
     {
@@ -139,6 +151,9 @@ void wpe_screen_sync_observer_remove_callback(WPEScreenSyncObserver* observer, g
     g_return_if_fail(id > 0);
 
     auto* priv = observer->priv;
+#if USE(SUMMIT)
+    Locker startStopLocker { priv->startStopLock };
+#endif
     bool shouldStop = false;
     {
         Locker locker { priv->lock };

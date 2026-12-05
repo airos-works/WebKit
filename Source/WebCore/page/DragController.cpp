@@ -1800,10 +1800,20 @@ std::pair<DragImage, RefPtr<TextIndicator>> DragController::dragImageAndTextIndi
 
 #if !PLATFORM(COCOA) && !(PLATFORM(WIN) && USE(CAIRO))
 
+#if PLATFORM(HAIKU)
+std::pair<DragImage, RefPtr<TextIndicator>> DragController::dragImageAndTextIndicatorForLink(Element& element, URL&, const String&, float)
+{
+    // The link itself, as other elements are dragged.
+    if (RefPtr frame = element.document().frame())
+        return { dragImageForNode(*frame, element), nullptr };
+    return { };
+}
+#else
 std::pair<DragImage, RefPtr<TextIndicator>> DragController::dragImageAndTextIndicatorForLink(Element&, URL&, const String&, float)
 {
     return { };
 }
+#endif
 
 #endif
 

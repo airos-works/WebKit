@@ -37,6 +37,10 @@
 #include <pal/cf/CoreMediaSoftLink.h>
 #endif
 
+#if PLATFORM(HAIKU) && ENABLE(MEDIA_STREAM)
+#include "SpeechRecognitionTaskHaiku.h"
+#endif
+
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SpeechRecognizer);
@@ -50,7 +54,17 @@ SpeechRecognizer::SpeechRecognizer(DelegateCallback&& delegateCallback, Ref<Spee
 {
 }
 
+#if PLATFORM(HAIKU) && ENABLE(MEDIA_STREAM)
+SpeechRecognizer::~SpeechRecognizer()
+{
+    // The page closed, or another recognition takes this one's place: the
+    // system's recogniser is given up without a word to anybody.
+    if (RefPtr task = std::exchange(m_task, nullptr))
+        task->invalidate();
+}
+#else
 SpeechRecognizer::~SpeechRecognizer() = default;
+#endif
 
 void SpeechRecognizer::abort(std::optional<SpeechRecognitionError>&& error)
 {
@@ -61,6 +75,11 @@ void SpeechRecognizer::abort(std::optional<SpeechRecognitionError>&& error)
     if (error)
         m_delegateCallback(SpeechRecognitionUpdate::createError(clientIdentifier(), *error));
 
+#if PLATFORM(HAIKU) && ENABLE(MEDIA_STREAM)
+    // speechend and soundend come before audioend.
+    if (RefPtr task = m_task)
+        task->audioWillEnd();
+#endif
     stopCapture();
     abortRecognition();
 }
@@ -71,6 +90,10 @@ void SpeechRecognizer::stop()
         return;
     m_state = State::Stopping;
 
+#if PLATFORM(HAIKU) && ENABLE(MEDIA_STREAM)
+    if (RefPtr task = m_task)
+        task->audioWillEnd();
+#endif
     stopCapture();
     stopRecognition();
 }
@@ -95,8 +118,17 @@ void SpeechRecognizer::prepareForDestruction()
 void SpeechRecognizer::start(Ref<RealtimeMediaSource>&& source, bool mockSpeechRecognitionEnabled)
 {
     if (!startRecognition(mockSpeechRecognitionEnabled, clientIdentifier(), m_request->lang(), m_request->continuous(), m_request->interimResults(), m_request->maxAlternatives())) {
+#if PLATFORM(HAIKU)
+        // Why not (no recogniser on this system, no model installed, a
+        // language no model knows), and then the end, which a page expects
+        // after an error.
+        auto error = std::exchange(m_startError, std::nullopt).value_or(SpeechRecognitionError { SpeechRecognitionErrorType::ServiceNotAllowed, "Failed to start recognition"_s });
+        m_delegateCallback(SpeechRecognitionUpdate::createError(clientIdentifier(), WTF::move(error)));
+        m_delegateCallback(SpeechRecognitionUpdate::create(clientIdentifier(), SpeechRecognitionUpdateType::End));
+#else
         auto error = SpeechRecognitionError { SpeechRecognitionErrorType::ServiceNotAllowed, "Failed to start recognition"_s };
         m_delegateCallback(SpeechRecognitionUpdate::createError(clientIdentifier(), WTF::move(error)));
+#endif
         return;
     }
 
@@ -131,7 +163,7 @@ void SpeechRecognizer::stopCapture()
     m_delegateCallback(SpeechRecognitionUpdate::create(clientIdentifier(), SpeechRecognitionUpdateType::AudioEnd));
 }
 
-#if !HAVE(SPEECHRECOGNIZER)
+#if !HAVE(SPEECHRECOGNIZER) && !(PLATFORM(HAIKU) && ENABLE(MEDIA_STREAM))
 
 void SpeechRecognizer::dataCaptured(const MediaTime&, const PlatformAudioData&, const AudioStreamDescription&, size_t)
 {

@@ -25,11 +25,16 @@
 
 [
     Conditional=WK_WEB_EXTENSIONS,
+    UseCPPAPI,
     MainWorldOnly,
 ] interface WebExtensionAPIWebNavigationEvent {
 
-    [NeedsFrameIdentifier, RaisesException] void addListener([CallbackHandler] function listener, [NSDictionary, Optional] any filter);
+    [NeedsFrameIdentifier, RaisesStringException] void addListener([CallbackHandler] function listener, [JSONValue, Optional] any filter);
     [NeedsFrameIdentifier] void removeListener([CallbackHandler] function listener);
     boolean hasListener([CallbackHandler] function listener);
+    [Platform=SUMMIT] boolean hasListeners();
+    [Platform=SUMMIT, RaisesStringException] void addRules([Optional, ValuesAllowed] any rules, [Optional, ValuesAllowed] any callback);
+    [Platform=SUMMIT, RaisesStringException] void getRules([Optional, ValuesAllowed] any ruleIdentifiers, [Optional, ValuesAllowed] any callback);
+    [Platform=SUMMIT, RaisesStringException] void removeRules([Optional, ValuesAllowed] any ruleIdentifiers, [Optional, ValuesAllowed] any callback);
 
 };

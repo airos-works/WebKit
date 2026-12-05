@@ -107,11 +107,19 @@ void PlatformDisplay::terminateEGLDisplay()
     m_eglDisplay->terminate();
 }
 
-GLContext* PlatformDisplay::sharingGLContext()
+std::shared_ptr<GLContext> PlatformDisplay::sharingGLContext()
 {
+    Locker locker { m_sharingGLContextLock };
+#if USE(SUMMIT)
+    // Callers keep a lease while constructing a context or temporarily binding
+    // the root. A lost generation can then be replaced without destroying a
+    // root that another thread is still using.
+    if (m_sharingGLContext && m_sharingGLContext->resourceState().isLost())
+        m_sharingGLContext = nullptr;
+#endif
     if (!m_sharingGLContext)
         m_sharingGLContext = GLContext::createSharing(*this);
-    return m_sharingGLContext.get();
+    return m_sharingGLContext;
 }
 
 void PlatformDisplay::clearGLContexts()
@@ -122,6 +130,7 @@ void PlatformDisplay::clearGLContexts()
 #if ENABLE(VIDEO) && USE(GSTREAMER_GL)
     m_gstGLContext = nullptr;
 #endif
+    Locker locker { m_sharingGLContextLock };
     m_sharingGLContext = nullptr;
 }
 

@@ -52,6 +52,10 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 class SkCanvas;
 
 namespace WebCore {
+class CoordinatedImageBackingStore;
+#if USE(TEXTURE_MAPPER)
+class TextureMapper;
+#endif
 class TransformationMatrix;
 }
 
@@ -76,6 +80,12 @@ public:
 
     uint64_t surfaceID() const;
     int maxTextureSize() const { return m_maxTextureSize; }
+#if PLATFORM(HAIKU)
+    // The GL limit of this process's display, learnt by the spare process
+    // before its first page or by the first compositor: later compositors
+    // make their GL context without making the page wait for it.
+    static void noteMaxTextureSizeHaiku(int);
+#endif
 
     void backgroundColorDidChange();
 #if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
@@ -91,6 +101,47 @@ public:
     void invalidate();
     void suspend();
     void resume();
+#if PLATFORM(HAIKU)
+    void recoverFromStallHaiku(Seconds waited);
+#if USE(TEXTURE_MAPPER)
+    bool recreateContextHaiku();
+    void resumeAfterContextLossHaiku();
+    // A page hidden for a while gives back its GPU memory, and gets it again
+    // when shown (LayerTreeHost::releaseGraphicsWhileHiddenHaiku()). Main
+    // thread; release is refused while a composition is pending.
+    bool releaseGraphicsWhileHiddenHaiku(bool releaseContext, Vector<Ref<WebCore::CoordinatedImageBackingStore>>&& images);
+    bool restoreGraphicsAfterHiddenHaiku();
+#endif
+    // When the frame that shows a change made now is due: the one after the
+    // last frame whose scene was taken (any thread).
+    std::optional<MonotonicTime> nextFrameTimeHaiku(MonotonicTime now) const;
+    // When the last frame whose scene was taken was due, and the period of
+    // the grid frames keep to; none before the first frame (any thread).
+    std::optional<std::pair<MonotonicTime, Seconds>> frameGridHaiku() const;
+    // SUMMIT_UPDATE_WAIT_TRACE=1: when the composition that took the page's
+    // last rendering update reached each of its steps, for the page's record
+    // of what it waited for (LayerTreeHost; main thread, once each).
+    struct UpdateCompositionTimesHaiku {
+        MonotonicTime requested;
+        MonotonicTime tilesReady;
+        MonotonicTime started;
+        MonotonicTime flushStarted;
+        MonotonicTime tileUpdatesStarted;
+        MonotonicTime flushed;
+        MonotonicTime painted;
+        MonotonicTime presented;
+        unsigned pendingTilesAtRequest { 0 };
+        bool releasedAfterCommit { false };
+    };
+    UpdateCompositionTimesHaiku takeUpdateCompositionTimesHaiku();
+    static bool traceUpdateWaitHaiku();
+    // Whether the page's next rendering update may start once a composition
+    // has taken the last one's layer state (SUMMIT_OVERLAP_RENDERING), and,
+    // set by the page before it asks for a composition, whether this one
+    // must wait for the whole frame instead (a forced repaint).
+    static bool overlapsRenderingHaiku();
+    void setUpdateWaitsForFrameHaiku(bool waits) { m_updateWaitsForFrameHaiku.store(waits); }
+#endif
 
     bool isActive() const;
 
@@ -109,7 +160,15 @@ public:
 
     void releaseMemory(WTF::Critical);
 
+    // Null with the TextureMapper compositor (air/OS), whose GL context is not Skia's.
     sk_sp<GrContextThreadSafeProxy> threadSafeGrContext() const { return m_threadSafeGrContext; }
+#if USE(SUMMIT) && !USE(TEXTURE_MAPPER)
+    // After the compositor's GL context is lost (LayerTreeHost::recoverFromContextLossSkia()), main thread: a new
+    // context in a new share group, and a new Skia context with it; false when none could be made yet (it tries
+    // again). Compositions wait until resumeAfterContextLossSkia().
+    bool recreateContextSkia();
+    void resumeAfterContextLossSkia();
+#endif
 
 private:
     ThreadedCompositor(WebPage&, LayerTreeHost&, CoordinatedSceneState&);
@@ -122,7 +181,15 @@ private:
     void scheduleUpdateLocked();
     void renderLayerTree();
     TargetContents paintToCurrentGLContext(const OptionSet<WebCore::CompositionReason>&);
+#if USE(TEXTURE_MAPPER)
+    // air/OS composites with TextureMapper (upstream's GTK and WPE ports now
+    // composite with Skia only).
+    void paintToTextureMapper(const OptionSet<WebCore::CompositionReason>&);
+#endif
     void frameComplete();
+#if PLATFORM(HAIKU)
+    void renderTargetReleased();
+#endif
 
     void didCompositeRunLoopObserverFired();
 
@@ -140,9 +207,16 @@ private:
     CheckedPtr<LayerTreeHost> m_layerTreeHost;
     RefPtr<AcceleratedSurface> m_surface;
     RefPtr<CoordinatedSceneState> m_sceneState;
+#if USE(TEXTURE_MAPPER)
+    std::unique_ptr<WebCore::GLContext> m_context;
+    bool m_flipY { false };
+#endif
     sk_sp<GrContextThreadSafeProxy> m_threadSafeGrContext;
 
     int m_maxTextureSize { 0 };
+#if PLATFORM(HAIKU)
+    static std::atomic<int> s_maxTextureSizeHaiku;
+#endif
     std::atomic<unsigned> m_suspendedCount { 0 };
     WebCore::IntSize m_viewportSize;
     float m_deviceScaleFactor { 1 };
@@ -167,6 +241,61 @@ private:
     } m_state;
 
     RunLoop::Timer m_renderTimer;
+#if USE(SUMMIT) && !USE(TEXTURE_MAPPER)
+    // The last frame painted collected its damage and has none: nothing on screen changed.
+    bool m_frameChangedNothingSummit { false };
+#endif
+#if PLATFORM(HAIKU)
+    Seconds m_minimumFrameInterval;
+    MonotonicTime m_lastRenderTimestamp;
+    // When the frame the render timer was last started for was due, and when
+    // the next one is: frames keep to that grid, so the timer's wake-up delay
+    // does not lengthen the period.
+    MonotonicTime m_frameDueHaiku;
+    MonotonicTime m_nextFrameDueHaiku;
+    // The due time of the last frame whose scene was taken, and the period,
+    // in seconds, for nextFrameTimeHaiku() and frameGridHaiku().
+    std::atomic<double> m_flushedFrameDueHaiku { 0 };
+    std::atomic<double> m_frameIntervalHaiku { 0 };
+    bool m_isWaitingForRenderTarget WTF_GUARDED_BY_LOCK(m_state.lock) { false };
+    MonotonicTime m_renderTargetWaitStartedAt WTF_GUARDED_BY_LOCK(m_state.lock);
+    // recoverFromStallHaiku(): when the frame now in progress started, and
+    // the main thread's record of its last check.
+    MonotonicTime m_inProgressSinceHaiku WTF_GUARDED_BY_LOCK(m_state.lock);
+    MonotonicTime m_lastStallCheckHaiku;
+    MonotonicTime m_stallCheckPostedAtHaiku;
+    std::atomic<bool> m_stallCheckPendingHaiku { false };
+    enum class TestStallHaiku : uint8_t { Timer, Late, Frame };
+    bool testStallHaiku(TestStallHaiku);
+    unsigned m_renderCountHaiku { 0 };
+    UpdateCompositionTimesHaiku m_updateTimesHaiku WTF_GUARDED_BY_LOCK(m_state.lock);
+    std::atomic<bool> m_updateWaitsForFrameHaiku { false };
+#if USE(TEXTURE_MAPPER)
+    void warmShaderProgramsHaiku(unsigned remaining, bool waitsForQuiet);
+    void contextLostHaiku();
+    void testContextLossHaiku();
+    bool m_recoveringContextHaiku WTF_GUARDED_BY_LOCK(m_state.lock) { false };
+    // Set while a hidden page's GPU memory is given back; renders nothing
+    // until restoreGraphicsAfterHiddenHaiku() (m_recoveringContextHaiku is
+    // set too, which keeps compositions from being scheduled).
+    bool m_releasedWhileHiddenHaiku WTF_GUARDED_BY_LOCK(m_state.lock) { false };
+    void trimDriverCachesHaiku();
+    bool m_shaderWarmupStartedHaiku { false };
+    MonotonicTime m_contextRecoveryStartedHaiku;
+    MonotonicTime m_lastFrameSentHaiku;
+#endif
+#endif
+#if USE(TEXTURE_MAPPER)
+    std::unique_ptr<WebCore::TextureMapper> m_textureMapper;
+#endif
+#if USE(SUMMIT) && !USE(TEXTURE_MAPPER)
+    bool checkContextLossSkia();
+    void contextLostSkia();
+    // The share group of the compositor's GL context (PlatformDisplay holds the context for this thread).
+    RefPtr<WebCore::GLContextState> m_contextStateSkia;
+    bool m_recoveringContextSkia WTF_GUARDED_BY_LOCK(m_state.lock) { false };
+    MonotonicTime m_contextLostAtSkia;
+#endif
 
     struct {
         bool exposesFPS { false };

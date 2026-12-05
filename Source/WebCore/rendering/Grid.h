@@ -60,6 +60,7 @@ public:
 
     NODELETE GridSpan gridItemSpan(const RenderBox&, Style::GridTrackSizingDirection) const;
 
+    std::span<const GridCell> cellsInRow(unsigned row) const LIFETIME_BOUND { return m_grid[row].span(); }
     NODELETE const GridCell& cell(unsigned row, unsigned column) const LIFETIME_BOUND;
 
     NODELETE unsigned explicitGridStart(Style::GridTrackSizingDirection) const;

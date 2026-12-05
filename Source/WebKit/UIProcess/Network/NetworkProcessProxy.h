@@ -82,6 +82,7 @@ class SessionID;
 }
 
 namespace WebCore {
+struct CookieChange;
 class AuthenticationChallenge;
 class CertificateInfo;
 class SharedBuffer;
@@ -114,6 +115,9 @@ class ListDataObserver;
 class WebCompiledContentRuleList;
 class WebPageProxy;
 class WebUserContentControllerProxy;
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+struct WebExtensionWebRequestGateResultHaiku;
+#endif
 
 enum class BackgroundFetchChange : uint8_t;
 enum class LoadedWebArchive : bool;
@@ -312,6 +316,18 @@ public:
     void resourceLoadDidReceiveChallenge(WebPageProxyIdentifier, ResourceLoadInfo&&, WebCore::AuthenticationChallenge&&);
     void resourceLoadDidReceiveResponse(WebPageProxyIdentifier, ResourceLoadInfo&&, WebCore::ResourceResponse&&);
     void resourceLoadDidCompleteWithError(WebPageProxyIdentifier, ResourceLoadInfo&&, WebCore::ResourceResponse&&, WebCore::ResourceError&&);
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    void resourceLoadWebRequestDecisionHaiku(WebPageProxyIdentifier, uint8_t phase, ResourceLoadInfo&&, WebCore::ResourceRequest&&, std::optional<IPC::FormDataReference>&&, std::optional<WebCore::ResourceResponse>&&, std::optional<WebCore::AuthenticationChallenge>&&, CompletionHandler<void(WebExtensionWebRequestGateResultHaiku&&)>&&);
+    // Process-wide union of phases with live blocking webRequest listeners,
+    // pushed to every network process (including ones launched later).
+    static void setWebRequestBlockingPhasesHaiku(uint8_t);
+    static uint8_t webRequestBlockingPhasesHaiku();
+    // An extension's declarativeNetRequest rule list and its installation
+    // order: the most recently installed extension's header changes win (#366).
+    // patterns: the URLs its header actions may change (its host permissions).
+    static void setDeclarativeNetRequestOrderHaiku(const String& identifier, std::optional<uint64_t> installationOrder, Vector<String>&& patterns = { });
+    static const Vector<std::pair<String, Vector<String>>>& declarativeNetRequestOrderHaiku();
+#endif
 
     void didAllowPrivateTokenUsageByThirdPartyForTesting(PAL::SessionID, bool wasAllowed, URL&&);
 
@@ -381,6 +397,27 @@ public:
     void navigateServiceWorkerClient(WebCore::FrameIdentifier, WebCore::ScriptExecutionContextIdentifier, const URL&, CompletionHandler<void(std::optional<WebCore::PageIdentifier>, std::optional<WebCore::FrameIdentifier>)>&&);
 
     void cookiesDidChange(PAL::SessionID);
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // Summit's blocker (#341): the hosts of tracker rules, for CNAME
+    // uncloaking in every network process (BWebKitSetCloakedTrackerHosts);
+    // whether a page's requests are checked (its blocker is on).
+    static void setCloakedTrackerHostsHaiku(Vector<String>&&);
+    // A session's network settings (BWebKitContext::SetNetworkSettings);
+    // kept for network processes launched later.
+    static void setNetworkSettingsHaiku(PAL::SessionID, String&& json);
+    // A session's settings, for its web processes' media requests.
+    static String networkSettingsJSONHaiku(PAL::SessionID);
+    static void setCloakedTrackerCheckHaiku(WebPageProxyIdentifier, bool checks);
+    void protectionEventHaiku(WebPageProxyIdentifier, String&& kind, URL&&, String&& canonicalName, String&& type);
+#endif
+#if USE(SOUP) && USE(SUMMIT)
+    // A Tor session's settings (#357, NetworkSessionSoup::setTorSettingsSummit);
+    // kept for network processes launched later, which get them first.
+    static void setTorSettingsSoup(PAL::SessionID, String&& json);
+#endif
+#if USE(SUMMIT_COOKIE_CHANGES)
+    void cookiesDidChangeWithDetails(PAL::SessionID, const Vector<WebCore::CookieChange>&);
+#endif
 
 #if ENABLE(INSPECTOR_NETWORK_THROTTLING)
     void setEmulatedConditions(PAL::SessionID, std::optional<uint64_t> bandwidthBytesPerSecond, Seconds latency);

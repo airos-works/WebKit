@@ -374,6 +374,10 @@ public:
     enum class IsServiceWorkerNavigationLoad : bool { No, Yes };
     enum class WillOpenInNewWindow : bool { No, Yes };
     // For subresource requests the FrameLoadType parameter has no effect and can be skipped.
+#if USE(SUMMIT)
+    // Accept-Language under fingerprinting protection (Summit #323).
+    static const String& fingerprintingProtectionAcceptLanguage();
+#endif
     void updateRequestAndAddExtraFields(ResourceRequest&, IsMainResource, FrameLoadType = FrameLoadType::Standard, ShouldUpdateAppInitiatedValue = ShouldUpdateAppInitiatedValue::Yes, IsServiceWorkerNavigationLoad = IsServiceWorkerNavigationLoad::No, WillOpenInNewWindow = WillOpenInNewWindow::No, Document* = nullptr);
 
     void scheduleRefreshIfNeeded(Document&, const String& content, IsMetaRefresh);

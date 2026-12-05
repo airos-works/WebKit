@@ -77,6 +77,14 @@
 #include <wtf/text/MakeString.h>
 #include <wtf/text/TextStream.h>
 
+#if USE(SUMMIT)
+#include "SkiaPaintingEngine.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <wtf/MonotonicTime.h>
+#endif
+
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(CapturedElement);
@@ -305,7 +313,7 @@ void ViewTransition::callUpdateCallback()
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
-        protectedThis->m_updateCallbackTimeout = nullptr;
+        protectedThis->m_phaseTimer = nullptr;
         if (isFulfilled) {
             protect(protectedThis->m_updateCallbackDone.second)->resolve();
             protectedThis->activateViewTransition();
@@ -321,7 +329,7 @@ void ViewTransition::callUpdateCallback()
         protectedThis->skipViewTransition(WTF::move(result));
     });
 
-    m_updateCallbackTimeout = protect(document->eventLoop())->scheduleTask(defaultTimeout, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
+    m_phaseTimer = protect(document->eventLoop())->scheduleTask(defaultTimeout, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
         RefPtr protectedThis = weakThis;
         if (!protectedThis || !protectedThis->document())
             return;
@@ -331,7 +339,7 @@ void ViewTransition::callUpdateCallback()
             if (!protectedThis)
                 return;
             // Not in the spec: the update callback settled after the timer fired.
-            if (!protectedThis->m_updateCallbackTimeout)
+            if (!protectedThis->m_phaseTimer)
                 return;
             if (protectedThis->m_phase == ViewTransitionPhase::Done)
                 return;
@@ -516,6 +524,19 @@ static LayoutPoint layerToLayoutOffset(const RenderLayerModelObject& renderer)
     return { };
 }
 
+#if USE(SUMMIT)
+// SUMMIT_VIEW_TRANSITION_TRACE=1: each snapshot a view transition paints (its
+// size, whether its buffer is on the GPU, and how long it took).
+static bool viewTransitionTraceHaiku()
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_VIEW_TRANSITION_TRACE");
+        return value && *value && strcmp(value, "0");
+    }();
+    return enabled;
+}
+#endif
+
 struct ElementSnapshotParameters {
     CheckedRef<RenderLayerModelObject> layerRenderer;
     Ref<LocalFrameView> frameView;
@@ -568,22 +589,56 @@ static void paintElementSnapshot(const ElementSnapshotParameters& parameters, Gr
     paintFlags.add(RenderLayer::PaintLayerFlag::AppliedTransform);
     paintFlags.add(RenderLayer::PaintLayerFlag::PaintingSkipDescendantViewTransition);
     protect(parameters.layerRenderer->layer())->paint(context, parameters.paintRect, subpixelOffset, frameView->paintBehavior(), nullptr, paintFlags);
+#if USE(SUMMIT)
+    // Overlay scroll bars paint in a pass of their own after everything
+    // else (LocalFrameView::paintContents and RenderLayerBacking run it);
+    // without it the snapshot of a scroller had none where the page showed
+    // them (scroller.html, scroller-child.html, #195).
+    protect(parameters.layerRenderer->layer())->paintOverlayScrollbarsHaiku(context, parameters.paintRect, subpixelOffset, frameView->paintBehavior(), paintFlags);
+#endif
 
     frameView->setPaintBehavior(oldPaintBehavior);
 }
 
 static RefPtr<ImageBuffer> snapshotElementVisualOverflowClippedToViewport(LocalFrame& frame, RenderLayerModelObject& renderer, const LayoutRect& snapshotRect, const LayoutSize& subpixelOffset = { })
 {
+#if USE(SUMMIT)
+    const auto startedAtHaiku = viewTransitionTraceHaiku() ? MonotonicTime::now() : MonotonicTime();
+#endif
     auto parameters = elementSnapshotParameters(frame, renderer, snapshotRect);
     if (!parameters)
         return nullptr;
 
     auto hostWindow = parameters->frameView->root() ? protect(parameters->frameView->root())->hostWindow() : nullptr;
-    auto buffer = ImageBuffer::create(parameters->paintRect.size(), RenderingMode::Accelerated, RenderingPurpose::Snapshot, parameters->scaleFactor, parameters->colorSpace, PixelFormat::BGRA8, hostWindow);
+#if PLATFORM(HAIKU)
+    // Painted where the page's tiles are painted, on the CPU or the GPU: a
+    // snapshot painted the other way rounded antialiased edges, text and
+    // blurs one unit or more away from the tiles it stands in for
+    // (old-content-object-fit-none, #182; inline-child-with-filter, #198).
+    // SUMMIT_VIEW_TRANSITION_GPU_SNAPSHOTS=1 or 0 chooses.
+    static const bool gpuSnapshots = [] {
+        const char* value = getenv("SUMMIT_VIEW_TRANSITION_GPU_SNAPSHOTS");
+        if (value && *value)
+            return !strcmp(value, "1");
+        return SkiaPaintingEngine::paintsTilesOnGPUHaiku();
+    }();
+    auto renderingMode = gpuSnapshots ? RenderingMode::Accelerated : RenderingMode::Unaccelerated;
+#else
+    auto renderingMode = RenderingMode::Accelerated;
+#endif
+    auto buffer = ImageBuffer::create(parameters->paintRect.size(), renderingMode, RenderingPurpose::Snapshot, parameters->scaleFactor, parameters->colorSpace, PixelFormat::BGRA8, hostWindow);
     if (!buffer)
         return nullptr;
 
     paintElementSnapshot(*parameters, buffer->context(), subpixelOffset);
+#if USE(SUMMIT)
+    if (startedAtHaiku) {
+        auto size = buffer->backendSize();
+        fprintf(stderr, "Summit view transition: snapshot %dx%d (%s) %s, painted in %.1f ms\n", size.width(), size.height(),
+            buffer->renderingMode() == RenderingMode::Accelerated ? "GPU" : "CPU", makeUTF8CString(renderer.debugDescription()).legacyCStringPointer(),
+            (MonotonicTime::now() - startedAtHaiku).milliseconds());
+    }
+#endif
     return buffer;
 }
 
@@ -1059,9 +1114,19 @@ void ViewTransition::handleTransitionFrame()
     }
 
     if (!hasActiveAnimations) {
-        m_phase = ViewTransitionPhase::Done;
-        clearViewTransition();
-        protect(m_finished.second)->resolve();
+        // Keep the pseudo-elements for the final paint. Clear them together with
+        // the active transition before finished reactions observe the document.
+        m_phase = ViewTransitionPhase::PendingDone;
+        // Schedule a fresh task so timers from this frame can observe its final state.
+        m_phaseTimer = document()->eventLoop().scheduleTask(0_s, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
+            RefPtr protectedThis = weakThis.get();
+            if (!protectedThis || protectedThis->m_phase != ViewTransitionPhase::PendingDone)
+                return;
+            protectedThis->m_phaseTimer = nullptr;
+            protectedThis->m_phase = ViewTransitionPhase::Done;
+            protectedThis->clearViewTransition();
+            protect(protectedThis->m_finished.second)->resolve();
+        });
         return;
     }
 
@@ -1314,8 +1379,19 @@ void ViewTransition::visibilityStateChanged()
 
     Ref document = *this->document();
     if (document->hidden()) {
+#if USE(SUMMIT)
+        // The page-visibility steps fire visibilitychange before they skip
+        // the transition; Document queues that event as a task, so skip in
+        // the task after it (transition-in-hidden-page, #183).
+        document->eventLoop().queueTask(TaskSource::UserInteraction, [protectedThis = Ref { *this }] {
+            RefPtr document = protectedThis->document();
+            if (document && document->hidden() && document->activeViewTransition() == protectedThis.ptr())
+                protectedThis->skipViewTransition(Exception { ExceptionCode::InvalidStateError, "Skipping view transition because document visibility state has become hidden."_s });
+        });
+#else
         if (document->activeViewTransition() == this)
             skipViewTransition(Exception { ExceptionCode::InvalidStateError, "Skipping view transition because document visibility state has become hidden."_s });
+#endif
     } else
         ASSERT(!document->activeViewTransition());
 }
@@ -1387,6 +1463,7 @@ TextStream& operator<<(TextStream& ts, ViewTransitionPhase phase)
     case ViewTransitionPhase::CapturingOldState: ts << "CapturingOldState"_s; break;
     case ViewTransitionPhase::UpdateCallbackCalled: ts << "UpdateCallbackCalled"_s; break;
     case ViewTransitionPhase::Animating: ts << "Animating"_s; break;
+    case ViewTransitionPhase::PendingDone: ts << "PendingDone"_s; break;
     case ViewTransitionPhase::Done: ts << "Done"_s; break;
     }
     return ts;

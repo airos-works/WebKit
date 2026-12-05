@@ -108,7 +108,7 @@ MediaTime SourceBufferPrivate::mediaSourceDuration() const
 
 void SourceBufferPrivate::setMode(SourceBufferAppendMode mode)
 {
-    ensureWeakOnDispatcher([mode](auto& buffer) {
+    enqueueSettingsChange([mode](auto& buffer) {
         assertIsCurrent(buffer.m_dispatcher.get());
         buffer.m_appendMode = mode;
     });
@@ -116,18 +116,36 @@ void SourceBufferPrivate::setMode(SourceBufferAppendMode mode)
 
 void SourceBufferPrivate::resetTimestampOffsetInTrackBuffers()
 {
-    // Can be called on SourceBuffer's thread.
-    ensureWeakOnDispatcher([](auto& buffer) {
-        buffer.iterateTrackBuffers([&](auto& trackBuffer) {
-            trackBuffer.resetTimestampOffset();
-        });
+    // The DOM and parser may share the main thread. Being on the dispatcher
+    // does not mean pending finalization has completed: always order a script
+    // offset change after that operation, including its final video samples.
+    enqueueSettingsChange([](auto& buffer) {
+        buffer.iterateTrackBuffers([](auto& trackBuffer) { trackBuffer.resetTimestampOffset(); });
     });
+}
+
+void SourceBufferPrivate::enqueueSettingsChange(Function<void(SourceBufferPrivate&)>&& change)
+{
+    // Settings changed after endOfStream must follow its asynchronous parser
+    // finalization, just as settings changed after an ordinary append do.
+    m_currentSourceBufferOperation = protect(m_currentSourceBufferOperation)->whenSettled(m_dispatcher, [weakThis = ThreadSafeWeakPtr { *this }, change = WTF::move(change)](auto result) mutable {
+        RefPtr buffer = weakThis.get();
+        if (!buffer)
+            return OperationPromise::createAndReject(PlatformMediaError::BufferRemoved);
+        change(*buffer);
+        return OperationPromise::createAndSettle(WTF::move(result));
+    });
+}
+
+void SourceBufferPrivate::resetParserTimestampOffset()
+{
+    enqueueSettingsChange([](auto& buffer) { buffer.resetParserTimestampOffsetInternal(); });
 }
 
 void SourceBufferPrivate::startChangingType()
 {
     // Can be called on SourceBuffer's thread.
-    ensureWeakOnDispatcher([](auto& buffer) {
+    enqueueSettingsChange([](auto& buffer) {
         assertIsCurrent(buffer.m_dispatcher.get());
         buffer.m_pendingInitializationSegmentForChangeType = true;
     });
@@ -138,6 +156,16 @@ void SourceBufferPrivate::setTimestampOffset(const MediaTime& timestampOffset)
     // Called from the SourceBuffer's dispatcher
     Locker locker { m_lock };
     m_timestampOffset = timestampOffset;
+    ++m_timestampOffsetVersion;
+}
+
+void SourceBufferPrivate::setTimestampOffsetForCodedFrame(const MediaTime& offset)
+{
+    m_appendSettings.timestampOffset = offset;
+    Locker locker { m_lock };
+    // A later script assignment is immediately observable and takes priority.
+    if (m_timestampOffsetVersion == m_appendSettings.timestampOffsetVersion)
+        m_timestampOffset = offset;
 }
 
 MediaTime SourceBufferPrivate::timestampOffset() const
@@ -488,7 +516,7 @@ void SourceBufferPrivate::reenqueueMediaForTime(TrackBuffer& trackBuffer, TrackI
     bool isEnded = false;
     if (RefPtr mediaSource = m_mediaSource.get())
         isEnded = mediaSource->isEnded();
-    if (trackBuffer.reenqueueMediaForTime(time, isEnded))
+    if (trackBuffer.reenqueueMediaForTime(time, isEnded, decoderPrerollForTrackID(trackID)))
         provideMediaData(trackBuffer, trackID);
 }
 
@@ -875,7 +903,7 @@ void SourceBufferPrivate::setGroupStartTimestamp(const MediaTime& mediaTime)
 {
     // Called on SourceBuffer's thread.
     ASSERT(isOnCreationThread());
-    ensureWeakOnDispatcher([mediaTime](auto& buffer) {
+    enqueueSettingsChange([mediaTime](auto& buffer) {
         assertIsCurrent(buffer.m_dispatcher.get());
         buffer.m_groupStartTimestamp = mediaTime;
     });
@@ -885,7 +913,7 @@ void SourceBufferPrivate::setGroupStartTimestampToEndTimestamp()
 {
     // Called on SourceBuffer's thread.
     ASSERT(isOnCreationThread());
-    ensureWeakOnDispatcher([](auto& buffer) {
+    enqueueSettingsChange([](auto& buffer) {
         assertIsCurrent(buffer.m_dispatcher.get());
         buffer.m_groupStartTimestamp = buffer.m_groupEndTimestamp;
     });
@@ -895,7 +923,7 @@ void SourceBufferPrivate::setShouldGenerateTimestamps(bool flag)
 {
     // Called on SourceBuffer's thread.
     ASSERT(isOnCreationThread());
-    ensureWeakOnDispatcher([flag](auto& buffer) {
+    enqueueSettingsChange([flag](auto& buffer) {
         assertIsCurrent(buffer.m_dispatcher.get());
         buffer.m_shouldGenerateTimestamps = flag;
     });
@@ -1009,7 +1037,22 @@ void SourceBufferPrivate::didReceiveSample(Ref<MediaSample>&& sample)
 
 Ref<MediaPromise> SourceBufferPrivate::append(Ref<SharedBuffer>&& buffer)
 {
-    m_currentSourceBufferOperation = protect(m_currentSourceBufferOperation)->whenSettled(m_dispatcher, [weakThis = ThreadSafeWeakPtr { *this }, buffer = WTF::move(buffer), abortCount = m_abortCount.load()](auto result) mutable {
+    return appendOrFinish(WTF::move(buffer));
+}
+
+Ref<MediaPromise> SourceBufferPrivate::finishParsing()
+{
+    return appendOrFinish(nullptr);
+}
+
+Ref<MediaPromise> SourceBufferPrivate::appendOrFinish(RefPtr<SharedBuffer>&& buffer)
+{
+    AppendSettings settings;
+    {
+        Locker locker { m_lock };
+        settings = { m_timestampOffset, m_timestampOffsetVersion, { m_appendWindowStart, m_appendWindowEnd } };
+    }
+    m_currentSourceBufferOperation = protect(m_currentSourceBufferOperation)->whenSettled(m_dispatcher, [weakThis = ThreadSafeWeakPtr { *this }, buffer = WTF::move(buffer), settings, abortCount = m_abortCount.load()](auto result) mutable {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis || !result)
             return MediaPromise::createAndReject(!result ? result.error() : PlatformMediaError::BufferRemoved);
@@ -1018,14 +1061,26 @@ Ref<MediaPromise> SourceBufferPrivate::append(Ref<SharedBuffer>&& buffer)
         // We have fully completed the previous append operation, we can start a new promise chain.
         protectedThis->m_currentAppendProcessing = MediaPromise::createAndResolve();
 
-        if (buffer->isEmpty())
-            return MediaPromise::createAndResolve();
-
         if (abortCount != protectedThis->m_abortCount)
             return MediaPromise::createAndResolve();
 
+        {
+            Locker locker { protectedThis->m_lock };
+            protectedThis->m_appendSettings = settings;
+            // A preceding queued finalization may have generated timestamps.
+            if (settings.timestampOffsetVersion == protectedThis->m_timestampOffsetVersion)
+                protectedThis->m_appendSettings.timestampOffset = protectedThis->m_timestampOffset;
+        }
+
+        // Explicit EOF must use the same pending-sample, buffered-range and
+        // duration processing as an append before renderers receive EOS.
+        if (!buffer)
+            return protectedThis->finishParsingInternal();
+        if (buffer->isEmpty())
+            return MediaPromise::createAndResolve();
+
         // Before the promise returned by appendInternal is resolved, the various callbacks would have been called and populating m_currentAppendProcessing.
-        return protectedThis->appendInternal(WTF::move(buffer));
+        return protectedThis->appendInternal(buffer.releaseNonNull());
     })->whenSettled(m_dispatcher, [weakThis = ThreadSafeWeakPtr { *this }](auto result) mutable -> Ref<OperationPromise> {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
@@ -1255,7 +1310,7 @@ bool SourceBufferPrivate::processMediaSample(SourceBufferPrivateClient& client, 
         // 1.3 If mode equals "sequence" and group start timestamp is set, then run the following steps:
         if (m_appendMode == SourceBufferAppendMode::Sequence && m_groupStartTimestamp.isValid()) {
             // 1.3.1 Set timestampOffset equal to group start timestamp - presentation timestamp.
-            setTimestampOffset(m_groupStartTimestamp - presentationTimestamp);
+            setTimestampOffsetForCodedFrame(m_groupStartTimestamp - presentationTimestamp);
 
             iterateTrackBuffers([&](auto& trackBuffer) {
                 trackBuffer.resetTimestampOffset();
@@ -1288,7 +1343,7 @@ bool SourceBufferPrivate::processMediaSample(SourceBufferPrivateClient& client, 
         MediaTime microsecond(1, 1000000);
 
         // 1.4 If timestampOffset is not 0, then run the following steps:
-        if (auto timestampOffset = this->timestampOffset()) {
+        if (auto timestampOffset = m_appendSettings.timestampOffset) {
             if (!trackBuffer.roundedTimestampOffset().isValid())
                 trackBuffer.setRoundedTimestampOffset(timestampOffset);
             if (presentationTimestamp.isValid() && presentationTimestamp.timeScale() != trackBuffer.lastFrameTimescale()) {
@@ -1351,7 +1406,7 @@ bool SourceBufferPrivate::processMediaSample(SourceBufferPrivateClient& client, 
         // 1.9 If frame end timestamp is greater than appendWindowEnd, then set the need random access
         // point flag to true, drop the coded frame, and jump to the top of the loop to start processing
         // the next coded frame.
-        auto [appendWindowStart, appendWindowEnd] = appendWindow();
+        auto [appendWindowStart, appendWindowEnd] = m_appendSettings.window;
         if (presentationTimestamp.isInvalid() || presentationTimestamp < appendWindowStart || frameEndTimestamp > appendWindowEnd) {
             // 1.8 Note.
             // Some implementations MAY choose to collect some of these coded frames with presentation
@@ -1671,8 +1726,10 @@ bool SourceBufferPrivate::processMediaSample(SourceBufferPrivateClient& client, 
 
         // 1.21 If generate timestamps flag equals true, then set timestampOffset equal to frame end timestamp.
         if (m_shouldGenerateTimestamps) {
-            setTimestampOffset(frameEndTimestamp);
-            resetTimestampOffsetInTrackBuffers();
+            setTimestampOffsetForCodedFrame(frameEndTimestamp);
+            // Generated timestamps change inside this operation, before the
+            // next coded frame, rather than after the operation completes.
+            iterateTrackBuffers([](auto& trackBuffer) { trackBuffer.resetTimestampOffset(); });
         }
         break;
     } while (true);

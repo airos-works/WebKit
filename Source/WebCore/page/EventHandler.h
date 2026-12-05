@@ -523,7 +523,8 @@ private:
 #endif
     
     enum class FireMouseOverOut : bool { No, Yes };
-    void updateMouseEventTargetNode(const AtomString& eventType, Node*, const PlatformMouseEvent&, FireMouseOverOut);
+    enum class DispatchPointerBoundaryEvents : bool { No, Yes };
+    void updateMouseEventTargetNode(const AtomString& eventType, Node*, const PlatformMouseEvent&, FireMouseOverOut, DispatchPointerBoundaryEvents = DispatchPointerBoundaryEvents::Yes);
 
     void notifyScrollableAreasOfMouseEvents(const AtomString& eventType, Element* lastElementUnderMouse, Element* elementUnderMouse);
 
@@ -759,6 +760,9 @@ private:
     PlatformMouseEvent m_lastPlatformMouseEvent;
 
 #if !ENABLE(IOS_TOUCH_EVENTS)
+#if ENABLE(POINTER_RAW_UPDATE)
+    bool m_dispatchingFakeMouseMove { false };
+#endif
     Timer m_fakeMouseMoveEventTimer;
 #endif
 

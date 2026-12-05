@@ -53,7 +53,29 @@ struct WebExtensionRegisteredScriptParameters {
 
     std::optional<WebExtensionContentWorldType> world;
     std::optional<WebCore::UserStyleLevel> styleLevel;
+
+#if USE(SUMMIT_EXTENSIONS)
+    // userScripts (identifier prefixed with webExtensionUserScriptPrefix): its
+    // sources in order, each a (file, code) pair with one of the two set, and
+    // the glob patterns the page URL must (not) match.
+    std::optional<Vector<std::pair<String, String>>> userScriptSources;
+    std::optional<Vector<String>> includeGlobs;
+    std::optional<Vector<String>> excludeGlobs;
+    // Firefox's cookieStoreId: the cookie stores (containers, private) whose
+    // tabs the script runs in; none means every tab.
+    std::optional<Vector<String>> cookieStoreIdentifiers;
+    // userScripts' worldId: the USER_SCRIPT world the script runs in (empty
+    // is the default one).
+    std::optional<String> userScriptWorldIdentifier;
+#endif
 };
+
+#if USE(SUMMIT_EXTENSIONS)
+// userScripts.register() IDs live beside scripting.registerContentScripts()
+// IDs, which may not start with '_', so the prefix keeps the two apart.
+static constexpr auto webExtensionUserScriptPrefix = "_us:"_s;
+inline bool isWebExtensionUserScriptIdentifier(const String& identifier) { return identifier.startsWith(webExtensionUserScriptPrefix); }
+#endif
 
 } // namespace WebKit
 

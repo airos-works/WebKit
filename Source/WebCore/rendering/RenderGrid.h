@@ -237,7 +237,7 @@ private:
     void prepareGridItemForPositionedLayout(RenderBox&);
     NODELETE bool hasStaticPositionForGridItem(const RenderBox&, Style::GridTrackSizingDirection) const;
 
-    void computeTrackSizesForDefiniteSize(Style::GridTrackSizingDirection, LayoutUnit availableSpace, RenderGridLayoutState&);
+    void computeTrackSizesForDefiniteSize(GridTrackSizingAlgorithm&, Style::GridTrackSizingDirection, LayoutUnit availableSpace, RenderGridLayoutState&) const;
     std::pair<LayoutUnit, LayoutUnit> computeTrackSizesForIndefiniteSize(GridTrackSizingAlgorithm&, Style::GridTrackSizingDirection, RenderGridLayoutState&) const;
     LayoutUnit computeTrackBasedLogicalHeight() const;
 
@@ -253,9 +253,10 @@ private:
 
     std::pair<LayoutUnit, LayoutUnit> gridAreaPositionForInFlowGridItem(const RenderBox&, Style::GridTrackSizingDirection) const;
 
+    std::pair<ItemPosition, unsigned> baselineAlignmentContextForGridItem(const RenderBox&, Style::GridTrackSizingDirection) const;
     GridAxisPosition columnAxisPositionForGridItem(const RenderBox&) const;
     GridAxisPosition rowAxisPositionForGridItem(const RenderBox&) const;
-    std::pair<LayoutUnit, LayoutUnit> alignmentStartAndOffsetForGridItem(const RenderBox&, Style::GridTrackSizingDirection, GridLanesResultRef, LayoutUnit gridItemSize) const;
+    std::pair<LayoutUnit, LayoutUnit> alignmentStartAndOffsetForGridItem(const RenderBox&, Style::GridTrackSizingDirection, GridLanesResultRef, LayoutUnit gridItemSize, OverflowAlignment) const;
     LayoutUnit columnAxisOffsetForGridItem(const RenderBox&, GridLanesResultRef) const;
     LayoutUnit rowAxisOffsetForGridItem(const RenderBox&, GridLanesResultRef) const;
     ContentAlignmentData computeContentPositionAndDistributionOffset(Style::GridTrackSizingDirection, const LayoutUnit& availableFreeSpace, unsigned numberOfGridTracks) const;
@@ -275,12 +276,13 @@ private:
 
     std::optional<LayoutUnit> firstLineBaseline() const final;
     std::optional<LayoutUnit> lastLineBaseline() const final;
-    const RenderBox* baselineGridItem(ItemPosition alignment) const;
+    std::optional<LayoutUnit> gridLineBaseline(ItemPosition) const;
 
-    LayoutUnit columnAxisBaselineOffsetForGridItem(const RenderBox&) const;
-    LayoutUnit rowAxisBaselineOffsetForGridItem(const RenderBox&) const;
+    std::optional<LayoutUnit> columnAxisBaselineOffsetForGridItem(const RenderBox&) const;
+    std::optional<LayoutUnit> rowAxisBaselineOffsetForGridItem(const RenderBox&) const;
 
     NODELETE unsigned nonCollapsedTracks(Style::GridTrackSizingDirection) const;
+    NODELETE unsigned nonCollapsedTracks(const GridTrackSizingAlgorithm&, Style::GridTrackSizingDirection) const;
 
     LayoutUnit translateRTLCoordinate(LayoutUnit) const;
 

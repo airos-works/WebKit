@@ -62,22 +62,42 @@ dictionary WebExtensionMenuItemProperties {
     boolean visible;
 };
 
+// Content scripts see only getTargetElement (Firefox's); the rest is for
+// extension pages.
 [
     Conditional=WK_WEB_EXTENSIONS,
-    MainWorldOnly,
+    UseCPPAPI,
 ] interface WebExtensionAPIMenus {
 
-    [RaisesException, ImplementedAs=createMenu, NeedsPage, NeedsFrame] any create([NSDictionary=NullAllowed] any properties, [Optional, CallbackHandler] function callback);
-    [RaisesException, ReturnsPromiseWhenCallbackIsOmitted, NeedsPage, NeedsFrame] void update([NSObject] any identifier, [NSDictionary=NullAllowed] any properties, [Optional, CallbackHandler] function callback);
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumContextType] readonly attribute any ContextType;
+    [Platform=SUMMIT, ImplementedAs=enumItemType] readonly attribute any ItemType;
 
-    [RaisesException, ReturnsPromiseWhenCallbackIsOmitted] void remove([NSObject] any identifier, [Optional, CallbackHandler] function callback);
-    [ReturnsPromiseWhenCallbackIsOmitted] void removeAll([Optional, CallbackHandler] function callback);
+    [MainWorldOnly, RaisesStringException, ImplementedAs=createMenu, NeedsPage, NeedsFrame, NeedsScriptContext] any create([ValuesAllowed] any properties, [Optional, CallbackHandler] function callback);
+    [MainWorldOnly, RaisesStringException, ReturnsPromiseWhenCallbackIsOmitted, NeedsPage, NeedsFrame, NeedsScriptContext] void update([ValuesAllowed] any identifier, [ValuesAllowed] any properties, [Optional, CallbackHandler] function callback);
 
-    readonly attribute WebExtensionAPIEvent onClicked;
+    [MainWorldOnly, RaisesStringException, ReturnsPromiseWhenCallbackIsOmitted, NeedsScriptContext] void remove([ValuesAllowed] any identifier, [Optional, CallbackHandler] function callback);
+    [MainWorldOnly, ReturnsPromiseWhenCallbackIsOmitted] void removeAll([Optional, CallbackHandler] function callback);
 
-    [ImplementedAs=actionMenuTopLevelLimit] readonly attribute double ACTION_MENU_TOP_LEVEL_LIMIT;
+    [MainWorldOnly] readonly attribute WebExtensionAPIEvent onClicked;
 
-    [ImplementedAs=contextType] readonly attribute any ContextType;
-    [ImplementedAs=itemType] readonly attribute any ItemType;
+    // Firefox's: the context menu opened and closed, and its items rebuilt
+    // while it is open.
+    [Platform=SUMMIT, MainWorldOnly] readonly attribute WebExtensionAPIEvent onShown;
+    [Platform=SUMMIT, MainWorldOnly] readonly attribute WebExtensionAPIEvent onHidden;
+    [Platform=SUMMIT, MainWorldOnly, ReturnsPromiseWhenCallbackIsOmitted] void refresh([Optional, CallbackHandler] function callback);
+
+    // Firefox's: the element the context menu was opened on (OnClickData's
+    // targetElementId), in the caller's document.
+    [Platform=SUMMIT, NeedsFrame, NeedsScriptContext] any getTargetElement([ValuesAllowed] any targetElementId);
+    // Firefox's (menus.overrideContext permission): an extension page's
+    // contextmenu listener shows the extension's items for a tab or a
+    // bookmark in place of the page's menu.
+    [Platform=SUMMIT, MainWorldOnly, RaisesStringException, NeedsPageIdentifier] void overrideContext([JSONValue] any contextOptions);
+
+    [MainWorldOnly, ImplementedAs=actionMenuTopLevelLimit] readonly attribute double ACTION_MENU_TOP_LEVEL_LIMIT;
+
+    [Platform=COCOA, ImplementedAs=contextType] readonly attribute any ContextType;
+    [Platform=COCOA, ImplementedAs=itemType] readonly attribute any ItemType;
 
 };

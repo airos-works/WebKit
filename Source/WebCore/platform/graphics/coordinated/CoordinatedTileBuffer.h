@@ -53,6 +53,10 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #endif
 
 namespace WebCore {
+#if USE(SKIA) && USE(TEXTURE_MAPPER)
+class BitmapTexture;
+class GLFence;
+#endif
 
 class CoordinatedTileBuffer : public ThreadSafeRefCounted<CoordinatedTileBuffer> {
 public:
@@ -147,6 +151,17 @@ public:
     Vector<unsigned char> takeData();
     int stride() const { return m_size.width() * 4; }
 
+#if USE(SUMMIT)
+    // A layer over a page, a header that stays or a player's controls, is
+    // mostly nothing: tiles whose every pixel is transparent. They were
+    // uploaded, kept as textures and blended into every frame. The painter
+    // says when a buffer is one (after painting it, before its data is
+    // taken), and the compositor keeps no texture for it.
+    // SUMMIT_SKIP_EMPTY_TILES=0 treats them like any other.
+    void noteIfTransparent();
+    bool isTransparent() const { return m_isTransparent; }
+#endif
+
 #if USE(CAIRO)
     RefPtr<cairo_surface_t> createSurface();
 #endif
@@ -172,18 +187,34 @@ private:
 #if USE(SKIA)
     sk_sp<SkSurface> m_surface;
 #endif
+#if USE(SUMMIT)
+    bool m_isTransparent { false };
+#endif
 };
 
 #if USE(SKIA)
 class CoordinatedAcceleratedTileBuffer final : public CoordinatedTileBuffer {
 public:
+#if USE(TEXTURE_MAPPER)
+    // The TextureMapper compositor (air/OS): Skia paints the tile into a texture.
+    WEBCORE_EXPORT static Ref<CoordinatedTileBuffer> create(const IntSize&, Flags, unsigned distance, IsInScrollDirection, std::optional<uint64_t> renderingUpdateID);
+#else
     WEBCORE_EXPORT static Ref<CoordinatedTileBuffer> create(const sk_sp<GrContextThreadSafeProxy>&, const IntSize&, Flags, unsigned distance, IsInScrollDirection, std::optional<uint64_t> renderingUpdateID);
+#endif
     WEBCORE_EXPORT virtual ~CoordinatedAcceleratedTileBuffer();
 
+#if USE(TEXTURE_MAPPER)
+    RefPtr<BitmapTexture> takeTexture();
+#else
     sk_sp<GrDeferredDisplayList> takeDisplayList() { return std::exchange(m_displayList, nullptr); }
+#endif
 
 private:
+#if USE(TEXTURE_MAPPER)
+    CoordinatedAcceleratedTileBuffer(const IntSize&, Flags, unsigned distance, IsInScrollDirection, std::optional<uint64_t> renderingUpdateID);
+#else
     CoordinatedAcceleratedTileBuffer(GrSurfaceCharacterization&&, Flags, unsigned distance, IsInScrollDirection, std::optional<uint64_t> renderingUpdateID);
+#endif
 
     bool isBackedByOpenGL() const final { return true; }
     IntSize size() const final;
@@ -194,9 +225,16 @@ private:
 
     SkCanvas* canvas() final;
 
+#if USE(TEXTURE_MAPPER)
+    IntSize m_size;
+    sk_sp<SkSurface> m_surface;
+    RefPtr<BitmapTexture> m_texture;
+    std::unique_ptr<GLFence> m_fence;
+#else
     GrSurfaceCharacterization m_characterization;
     std::optional<GrDeferredDisplayListRecorder> m_recorder;
     sk_sp<GrDeferredDisplayList> m_displayList;
+#endif
 };
 #endif // USE(SKIA)
 

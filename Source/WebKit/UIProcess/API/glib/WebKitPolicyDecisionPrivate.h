@@ -23,3 +23,9 @@
 #include "WebKitPolicyDecision.h"
 
 void webkitPolicyDecisionSetListener(WebKitPolicyDecision*, Ref<WebKit::WebFramePolicyListenerProxy>&&);
+#if USE(SUMMIT) && PLATFORM(WPE)
+namespace API {
+class WebsitePolicies;
+}
+void webkitPolicyDecisionSetSummitPolicies(WebKitPolicyDecision*, Function<RefPtr<API::WebsitePolicies>(API::WebsitePolicies*)>&&);
+#endif

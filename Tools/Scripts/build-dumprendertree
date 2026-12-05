@@ -74,7 +74,7 @@ if (buildWithExistingCMakeTree()) {
     }
 } elsif (isAppleCocoaWebKit()) {
     $result = buildXcodeScheme("DumpRenderTree", $clean, XcodeOptions(), @ARGV);
-} elsif (isGtk() || isWPE() || isAnyWindows()) {
+} elsif (isGtk() || isWPE() || isAnyWindows() || isHaiku()) {
     # GTK, WPE and Windows build everything in one shot. No need to build anything here.
     $result = 0;
 } else {

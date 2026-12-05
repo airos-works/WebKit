@@ -1,0 +1,30 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.history, answered by the host browser's own history:
+// https://developer.chrome.com/docs/extensions/reference/api/history
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIHistory {
+
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumTransitionType] readonly attribute any TransitionType;
+
+    [RaisesStringException] void search([JSONValue] any query, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getVisits([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void addUrl([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void deleteUrl([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void deleteRange([JSONValue] any range, [Optional, CallbackHandler] function callback);
+    void deleteAll([Optional, CallbackHandler] function callback);
+
+    readonly attribute WebExtensionAPIEvent onVisited;
+    readonly attribute WebExtensionAPIEvent onVisitRemoved;
+    // Firefox's ({url, title}).
+    readonly attribute WebExtensionAPIEvent onTitleChanged;
+
+};

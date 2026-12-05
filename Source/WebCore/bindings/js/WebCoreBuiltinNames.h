@@ -43,7 +43,10 @@ namespace WebCore {
 
 #define WEBCORE_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(macro) \
     macro(AbortSignal) \
+    macro(AbsoluteOrientationSensor) \
     macro(AbstractRange) \
+    macro(Accelerometer) \
+    macro(AmbientLightSensor) \
     macro(AnalyserNode) \
     macro(Animation) \
     macro(AnimationEffect) \
@@ -255,6 +258,8 @@ namespace WebCore {
     macro(GeolocationCoordinates) \
     macro(GeolocationPosition) \
     macro(GeolocationPositionError) \
+    macro(GravitySensor) \
+    macro(Gyroscope) \
     macro(HighlightRegistry) \
     macro(Highlight) \
     macro(HTMLAttachmentElement) \
@@ -292,8 +297,10 @@ namespace WebCore {
     macro(IntersectionObserverEntry) \
     macro(LargestContentfulPaint) \
     macro(KeyframeEffect) \
+    macro(LinearAccelerationSensor) \
     macro(Lock) \
     macro(LockManager) \
+    macro(Magnetometer) \
     macro(ManagedMediaSource) \
     macro(ManagedSourceBuffer) \
     macro(MathMLAnchorElement) \
@@ -346,6 +353,7 @@ namespace WebCore {
     macro(OfflineAudioContext) \
     macro(OffscreenCanvas) \
     macro(OffscreenCanvasRenderingContext2D) \
+    macro(OrientationSensor) \
     macro(Origin) \
     macro(OscillatorNode) \
     macro(PaintEvent) \
@@ -383,6 +391,7 @@ namespace WebCore {
     macro(PushSubscription) \
     macro(PushSubscriptionChangeEvent) \
     macro(PushSubscriptionOptions) \
+    macro(RelativeOrientationSensor) \
     macro(ReportingObserver) \
     macro(ResizeObserver) \
     macro(ResizeObserverEntry) \
@@ -397,6 +406,7 @@ namespace WebCore {
     macro(RTCError) \
     macro(RTCErrorEvent) \
     macro(RTCIceCandidate) \
+    macro(RTCIceCandidatePair) \
     macro(RTCIceTransport) \
     macro(RTCPeerConnection) \
     macro(RTCPeerConnectionIceEvent) \
@@ -422,6 +432,8 @@ namespace WebCore {
     macro(RemotePlayback) \
     macro(Request) \
     macro(Response) \
+    macro(Sensor) \
+    macro(SensorErrorEvent) \
     macro(SFrameTransformErrorEvent) \
     macro(SQLError) \
     macro(SQLResultSet) \
@@ -471,6 +483,32 @@ namespace WebCore {
     macro(TrustedTypePolicyFactory) \
     macro(TrustedTypePolicyOptions) \
     macro(URLPattern) \
+    macro(USB) \
+    macro(USBAlternateInterface) \
+    macro(USBConfiguration) \
+    macro(USBConnectionEvent) \
+    macro(HID) \
+    macro(HIDConnectionEvent) \
+    macro(HIDDevice) \
+    macro(HIDInputReportEvent) \
+    macro(Bluetooth) \
+    macro(BluetoothDevice) \
+    macro(BluetoothRemoteGATTServer) \
+    macro(BluetoothRemoteGATTService) \
+    macro(BluetoothRemoteGATTCharacteristic) \
+    macro(BluetoothRemoteGATTDescriptor) \
+    macro(BluetoothCharacteristicProperties) \
+    macro(BluetoothUUID) \
+    macro(ValueEvent) \
+    macro(USBDevice) \
+    macro(USBEndpoint) \
+    macro(USBInTransferResult) \
+    macro(USBInterface) \
+    macro(USBIsochronousInTransferPacket) \
+    macro(USBIsochronousInTransferResult) \
+    macro(USBIsochronousOutTransferPacket) \
+    macro(USBIsochronousOutTransferResult) \
+    macro(USBOutTransferResult) \
     macro(UndoItem) \
     macro(UndoManager) \
     macro(VideoDecoder) \
@@ -684,6 +722,7 @@ namespace WebCore {
     macro(ondeviceorientation) \
     macro(onnotificationclick) \
     macro(onnotificationclose) \
+    macro(onpointerrawupdate) \
     macro(onpush) \
     macro(onpushsubscriptionchange) \
     macro(onrtctransform) \

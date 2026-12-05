@@ -83,6 +83,7 @@ RTCTransformEvent conditional=WEB_RTC
 SpeechRecognitionErrorEvent
 SpeechRecognitionEvent
 SpeechSynthesisErrorEvent conditional=SPEECH_SYNTHESIS
+SensorErrorEvent conditional=GENERIC_SENSORS
 SpeechSynthesisEvent conditional=SPEECH_SYNTHESIS
 WebGLContextEvent conditional=WEBGL
 StorageEvent
@@ -113,3 +114,8 @@ NotificationEvent conditional=NOTIFICATION_EVENT
 ContentVisibilityAutoStateChangeEvent
 GPUUncapturedErrorEvent
 CanvasPaintEvent
+USBConnectionEvent conditional=WEBUSB
+HIDConnectionEvent conditional=WEBUSB
+HIDInputReportEvent conditional=WEBUSB
+
+ValueEvent conditional=WEB_BLUETOOTH

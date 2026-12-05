@@ -56,6 +56,9 @@ public:
 
     bool isFinishedParsing() const { return m_isFinishedParsing; }
     void setContentScriptLoaded(bool loaded) { m_isContentScriptLoaded = loaded; }
+#if USE(SUMMIT)
+    WEBCORE_EXPORT LocalFrame* viewerFrame() const;
+#endif
 
 private:
     PDFJSDocument(LocalFrame&, const URL&);

@@ -1,0 +1,9 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// chrome.events: its types (Rule, UrlFilter, Event) are not objects; the namespace exists so that code that reads it finds it.
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    UseCPPAPI,
+] interface WebExtensionAPIEvents {
+};

@@ -43,6 +43,9 @@ typedef struct _GSubprocess GSubprocess;
 #if PLATFORM(WIN)
 #include <wtf/win/Win32Handle.h>
 #endif
+#if PLATFORM(HAIKU)
+#include <OS.h>
+#endif
 #elif PLATFORM(COCOA)
 #include <dispatch/dispatch.h>
 #include <wtf/OSObjectPtr.h>
@@ -152,6 +155,10 @@ private:
     void receivedSetTargetList(const struct Event&);
     void receivedSendMessageToFrontend(const struct Event&);
     void receivedStartAutomationSessionReturn(const struct Event&);
+#if PLATFORM(HAIKU)
+    void connectToLaunchedBrowser(String&& address, uint16_t port, unsigned attempt, Function<void(std::optional<String> error)>&&);
+    void quitLaunchedBrowser();
+#endif
 
     std::optional<Vector<Target>> parseTargetList(const struct Event&);
     void setTargetList(uint64_t connectionID, Vector<Target>&&);
@@ -195,6 +202,11 @@ private:
     std::optional<Inspector::ConnectionID> m_clientID;
 #if PLATFORM(WIN)
     WTF::Win32Handle m_browserHandle;
+#endif
+#if PLATFORM(HAIKU)
+    // The browser this driver started for the session (-1: none, or a start
+    // that was handed to an already running copy, which is not ours to quit).
+    team_id m_browserTeam { -1 };
 #endif
 #elif PLATFORM(COCOA)
     Function<void(bool, std::optional<String>)> m_startSessionCompletionHandler;

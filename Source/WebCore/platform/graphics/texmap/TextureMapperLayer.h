@@ -21,6 +21,7 @@
 
 #include "Damage.h"
 #include "FilterOperations.h"
+#include "GraphicsTypes.h"
 #include "TextureMapperAnimation.h"
 #include "TextureMapperSolidColorLayer.h"
 #include <wtf/CheckedRef.h>
@@ -54,6 +55,7 @@ public:
     WEBCORE_EXPORT void setMaskLayer(TextureMapperLayer*);
     WEBCORE_EXPORT void setReplicaLayer(TextureMapperLayer*);
     WEBCORE_EXPORT void setBackdropLayer(TextureMapperLayer*);
+    void setIsBackdropRoot(bool isBackdropRoot) { m_state.isBackdropRoot = isBackdropRoot; }
     WEBCORE_EXPORT void setBackdropFiltersRect(const FloatRoundedRect&);
     WEBCORE_EXPORT void setPosition(const FloatPoint&);
     WEBCORE_EXPORT void setBoundsOrigin(const FloatPoint&);
@@ -75,6 +77,9 @@ public:
     WEBCORE_EXPORT void setContentsOpaque(bool);
     WEBCORE_EXPORT void setBackfaceVisibility(bool);
     WEBCORE_EXPORT void setOpacity(float);
+#if USE(SUMMIT)
+    void setBlendMode(BlendMode);
+#endif
     WEBCORE_EXPORT void setSolidColor(const Color&);
     WEBCORE_EXPORT void setBackgroundColor(const Color&);
     WEBCORE_EXPORT void setContentsTileSize(const FloatSize&);
@@ -111,7 +116,30 @@ public:
 
     void addChild(TextureMapperLayer*);
 
+#if ENABLE(DAMAGE_TRACKING)
+    void setDamagePropagationEnabled(bool enabled) { m_damagePropagationEnabled = enabled; }
+    void setDamageInGlobalCoordinateSpace(std::shared_ptr<Damage> damage) { m_damageInGlobalCoordinateSpace = WTF::move(damage); }
+    void setDamage(Damage&&);
+    void collectDamage(TextureMapper&, Damage&);
+#endif
+
     FloatRect effectiveLayerRect() const;
+
+#if USE(SUMMIT)
+    // Whether the composition being painted draws opaque contents over all of
+    // rect (in the target's pixels) after the layer whose own contents are
+    // being painted: its tiles there can be left out.
+    static bool isOccludedHaiku(const FloatRect&);
+    bool drawsNothingHaiku() const;
+    // What changed in each composition (the frame's damage, or nothing for
+    // a composition whose damage is not known), noted before it is painted;
+    // the backdrop cache asks it whether what lies under a backdrop filter
+    // changed since it was blurred.
+    WEBCORE_EXPORT static void noteFrameDamageHaiku(const Damage*);
+    // Has the contents of the layers that paint() will draw upload what they
+    // need before the composition starts drawing.
+    WEBCORE_EXPORT void prepareContentsHaiku();
+#endif
 
 private:
     TextureMapperLayer& backdropRootLayer() const
@@ -119,7 +147,8 @@ private:
         if (m_effectTarget)
             return m_effectTarget->backdropRootLayer();
         if (m_parent) {
-            if (m_parent->flattensAsLeafOf3DSceneOr3DPerspective()
+            if (m_parent->m_state.isBackdropRoot
+                || m_parent->flattensAsLeafOf3DSceneOr3DPerspective()
                 || m_parent->m_state.opacity < 1
                 || m_parent->hasMask()
                 || m_parent->hasFilters()) {
@@ -173,8 +202,42 @@ private:
     void paintBackdrop(TextureMapperPaintOptions&);
     void applyMask(TextureMapperPaintOptions&);
     void collect3DRenderingContextLayers(Vector<TextureMapperLayer*>&);
+#if USE(SUMMIT)
+    void collectOccludersHaiku(unsigned& order, const Vector<FloatRect, 4>& clips, bool painted, bool canOcclude);
+    bool paintFilteredFromCacheHaiku(TextureMapperPaintOptions&);
+    bool paintBackdropFromCacheHaiku(TextureMapperPaintOptions&);
+    bool isSubtreeOccludedHaiku(TextureMapperPaintOptions&);
+    bool addDrawnBoundsHaiku(FloatRect&) const;
+    bool isFlatWrapperHaiku() const;
+    bool filterCacheBlockedByAnimationsHaiku() const;
+    void checkBackdropCacheHaiku(const Damage&);
+    struct FilterCacheHaiku;
+    std::unique_ptr<FilterCacheHaiku> m_filterCacheHaiku;
+    struct BackdropCacheHaiku;
+    std::unique_ptr<BackdropCacheHaiku> m_backdropCacheHaiku;
+#endif
+
+#if ENABLE(DAMAGE_TRACKING)
+    void collectDamageRecursive(TextureMapperPaintOptions&, Damage&);
+    void collectDamageSelfAndChildren(TextureMapperPaintOptions&, Damage&);
+    void collectDamageSelf(TextureMapperPaintOptions&, Damage&);
+    void collectDamageSelfChildrenReplicaFilterAndMask(TextureMapperPaintOptions&, Damage&);
+    void collectDamageSelfChildrenFilterAndMask(TextureMapperPaintOptions&, Damage&);
+    void collectDamageFromLayerAboutToBeRemoved(TextureMapperLayer&);
+    NODELETE ALWAYS_INLINE Damage& ensureDamageInLayerCoordinateSpace();
+    inline void damageWholeLayer();
+    void damageWholeLayerIncludingItsRectFromPreviousFrame();
+#if USE(SUMMIT)
+    void damageWholeSubtreeHaiku();
+#endif
+#endif
 
     bool isVisible() const;
+#if USE(SUMMIT)
+    bool isPlusLighterHaiku() const;
+    bool isPlusLighterGroupHaiku() const;
+    bool involvesPlusLighterHaiku() const;
+#endif
 
     bool shouldBlend() const;
 
@@ -199,6 +262,15 @@ private:
     std::unique_ptr<TextureMapperFlattenedLayer> m_flattenedLayer;
     float m_currentOpacity { 1.0 };
     FilterOperations m_currentFilters;
+#if USE(SUMMIT)
+    // Where this layer's own contents come in the composition's paint order;
+    // 0 where they are not painted straight into the target.
+    unsigned m_paintOrderHaiku { 0 };
+    // Where in that order a layer painted through an intermediate surface
+    // (a filter, a mask, group opacity, a backdrop) draws that surface into
+    // the target; 0 for the others.
+    unsigned m_surfaceOrderHaiku { 0 };
+#endif
 
     struct State {
         FloatPoint pos;
@@ -219,6 +291,9 @@ private:
         Color solidColor;
         Color backgroundColor;
         FilterOperations filters;
+#if USE(SUMMIT)
+        BlendMode blendMode { BlendMode::Normal };
+#endif
         Color debugBorderColor;
         float debugBorderWidth;
         int repaintCount;
@@ -233,6 +308,7 @@ private:
         bool visible : 1;
         bool showDebugBorders : 1;
         bool showRepaintCounter : 1;
+        bool isBackdropRoot : 1;
 
         State()
             : anchorPoint(0.5, 0.5, 0)
@@ -249,6 +325,7 @@ private:
             , visible(true)
             , showDebugBorders(false)
             , showRepaintCounter(false)
+            , isBackdropRoot(false)
         {
         }
     };
@@ -261,6 +338,15 @@ private:
 #endif
     bool m_isBackdrop { false };
     bool m_isReplica { false };
+
+#if ENABLE(DAMAGE_TRACKING)
+    bool m_damagePropagationEnabled { false };
+    bool m_collectDamageDespiteBeingInvisible { false };
+    std::optional<Damage> m_damageInLayerCoordinateSpace;
+    std::shared_ptr<Damage> m_damageInGlobalCoordinateSpace;
+    FloatRect m_accumulatedOverlapRegionDamage;
+    std::optional<FloatRect> m_previousLayerRectInGlobalCoordinateSpace;
+#endif
 
     struct {
         TransformationMatrix localTransform;

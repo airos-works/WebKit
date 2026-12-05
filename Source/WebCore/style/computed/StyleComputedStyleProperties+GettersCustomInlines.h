@@ -112,6 +112,18 @@ inline ZIndex ComputedStyleProperties::specifiedZIndex() const
     return m_nonInheritedData->boxData->specifiedZIndex();
 }
 
+inline Style::GridAutoFlow ComputedStyleProperties::gridAutoFlow() const
+{
+    auto flow = m_nonInheritedData->rareData->grid->gridAutoFlow;
+    if (flow.direction() == GridAutoFlow::Direction::Normal) {
+        // Grid auto-placement defaults to rows. A grid-lanes container with
+        // only row tracks uses columns for its stacking direction.
+        bool hasOnlyRowTracks = display().isGridLanesBox() && !gridTemplateRows().isNone() && gridTemplateColumns().isNone();
+        flow.setDirection(hasOnlyRowTracks ? GridAutoFlow::Direction::Column : GridAutoFlow::Direction::Row);
+    }
+    return flow;
+}
+
 // FIXME: Support writing mode properties.
 
 inline TextDirection ComputedStyleProperties::computedDirection() const

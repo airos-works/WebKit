@@ -46,6 +46,8 @@
 #include <WebCore/JSDOMGlobalObject.h>
 #include <WebCore/SerializedScriptValue.h>
 
+#include <wtf/text/StringBuilder.h>
+
 namespace WebKit {
 
 Ref<WebExtensionCallbackHandler> WebExtensionCallbackHandler::create(JSContextRef context, JSObjectRef resolveFunction, JSObjectRef rejectFunction)
@@ -230,14 +232,6 @@ String toString(JSContextRef context, JSValueRef value, NullStringPolicy nullStr
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-String toString(JSStringRef string)
-{
-    if (!string)
-        return nullString();
-
-    return String { utf8CString(string) };
-}
-
 JSValueRef toWindowObject(JSContextRef context, WebFrame& frame)
 {
     ASSERT(context);
@@ -267,7 +261,7 @@ JSValueRef toJSValueRef(JSContextRef context, const String& string, NullOrEmptyS
         [[fallthrough]];
 
     case NullOrEmptyString::NullStringAsEmptyString:
-        if (RefPtr stringRef = toJSString(string))
+        if (auto stringRef = toJSString(string))
             return JSValueMakeString(context, stringRef.get());
 
         return JSValueMakeNull(context);
@@ -299,7 +293,7 @@ JSValueRef deserializeJSONString(JSContextRef context, const String& jsonString)
     if (jsonString.isEmpty())
         return JSValueMakeNull(context);
 
-    if (RefPtr string = toJSString(jsonString)) {
+    if (auto string = toJSString(jsonString)) {
         if (JSValueRef value = JSValueMakeFromJSONString(context, string.get()))
             return value;
     }
@@ -351,7 +345,7 @@ static JSValueRef fromJSONObject(JSContextRef context, const JSON::Object& objec
 
     for (auto& key : object.keys()) {
         if (auto value = object.getValue(key)) {
-            RefPtr jsKey = toJSString(key);
+            auto jsKey = toJSString(key);
             JSObjectSetProperty(context, result, jsKey.get(), fromJSON(context, value), 0, nullptr);
         }
     }
@@ -492,7 +486,7 @@ JSValueRef fromObject(JSContextRef context, HashMap<String, Protected<JSValueRef
     auto result = JSObjectMake(context, nullptr, nullptr);
 
     for (auto& key : object.keys()) {
-        RefPtr jsKey = toJSString(key);
+        auto jsKey = toJSString(key);
         JSObjectSetProperty(context, result, jsKey.get(), object.get(key).get(), 0, nullptr);
     }
 
@@ -653,9 +647,9 @@ bool isDictionary(JSContextRef context, JSValueRef value)
     if (isThenable(context, value))
         return false;
 
-    RefPtr protoString = toJSString("__proto__"_s);
-    RefPtr objectString = toJSString("Object"_s);
-    RefPtr prototypeString = toJSString("prototype"_s);
+    auto protoString = toJSString("__proto__"_s);
+    auto objectString = toJSString("Object"_s);
+    auto prototypeString = toJSString("prototype"_s);
 
     JSObjectRef thisObject = JSValueToObject(context, value, nullptr);
     JSObjectRef globalObject = JSContextGetGlobalObject(context);
@@ -672,7 +666,7 @@ bool isRegularExpression(JSContextRef context, JSValueRef value)
     if (!context || !JSValueIsObject(context, value))
         return false;
 
-    RefPtr regexpString = toJSString("RegExp"_s);
+    auto regexpString = toJSString("RegExp"_s);
     JSObjectRef globalObject = JSContextGetGlobalObject(context);
     JSObjectRef regexpValue = JSValueToObject(context, JSObjectGetProperty(context, globalObject, regexpString.get(), nullptr), nullptr);
 
@@ -684,7 +678,7 @@ bool isThenable(JSContextRef context, JSValueRef value)
     if (!context || !JSValueIsObject(context, value))
         return false;
 
-    RefPtr thenableString = toJSString("then"_s);
+    auto thenableString = toJSString("then"_s);
     JSObjectRef valueObject = JSValueToObject(context, value, nullptr);
     JSValueRef thenableObject = JSObjectGetProperty(context, valueObject, thenableString.get(), nullptr);
 
@@ -737,6 +731,21 @@ static RefPtr<JSON::Value> toJSONArray(JSContextRef context, JSValueRef value)
     }
 
     return result;
+}
+
+JSObjectRef unboundExtensionNamespaceMember(JSContextRef context, ASCIILiteral name)
+{
+    JSObjectRef global = JSContextGetGlobalObject(context);
+    for (auto root : { "browser"_s, "chrome"_s }) {
+        JSValueRef namespaceValue = JSObjectGetProperty(context, global, toJSString(root).get(), nullptr);
+        if (!namespaceValue || !JSValueIsObject(context, namespaceValue))
+            continue;
+        JSObjectRef namespaceObject = JSValueToObject(context, namespaceValue, nullptr);
+        JSValueRef member = namespaceObject ? JSObjectGetProperty(context, namespaceObject, toJSString(name).get(), nullptr) : nullptr;
+        if (member && JSValueIsObject(context, member))
+            return JSValueToObject(context, member, nullptr);
+    }
+    return nullptr;
 }
 
 RefPtr<JSON::Value> fromJSValue(JSContextRef context, JSValueRef value, NullValuePolicy nullPolicy, ValuePolicy valuePolicy)

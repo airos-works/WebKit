@@ -54,6 +54,14 @@ RealtimeAnalyser::RealtimeAnalyser(OptionSet<NoiseInjectionPolicy> policies)
     m_analysisFrame = makeUnique<FFTFrame>(DefaultFFTSize);
 }
 
+#if USE(SUMMIT)
+RealtimeAnalyser::RealtimeAnalyser(OptionSet<NoiseInjectionPolicy> policies, std::optional<uint64_t> noiseInjectionSalt)
+    : RealtimeAnalyser(policies)
+{
+    m_noiseInjectionSalt = noiseInjectionSalt;
+}
+#endif
+
 RealtimeAnalyser::~RealtimeAnalyser() = default;
 
 bool RealtimeAnalyser::setFftSize(size_t size)
@@ -180,8 +188,13 @@ void RealtimeAnalyser::doFFTAnalysisIfNecessary()
         destination[i] = static_cast<float>(k * destination[i] + (1 - k) * scalarMagnitude);
     }
 
-    if (m_noiseInjectionPolicies)
+    if (m_noiseInjectionPolicies) {
+#if USE(SUMMIT)
+        AudioUtilities::applyNoise(destination, 0.25, m_noiseInjectionSalt);
+#else
         AudioUtilities::applyNoise(destination, 0.25);
+#endif
+    }
 }
 
 void RealtimeAnalyser::getFloatFrequencyData(Float32Array& destinationArray)

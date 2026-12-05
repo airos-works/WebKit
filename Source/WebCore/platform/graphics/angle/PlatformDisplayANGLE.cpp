@@ -52,12 +52,21 @@ EGLDisplay PlatformDisplay::angleEGLDisplay() const
     };
 
     auto angleDisplay = EGL_GetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE, m_angleNativeDisplay ? m_angleNativeDisplay : EGL_DEFAULT_DISPLAY, displayAttributes.span().data());
-    if (angleDisplay == EGL_NO_DISPLAY)
+    if (angleDisplay == EGL_NO_DISPLAY) {
+#if USE(SUMMIT)
+        // Release builds have no WebGL log channel; without a display there
+        // is no WebGL, so say why once.
+        WTFLogAlways("WebGL: ANGLE made no EGL display (EGL error 0x%x)", EGL_GetError());
+#endif
         return EGL_NO_DISPLAY;
+    }
 
     EGLint majorVersion, minorVersion;
     if (EGL_Initialize(angleDisplay, &majorVersion, &minorVersion) == EGL_FALSE) {
         LOG(WebGL, "EGLDisplay Initialization failed.");
+#if USE(SUMMIT)
+        WTFLogAlways("WebGL: ANGLE could not initialize its EGL display (EGL error 0x%x)", EGL_GetError());
+#endif
         return EGL_NO_DISPLAY;
     }
     LOG(WebGL, "ANGLE initialised Major: %d Minor: %d", majorVersion, minorVersion);
@@ -67,13 +76,12 @@ EGLDisplay PlatformDisplay::angleEGLDisplay() const
 #endif
 }
 
-EGLContext PlatformDisplay::angleSharingGLContext()
+EGLContext PlatformDisplay::angleSharingGLContext(const std::shared_ptr<GLContext>& sharingContext)
 {
 #if PLATFORM(WIN)
-    return sharingGLContext()->platformContext();
+    return sharingContext ? sharingContext->platformContext() : EGL_NO_CONTEXT;
 #else
     ASSERT(m_angleEGLDisplay != EGL_NO_DISPLAY);
-    auto sharingContext = sharingGLContext();
     if (!sharingContext)
         return EGL_NO_CONTEXT;
 
@@ -95,13 +103,20 @@ EGLContext PlatformDisplay::angleSharingGLContext()
         return EGL_NO_CONTEXT;
 
     GLContext::ScopedGLContextCurrent scopedCurrent(*sharingContext);
-    EGLint contextAttributes[] = {
+    Vector<EGLint> contextAttributes {
         EGL_CONTEXT_CLIENT_VERSION, 2,
         EGL_EXTERNAL_CONTEXT_ANGLE, EGL_TRUE,
-        EGL_NONE
     };
-
-    return EGL_CreateContext(m_angleEGLDisplay, config, EGL_NO_CONTEXT, contextAttributes);
+#if USE(SUMMIT)
+    if (GLContext::isExtensionSupported(EGL_QueryString(m_angleEGLDisplay, EGL_EXTENSIONS), "EGL_EXT_create_context_robustness")) {
+        contextAttributes.append(EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT);
+        contextAttributes.append(EGL_LOSE_CONTEXT_ON_RESET_EXT);
+        contextAttributes.append(EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT);
+        contextAttributes.append(EGL_TRUE);
+    }
+#endif
+    contextAttributes.append(EGL_NONE);
+    return EGL_CreateContext(m_angleEGLDisplay, config, EGL_NO_CONTEXT, contextAttributes.span().data());
 #endif
 }
 

@@ -222,6 +222,11 @@ inline bool ComputedStyleBase::hasDisplayAffectedByAnimations() const
     return m_nonInheritedData->miscData->hasDisplayAffectedByAnimations;
 }
 
+inline bool ComputedStyleBase::hasBackdropRootAnimation() const
+{
+    return m_nonInheritedData->miscData->hasBackdropRootAnimation;
+}
+
 inline bool ComputedStyleBase::transformStyleForcedToFlat() const
 {
     return static_cast<bool>(m_nonInheritedData->rareData->transformStyleForcedToFlat);

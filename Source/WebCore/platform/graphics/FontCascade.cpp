@@ -48,6 +48,11 @@
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/TextStream.h>
 
+#if USE(SUMMIT) && USE(SKIA)
+#include <cstdlib>
+#include <cstring>
+#endif
+
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(FontCascade);
@@ -161,6 +166,13 @@ unsigned FontCascade::fontSelectorVersion() const
 
 void FontCascade::updateFonts(Ref<FontCascadeFonts>&& fonts) const
 {
+#if USE(SUMMIT)
+    // A from-font value was resolved against the fonts this cascade had: a web font still loading left the fallback
+    // as the primary font, and its own aspect then stayed the value once the web font came (font-size-adjust-014: the
+    // serif after a space-only web font drawn unscaled). Resolve it again against the new fonts.
+    if (auto fontSizeAdjust = m_fontDescription.fontSizeAdjust(); fontSizeAdjust.isFromFont() && fontSizeAdjust.value)
+        m_fontDescription.setFontSizeAdjust({ fontSizeAdjust.metric, FontSizeAdjust::ValueType::FromFont, std::nullopt });
+#endif
     // FIXME: Ideally we'd only update m_generation if the fonts changed.
     m_fonts = WTF::move(fonts);
     m_generation = ++lastFontCascadeGeneration;
@@ -374,12 +386,64 @@ float FontCascade::width(CodePath codePathToUse, const TextRun& run, SingleThrea
     return it.runWidthSoFar();
 }
 
+#if PLATFORM(HAIKU) && USE(SKIA)
+// Haiku's Skia build shapes text with HarfBuzz, as GTK and WPE do, but it does not
+// define USE(FONT_VARIANT_VIA_FEATURES). So codePath() calls every run longer than
+// one character complex as soon as kerning is on, which it is by default
+// (font-kerning: auto). Layout then never measures text the simplified way: each
+// line asks for the fallback fonts of every character, the text-only line builder
+// is never used, and plain paragraphs lay out about a third slower.
+//
+// GTK and WPE call such text simple and still measure and draw it with
+// ComplexTextController (shouldUseComplexTextControllerForSimpleText()). Layout does
+// the same here: summitCodePathForSimplifiedMeasuring() leaves kerning and shaping
+// out of the decision, and widthForSimpleTextSlow() measures with HarfBuzz exactly
+// when codePath() would have sent the run to the complex path, so widths (and
+// drawing, which still follows codePath()) do not change.
+// SUMMIT_SIMPLE_KERNED_TEXT=0 turns this off.
+bool summitSimplifiedMeasuringOfKernedText();
+FontCascade::CodePath summitCodePathForSimplifiedMeasuring(const FontCascade&, const TextRun&);
+
+bool summitSimplifiedMeasuringOfKernedText()
+{
+    static const bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_SIMPLE_KERNED_TEXT");
+        return !value || std::strcmp(value, "0");
+    }();
+    return enabled;
+}
+
+FontCascade::CodePath summitCodePathForSimplifiedMeasuring(const FontCascade& fontCascade, const TextRun& run)
+{
+    if (!summitSimplifiedMeasuringOfKernedText())
+        return fontCascade.codePath(run);
+    // codePath() without its kerning and shaping test; whole runs only, which
+    // canHandleRunAsSimpleText() always accepts.
+    if (auto forcedCodePath = FontCascade::forcedCodePath())
+        return *forcedCodePath;
+    if (!run.characterScanForCodePath() || run.is8Bit())
+        return FontCascade::CodePath::Simple;
+    return FontCascade::characterRangeCodePath(run.span16());
+}
+#endif
+
 NEVER_INLINE float FontCascade::widthForSimpleTextSlow(StringView text, TextDirection textDirection, DirectionalOverride directionalOverride, GlyphGeometryCacheEntry* cacheEntry) const
 {
 #if PLATFORM(GTK) || PLATFORM(WPE)
     TextRun run { text, 0, 0, ExpansionBehavior::defaultBehavior(), textDirection, directionalOverride == DirectionalOverride::Yes, false };
     float result = width(CodePath::Simple, run);
 #else
+#if USE(SUMMIT) && USE(SKIA)
+    // The test codePath() makes for kerning and shaping (see above): such text is
+    // drawn by ComplexTextController, so measure it with it too.
+    if (text.length() > 1 && (enableKerning() || requiresShaping()) && summitSimplifiedMeasuringOfKernedText()) {
+        TextRun run { text, 0, 0, ExpansionBehavior::defaultBehavior(), textDirection, directionalOverride == DirectionalOverride::Yes, false };
+        float result = width(CodePath::Complex, run);
+        if (cacheEntry)
+            cacheEntry->width = result;
+        return result;
+    }
+#endif
     // Like WidthIterator, the simple path shapes by direction alone.
     UNUSED_PARAM(directionalOverride);
     GlyphBuffer glyphBuffer;
@@ -469,6 +533,13 @@ GlyphData FontCascade::glyphDataForCharacter(char32_t c, bool mirror, FontVarian
 
     auto emojiPolicy = resolvedEmojiPolicy.value_or(resolveEmojiPolicy(m_fontDescription.variantEmoji(), c));
 
+#if USE(SUMMIT)
+    // font-size-adjust: from-font takes its value from the primary font, which resolves it into the description the
+    // first time it is asked for (primaryFont()). A fallback font realized before that was made with no value and
+    // kept unscaled (css-fonts/font-size-adjust-014 on Android: the serif after a unicode-range web font).
+    if (m_fontDescription.fontSizeAdjust().shouldResolveFromFont())
+        primaryFont();
+#endif
     Ref fonts = *this->fonts();
     SUPPRESS_UNCOUNTED_ARG return fonts->glyphDataForCharacter(c, m_fontDescription, fontSelector(), variant, emojiPolicy);
 }

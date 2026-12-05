@@ -28,6 +28,7 @@
 #include "config.h"
 #include "WorkerMessagingProxy.h"
 
+#include "BackForwardCache.h"
 #include "BadgeClient.h"
 #include "CacheStorageProvider.h"
 #include "Chrome.h"
@@ -305,9 +306,27 @@ void WorkerMessagingProxy::postTaskToWorkerGlobalScope(Function<void(ScriptExecu
 
 void WorkerMessagingProxy::suspendForBackForwardCache()
 {
-    if (RefPtr workerThread = m_workerThread)
+    if (RefPtr workerThread = m_workerThread) {
         workerThread->suspend();
-    else
+#if USE(SUMMIT)
+        // A worker suspends between tasks, so one whose script never returns
+        // (a busy loop) kept running, at full speed, for as long as its page
+        // stayed in the back/forward cache: three visits to a page with 16
+        // such workers left 48 threads spinning (#193). If the worker has not
+        // reached its suspension point after a while, the page leaves the
+        // cache; its document is destroyed, which terminates the worker
+        // through the VM's traps, as closing the tab does.
+        RefPtr document = dynamicDowncast<Document>(m_scriptExecutionContext.get());
+        if (document) {
+            RunLoop::mainSingleton().dispatchAfter(2_s, [workerThread, weakDocument = WeakPtr<Document, WeakPtrImplWithEventTargetData> { *document }] {
+                RefPtr document = weakDocument.get();
+                if (!document || document->backForwardCacheState() != Document::InBackForwardCache || !workerThread->isStillRunningWhileSuspendedHaiku())
+                    return;
+                BackForwardCache::singleton().removePageHoldingDocumentHaiku(*document);
+            });
+        }
+#endif
+    } else
         m_askedToSuspend = true;
 }
 

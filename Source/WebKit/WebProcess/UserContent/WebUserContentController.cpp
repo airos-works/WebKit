@@ -46,7 +46,9 @@
 #include <JavaScriptCore/JSContextRef.h>
 #include <JavaScriptCore/JSLock.h>
 #include <JavaScriptCore/JSRetainPtr.h>
+#include <WebCore/CommonVM.h>
 #include <WebCore/DOMWrapperWorld.h>
+#include <WebCore/WindowProxy.h>
 #include <WebCore/Document.h>
 #include <WebCore/FrameDestructionObserverInlines.h>
 #include <WebCore/FrameLoader.h>
@@ -204,6 +206,28 @@ void WebUserContentController::removeContentWorld(ContentWorldIdentifier worldId
         return;
     }
 
+#if PLATFORM(HAIKU)
+    // A frame's WindowProxy keeps a JS window proxy for every world that ever
+    // ran in it, and each navigation gives every one of them a new global
+    // object for the new document (WindowProxy::setDOMWindow). The browser
+    // runs its page probes (reader, language, forms) each in a world of its
+    // own, so a long-lived tab collected one more world per probe: on the
+    // laptop a GitHub tab held 249 global objects for 28 documents, and every
+    // navigation re-created all of them. When the world goes, so do its
+    // proxies.
+    {
+        Ref coreWorld = it->value->coreWorld();
+        JSC::JSLockHolder lock(WebCore::commonVM());
+        Page::forEachPage([&](Page& page) {
+            for (RefPtr<Frame> frame = &page.mainFrame(); frame; frame = frame->tree().traverseNext()) {
+                Ref windowProxy = frame->windowProxy();
+                if (windowProxy->existingJSWindowProxy(coreWorld))
+                    windowProxy->destroyJSWindowProxy(coreWorld);
+            }
+        });
+    }
+#endif
+
     worldMap().remove(it);
 }
 
@@ -248,6 +272,9 @@ void WebUserContentController::removeAllUserScripts(const Vector<ContentWorldIde
 
 void WebUserContentController::addUserStyleSheets(Vector<WebUserStyleSheetData>&& userStyleSheets)
 {
+#if PLATFORM(HAIKU)
+    bool addedSheetForEveryPage = false;
+#endif
     for (auto& userStyleSheetData : borrow(userStyleSheets)) {
         addContentWorldIfNecessary(userStyleSheetData.worldData);
         RefPtr world = worldMap().get(userStyleSheetData.worldData.identifier);
@@ -257,9 +284,21 @@ void WebUserContentController::addUserStyleSheets(Vector<WebUserStyleSheetData>&
         }
         
         UserStyleSheet sheet = userStyleSheetFromData(WTF::move(userStyleSheetData.userStyleSheet));
+#if PLATFORM(HAIKU)
+        if (!sheet.pageID())
+            addedSheetForEveryPage = true;
+#endif
         addUserStyleSheetInternal(*world, userStyleSheetData.identifier, WTF::move(sheet));
     }
 
+#if PLATFORM(HAIKU)
+    // A sheet for one page (an extension's tabs.insertCSS()) was given to that page's documents
+    // above (Page::injectUserStyleSheet()) and is in no other document's injected sheets: making
+    // every document of every page in this process build its injected sheets and resolve all its
+    // styles again was work for nothing, and undid the page's own incremental update.
+    if (!addedSheetForEveryPage)
+        return;
+#endif
     invalidateInjectedStyleSheetCacheInAllFramesInAllPages();
 }
 

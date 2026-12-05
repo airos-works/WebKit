@@ -40,7 +40,6 @@
 #include "modules/video_coding/codecs/h264/include/h264_globals.h"
 #include "modules/video_coding/svc/scalable_video_controller.h"
 #include "modules/video_coding/utility/frame_sampler.h"
-#include "rtc_base/experiments/psnr_experiment.h"
 
 #ifdef WEBRTC_WEBKIT_BUILD
 #if defined(WEBKIT_LIBWEBRTC_OPENH264_ENCODER) && WEBKIT_LIBWEBRTC_OPENH264_ENCODER

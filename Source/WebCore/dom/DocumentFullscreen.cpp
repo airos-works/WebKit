@@ -585,14 +585,18 @@ void DocumentFullscreen::exitFullscreen(CompletionHandler<void(ExceptionOr<void>
             // We just popped off one fullscreen element out of the top layer, query the new one.
             protectedThis->m_pendingFullscreenElement = protectedThis->fullscreenElement();
             if (protectedThis->m_pendingFullscreenElement) {
-                page->chrome().client().enterFullScreenForElement(Ref { *protectedThis->m_pendingFullscreenElement }, HTMLMediaElementEnums::VideoFullscreenModeStandard, WTF::move(completionHandler), [weakThis = WTF::move(weakThis), resetPendingExitFullscreenScope = WTF::move(resetPendingExitFullscreenScope)](bool success) mutable {
+                // This exit is done once its element left the top layer (the spec resolves the promise
+                // here). Presenting the element below is the chrome's business: another exit queued
+                // with this one can pop that element too before the chrome answers, and that must not
+                // turn this exit into a failure ("Element requested for fullscreen has changed").
+                page->chrome().client().enterFullScreenForElement(Ref { *protectedThis->m_pendingFullscreenElement }, HTMLMediaElementEnums::VideoFullscreenModeStandard, [](auto) { }, [weakThis = WTF::move(weakThis), resetPendingExitFullscreenScope = WTF::move(resetPendingExitFullscreenScope)](bool success) mutable {
                     RefPtr protectedThis = weakThis.get();
                     if (!protectedThis || !success)
                         return true;
                     return protectedThis->didEnterFullscreen();
                 });
-            } else
-                completionHandler({ });
+            }
+            completionHandler({ });
         }
     });
 }

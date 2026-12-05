@@ -29,6 +29,21 @@
 #if ENABLE(DRAG_SUPPORT)
 
 #include "WebPage.h"
+#if PLATFORM(HAIKU)
+#include "MessageSenderInlines.h"
+#include "WebPageProxyMessages.h"
+#include <WebCore/DataTransfer.h>
+#include <WebCore/DragItem.h>
+#include <WebCore/GraphicsContext.h>
+#include <WebCore/Page.h>
+#include <WebCore/Pasteboard.h>
+#include <WebCore/ShareableBitmap.h>
+#include <cstdio>
+#include <cstdlib>
+#if USE(SKIA)
+#include <skia/core/SkCanvas.h>
+#endif
+#endif
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -54,8 +69,33 @@ OptionSet<DragSourceAction> WebDragClient::dragSourceActionMaskForPoint(const In
 }
 
 #if !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WPE)
-void WebDragClient::startDrag(DragItem, DataTransfer&, Frame&, const std::optional<NodeIdentifier>&)
+void WebDragClient::startDrag(DragItem item, DataTransfer& transfer, Frame&, const std::optional<NodeIdentifier>&)
 {
+#if PLATFORM(HAIKU)
+    if (auto* trace = std::getenv("SUMMIT_DRAG_TRACE"); trace && *trace == '1')
+        fprintf(stderr, "Summit drag: web source start, image %d, operations %u\n", !!item.image, transfer.sourceOperationMask().toRaw());
+    std::optional<ShareableBitmap::Handle> handle;
+#if USE(SKIA)
+    if (auto& image = item.image.platformImage()) {
+        // Native drag bitmaps use view coordinates, not device pixels.
+        float scale = m_page->corePage()->deviceScaleFactor();
+        IntSize size(std::ceil(image->width() / scale), std::ceil(image->height() / scale));
+        if (!size.isEmpty() && size.width() <= 2048 && size.height() <= 2048) {
+            if (auto bitmap = ShareableBitmap::create({ size, ColorSpace::SRGB(), PixelFormat::BGRA8 })) {
+                if (auto context = bitmap->createGraphicsContext()) {
+                    context->scale({ 1 / scale, 1 / scale });
+                    context->platformContext()->drawImage(image.get(), 0, 0);
+                    handle = bitmap->createHandle();
+                }
+            }
+        }
+    }
+#endif
+    auto hotspot = item.eventPositionInMainFrameViewCoordinates - item.dragLocationInWindowCoordinates;
+    m_page->willStartDrag();
+    m_page->send(Messages::WebPageProxy::StartDragHaiku(transfer.pasteboard().dragDataHaiku(), transfer.sourceOperationMask(),
+        WTF::move(handle), IntPoint(hotspot.width(), hotspot.height()), item.title));
+#endif
 }
 
 void WebDragClient::didConcludeEditDrag()

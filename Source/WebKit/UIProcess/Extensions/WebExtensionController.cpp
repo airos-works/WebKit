@@ -25,11 +25,19 @@
 
 #include "config.h"
 #include "WebExtensionController.h"
+#include "WebExtensionContextProxyMessages.h"
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 
 #include "APIError.h"
 #include "Logging.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include "ContextualIdentitiesHaiku.h"
+#include "WebExtensionCookieStoreIdentifier.h"
+#include "WebExtensionPackageFamily.h"
+#include "haiku/WebExtensionDownloadsHaiku.h"
+#include "haiku/WebExtensionPrivacyControllerHaiku.h"
+#endif
 #include "WebExtensionContextMessages.h"
 #include "WebExtensionControllerMessages.h"
 #include "WebExtensionControllerParameters.h"
@@ -42,20 +50,13 @@
 #include <wtf/HashMap.h>
 #include <wtf/NeverDestroyed.h>
 
-#if PLATFORM(COCOA)
-#include <wtf/BlockPtr.h>
-#include <wtf/darwin/DispatchExtras.h>
-#endif
-
 namespace WebKit {
 
-#if PLATFORM(COCOA)
 constexpr auto freshlyCreatedTimeout = 5_s;
-#endif
 
 static void addContextMessageReceivers(WebProcessPool& processPool, WebExtensionContext& context)
 {
-#if PLATFORM(COCOA)
+#if PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS)
     processPool.addMessageReceiver(Messages::WebExtensionContext::messageReceiverName(), context.identifier(), context);
     processPool.addMessageReceiver(Messages::WebExtensionContext::messageReceiverName(), context.privilegedIdentifier(), context);
 #else
@@ -66,7 +67,7 @@ static void addContextMessageReceivers(WebProcessPool& processPool, WebExtension
 
 static void removeContextMessageReceivers(WebProcessPool& processPool, WebExtensionContext& context)
 {
-#if PLATFORM(COCOA)
+#if PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS)
     processPool.removeMessageReceiver(Messages::WebExtensionContext::messageReceiverName(), context.identifier());
     processPool.removeMessageReceiver(Messages::WebExtensionContext::messageReceiverName(), context.privilegedIdentifier());
 #else
@@ -96,21 +97,26 @@ WebExtensionController::WebExtensionController(Ref<WebExtensionControllerConfigu
 
     // A freshly created extension controller will be used to determine if the startup event
     // should be fired for any loaded extensions during a brief time window. Start a timer
-    // when the first extension is about to be loaded.
+    // when this controller is created.
 
-#if PLATFORM(COCOA)
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(freshlyCreatedTimeout.seconds() * NSEC_PER_SEC)), mainDispatchQueueSingleton(), makeBlockPtr([this, weakThis = WeakPtr { *this }] {
+    RunLoop::mainSingleton().dispatchAfter(freshlyCreatedTimeout, [this, weakThis = WeakPtr { *this }] {
         if (!weakThis)
             return;
 
         m_freshlyCreated = false;
-    }).get());
-#endif
+    });
 }
 
 WebExtensionController::~WebExtensionController()
 {
     webExtensionControllers().remove(identifier());
+
+#if USE(SUMMIT_EXTENSIONS)
+    if (m_nativePrivacy)
+        m_nativePrivacy->shutdown();
+    if (m_nativeDownloads)
+        m_nativeDownloads->shutdown();
+#endif
 
     // Unload first, since closing extension pages can call removePage(), which removes the message
     // receiver and process pool when no other pages use the same process pool.
@@ -148,6 +154,15 @@ WebExtensionController::WebProcessProxySet WebExtensionController::allProcesses(
 
 std::expected<bool, RefPtr<API::Error>> WebExtensionController::load(WebExtensionContext& extensionContext)
 {
+#if USE(SUMMIT_EXTENSIONS)
+    if (extensionContext.nativeInstallationOrder()) {
+        for (Ref other : m_extensionContexts) {
+            if (other->nativeInstallationOrder() == extensionContext.nativeInstallationOrder()
+                || other->nativeInstallationIdentifier() == extensionContext.nativeInstallationIdentifier())
+                return makeUnexpected(extensionContext.createError(WebExtensionContext::Error::AlreadyLoaded));
+        }
+    }
+#endif
     if (!m_extensionContexts.add(extensionContext)) {
         RELEASE_LOG_ERROR(Extensions, "Extension context already loaded");
         return makeUnexpected(extensionContext.createError(WebExtensionContext::Error::AlreadyLoaded));
@@ -187,6 +202,9 @@ std::expected<bool, RefPtr<API::Error>> WebExtensionController::load(WebExtensio
         return makeUnexpected(loadResult.error());
     }
 
+#if USE(SUMMIT_EXTENSIONS)
+    nativePrivacy().refresh();
+#endif
     return true;
 }
 
@@ -209,6 +227,9 @@ std::expected<bool, RefPtr<API::Error>> WebExtensionController::unload(WebExtens
         removeContextMessageReceivers(processPool, extensionContext);
 
     auto unloadResult = extensionContext.unload();
+#if USE(SUMMIT_EXTENSIONS)
+    nativePrivacy().refresh();
+#endif
     if (!unloadResult)
         return makeUnexpected(unloadResult.error());
 
@@ -249,12 +270,19 @@ void WebExtensionController::addPage(WebPageProxy& page)
     Ref controller = page.userContentController();
     bool isOwnStore = !dataStore->isPersistent() && (&dataStore.get() == &m_configuration->defaultWebsiteDataStore());
     addUserContentController(controller, (dataStore->isPersistent() || isOwnStore) ? ForPrivateBrowsing::No : ForPrivateBrowsing::Yes);
+#if USE(SUMMIT_EXTENSIONS)
+    nativePrivacy().addPage(page);
+#endif
 }
 
 void WebExtensionController::removePage(WebPageProxy& page)
 {
     ASSERT(m_pages.contains(page));
     m_pages.remove(page);
+#if USE(SUMMIT_EXTENSIONS)
+    m_navigationTargetSourcesHaiku.remove(page.identifier());
+    m_openerPagesHaiku.remove(page.identifier());
+#endif
 
     Ref pool = page.configuration().processPool();
     removeProcessPool(pool);
@@ -267,6 +295,9 @@ void WebExtensionController::removePage(WebPageProxy& page)
 
     for (Ref context : m_extensionContexts)
         context->removePage(page);
+#if USE(SUMMIT_EXTENSIONS)
+    nativePrivacy().removePage(page);
+#endif
 }
 
 void WebExtensionController::addProcessPool(WebProcessPool& processPool)
@@ -344,6 +375,22 @@ RefPtr<WebsiteDataStore> WebExtensionController::websiteDataStore(std::optional<
     Ref configuration = m_configuration;
     if (!sessionID || configuration->defaultWebsiteDataStore().sessionID() == sessionID.value())
         return configuration->defaultWebsiteDataStore();
+#if USE(SUMMIT_EXTENSIONS)
+    // "firefox-default", and containers' stores, which exist while no tab
+    // uses them.
+    if (*sessionID == webExtensionDefaultCookieStoreSessionID())
+        return configuration->defaultWebsiteDataStore();
+    if (auto container = webExtensionContainerIdentifier(*sessionID))
+        return m_nativeContainers ? m_nativeContainers->dataStore(*container) : nullptr;
+    // "1" / "firefox-private": the private windows' store while one is open.
+    if (*sessionID == webExtensionPrivateCookieStoreSessionID()) {
+        for (auto& dataStore : allWebsiteDataStores()) {
+            if (!dataStore.isPersistent() && &dataStore != &configuration->defaultWebsiteDataStore())
+                return &dataStore;
+        }
+        return nullptr;
+    }
+#endif
 
     for (auto& dataStore : allWebsiteDataStores()) {
         if (dataStore.sessionID() == sessionID.value())
@@ -406,13 +453,164 @@ void WebExtensionController::didFailLoadForFrame(WebPageProxyIdentifier pageID, 
         context->didFailLoadForFrame(pageID, frameParameters, timestamp);
 }
 
+#if USE(SUMMIT_EXTENSIONS)
+void WebExtensionController::didFinishDocumentLoadForFrameHaiku(WebPageProxyIdentifier pageID, const WebExtensionFrameParameters& frameParameters, WallTime timestamp)
+{
+    for (Ref context : m_extensionContexts)
+        context->didFinishDocumentLoadForFrameHaiku(pageID, frameParameters, timestamp);
+}
+
+void WebExtensionController::didSameDocumentNavigationForFrameHaiku(WebPageProxyIdentifier pageID, const WebExtensionFrameParameters& frameParameters, WebExtensionEventListenerType type, WallTime timestamp)
+{
+    for (Ref context : m_extensionContexts)
+        context->didSameDocumentNavigationForFrameHaiku(pageID, frameParameters, type, timestamp);
+}
+
+void WebExtensionController::didChangePageTitleHaiku(WebPageProxyIdentifier page)
+{
+    for (Ref context : m_extensionContexts) {
+        if (RefPtr tab = context->getTab(page))
+            context->didChangeTabProperties(*tab, { WebExtensionTab::ChangedProperties::Title });
+    }
+}
+
+void WebExtensionController::didChangeTabReaderModeHaiku(WebPageProxyIdentifier page)
+{
+    for (Ref context : m_extensionContexts) {
+        if (RefPtr tab = context->getTab(page))
+            context->didChangeTabProperties(*tab, { WebExtensionTab::ChangedProperties::ReaderMode });
+    }
+}
+
+void WebExtensionController::didChangeHistoryHaiku(WebExtensionEventListenerType type, const String& json)
+{
+    for (Ref context : m_extensionContexts) {
+        if (!context->isLoaded() || !context->hasPermission("history"_s))
+            continue;
+        context->wakeUpBackgroundContentIfNecessaryToFireEvents({ type }, [context, type, json] {
+            context->sendToProcessesForEvent(type, Messages::WebExtensionContextProxy::DispatchHistoryEventHaiku(type, json));
+        });
+    }
+}
+
+void WebExtensionController::didChangeBookmarksHaiku(WebExtensionEventListenerType type, const String& identifier, const String& infoJSON)
+{
+    for (Ref context : m_extensionContexts) {
+        if (!context->isLoaded() || !context->hasPermission("bookmarks"_s))
+            continue;
+        context->wakeUpBackgroundContentIfNecessaryToFireEvents({ type }, [context, type, identifier, infoJSON] {
+            context->sendToProcessesForEvent(type, Messages::WebExtensionContextProxy::DispatchBookmarksEventHaiku(type, identifier, infoJSON));
+        });
+    }
+}
+
+bool WebExtensionController::interceptAuthFlowNavigationHaiku(WebPageProxyIdentifier page, const URL& url)
+{
+    // https://ID.chromiumapp.org/, Firefox's https://HASH.extensions.allizom.org/
+    // and http://127.0.0.1/mozoauth2/HASH, or (as Chrome also accepts) a page
+    // of the extension itself (Claude's chrome-extension://ID/oauth_callback.html).
+    // Each context checks its own (isAuthFlowRedirectHaiku).
+    if (url.protocolIsInHTTPFamily() && !url.host().endsWithIgnoringASCIICase(".chromiumapp.org"_s)
+        && !url.host().endsWithIgnoringASCIICase(".extensions.allizom.org"_s)
+        && !(url.host() == "127.0.0.1"_s && url.path().startsWith("/mozoauth2/"_s)))
+        return false;
+    if (url.isAboutBlank() || url.protocolIsData() || url.protocolIsBlob())
+        return false;
+    for (Ref context : m_extensionContexts) {
+        if (context->completeAuthFlowHaiku(page, url))
+            return true;
+    }
+    return false;
+}
+
+void WebExtensionController::setNativeContainersHaiku(std::shared_ptr<ContextualIdentitiesHaiku> containers)
+{
+    m_nativeContainers = WTF::move(containers);
+    if (!m_nativeContainers)
+        return;
+    // The containers belong to the context that owns this controller, and
+    // live no longer than it.
+    m_nativeContainers->addObserver([this](ContextualIdentitiesHaiku::Change change, const ContextualIdentitiesHaiku::Identity& identity) {
+        auto type = change == ContextualIdentitiesHaiku::Change::Created ? WebExtensionEventListenerType::ContextualIdentitiesOnCreated
+            : change == ContextualIdentitiesHaiku::Change::Updated ? WebExtensionEventListenerType::ContextualIdentitiesOnUpdated
+            : WebExtensionEventListenerType::ContextualIdentitiesOnRemoved;
+        Ref info = JSON::Object::create();
+        info->setObject("contextualIdentity"_s, contextualIdentityJSONHaiku(identity));
+        didChangeContextualIdentityHaiku(type, info->toJSONString());
+    });
+}
+
+void WebExtensionController::didChangeContextualIdentityHaiku(WebExtensionEventListenerType type, const String& infoJSON)
+{
+    for (Ref context : m_extensionContexts) {
+        if (!context->isLoaded() || !context->hasPermission("contextualIdentities"_s))
+            continue;
+        context->wakeUpBackgroundContentIfNecessaryToFireEvents({ type }, [context, type, infoJSON] {
+            context->sendToProcessesForEvent(type, Messages::WebExtensionContextProxy::DispatchContextualIdentitiesEventHaiku(type, infoJSON));
+        });
+    }
+}
+
+void WebExtensionController::didChangeSessionsHaiku()
+{
+    constexpr auto type = WebExtensionEventListenerType::SessionsOnChanged;
+    for (Ref context : m_extensionContexts) {
+        if (!context->isLoaded() || !context->hasPermission("sessions"_s))
+            continue;
+        context->wakeUpBackgroundContentIfNecessaryToFireEvents({ type }, [context] {
+            context->sendToProcessesForEvent(type, Messages::WebExtensionContextProxy::DispatchSessionsChangedEventHaiku());
+        });
+    }
+}
+
+void WebExtensionController::didChangePageZoomHaiku(WebPageProxyIdentifier page, double oldZoomFactor, double newZoomFactor)
+{
+    constexpr auto type = WebExtensionEventListenerType::TabsOnZoomChange;
+    for (Ref context : m_extensionContexts) {
+        RefPtr tab = context->getTab(page);
+        if (!tab || !tab->extensionHasAccess())
+            continue;
+        context->wakeUpBackgroundContentIfNecessaryToFireEvents({ type }, [context, tabIdentifier = tab->identifier(), oldZoomFactor, newZoomFactor] {
+            context->sendToProcessesForEvent(type, Messages::WebExtensionContextProxy::DispatchTabsZoomChangeEventHaiku(tabIdentifier, oldZoomFactor, newZoomFactor));
+        });
+    }
+}
+
+void WebExtensionController::didCreateNavigationTargetHaiku(WebPageProxyIdentifier page, NavigationTargetSourceHaiku&& source)
+{
+    // Each context reports it when the browser's tab list first shows the page.
+    if (source.sourcePage)
+        m_openerPagesHaiku.set(page, *source.sourcePage);
+    m_navigationTargetSourcesHaiku.set(page, WTF::move(source));
+}
+
+auto WebExtensionController::navigationTargetSourceHaiku(WebPageProxyIdentifier page) const -> const NavigationTargetSourceHaiku*
+{
+    auto entry = m_navigationTargetSourcesHaiku.find(page);
+    return entry == m_navigationTargetSourcesHaiku.end() ? nullptr : &entry->value;
+}
+#endif
+
 void WebExtensionController::cookiesDidChange(API::HTTPCookieStore& cookieStore)
 {
+#if USE(SUMMIT_EXTENSIONS)
+    // Generic invalidations have no cookie identity or cause. Extension events
+    // use the typed observer entry point below; never invent an empty payload.
+    UNUSED_PARAM(cookieStore);
+#else
     // FIXME: <https://webkit.org/b/267514> Add support for changeInfo.
-
     for (Ref context : m_extensionContexts)
         context->cookiesDidChange(cookieStore);
+#endif
 }
+
+#if USE(SUMMIT_EXTENSIONS) && USE(SUMMIT_COOKIE_CHANGES)
+void WebExtensionController::cookiesDidChange(API::HTTPCookieStore& cookieStore, const Vector<WebCore::CookieChange>& changes)
+{
+    for (Ref context : m_extensionContexts)
+        context->cookiesDidChange(cookieStore, changes);
+}
+#endif
 
 RefPtr<WebExtensionContext> WebExtensionController::extensionContext(const WebExtension& extension) const
 {
@@ -464,6 +662,50 @@ String WebExtensionController::stateFilePath(const String& uniqueIdentifier) con
 {
     return FileSystem::pathByAppendingComponent(storageDirectory(uniqueIdentifier), WebExtensionContext::stateFileName());
 }
+
+#if USE(SUMMIT_EXTENSIONS)
+void WebExtensionController::restoreNativeBaseURL(WebExtensionContext& context) const
+{
+    if (!m_configuration->storageIsPersistent() || context.uniqueIdentifier().isEmpty())
+        return;
+
+    URL lastSeenBaseURL;
+    if (!WebExtensionContext::readLastBaseURLFromState(stateFilePath(context.uniqueIdentifier()), lastSeenBaseURL)) {
+        // First load. An extension with a Chrome ID gets Chrome's page
+        // addresses: Chrome builds compare URLs with chrome-extension://<id>/.
+        // Installed extensions keep their recorded address, which their
+        // stored data belongs to.
+        auto& identifier = context.uniqueIdentifier();
+        bool chromeIdentifier = identifier.length() == 32;
+        for (unsigned i = 0; chromeIdentifier && i < identifier.length(); ++i)
+            chromeIdentifier = identifier[i] >= 'a' && identifier[i] <= 'p';
+        if (chromeIdentifier)
+            lastSeenBaseURL = URL { makeString("chrome-extension://"_s, identifier, '/') };
+        else {
+            // A Firefox package gets Firefox's moz-extension://<uuid>/ (#380),
+            // the UUID chosen for this installation (Firefox's too is random
+            // per install, unlike its runtime.id).
+            RefPtr manifest = protect(context.extension())->manifestObject();
+            if (webExtensionPackageFamily(identifier, manifest.get()) != WebExtensionPackageFamily::Firefox)
+                return;
+            lastSeenBaseURL = URL { makeString("moz-extension://"_s, context.baseURL().host().convertToASCIILowercase(), '/') };
+        }
+    }
+
+    if (!WebExtensionContext::isURLForAnyExtension(lastSeenBaseURL))
+        return;
+
+    // Two extensions sharing an origin would read each other's data, so a
+    // recorded origin that is already taken is left for the loaded context.
+    auto origin = lastSeenBaseURL.protocolHostAndPort().convertToASCIILowercase();
+    for (Ref loaded : m_extensionContexts) {
+        if (loaded->baseURL().protocolHostAndPort().convertToASCIILowercase() == origin)
+            return;
+    }
+
+    context.setBaseURL(WTF::move(lastSeenBaseURL));
+}
+#endif
 
 HashSet<String> WebExtensionController::activeExtensionURLs() const
 {

@@ -125,6 +125,10 @@ NativeImage::NativeImage(PlatformImagePtr&& platformImage, std::optional<GainMap
     , m_gainMap(WTF::move(gainMap))
     , m_grContext(grContext)
 {
+#if USE(SUMMIT)
+    if (m_grContext)
+        m_grContext->ref();
+#endif
     ASSERT(!m_platformImage->isTextureBacked() || m_grContext);
     computeHeadroom();
 }

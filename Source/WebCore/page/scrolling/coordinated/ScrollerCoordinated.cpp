@@ -31,6 +31,10 @@
 #if USE(COORDINATED_GRAPHICS_ASYNC_SCROLLBAR)
 #include "CoordinatedPlatformLayer.h"
 #include "CoordinatedPlatformLayerBufferSkiaDeferredImage.h"
+#if PLATFORM(HAIKU)
+#include "CoordinatedPlatformLayerBufferNativeImage.h"
+#include "NativeImage.h"
+#endif
 #include "FontRenderOptions.h"
 #include "GraphicsContextSkia.h"
 #include "PlatformDisplay.h"
@@ -63,6 +67,9 @@ void ScrollerCoordinated::setScrollerImp(ScrollerImpAdwaita* scrollerImp)
     Locker locker { m_lock };
     m_scrollerImp = scrollerImp;
     m_needsUpdate = true;
+#if USE(SUMMIT)
+    m_paintedState = std::nullopt;
+#endif
 }
 
 void ScrollerCoordinated::setHostLayer(CoordinatedPlatformLayer* layer)
@@ -70,6 +77,9 @@ void ScrollerCoordinated::setHostLayer(CoordinatedPlatformLayer* layer)
     Locker locker { m_lock };
     m_hostLayer = layer;
     m_needsUpdate = true;
+#if USE(SUMMIT)
+    m_paintedState = std::nullopt;
+#endif
 }
 
 void ScrollerCoordinated::updateValues()
@@ -88,6 +98,9 @@ void ScrollerCoordinated::updateValues()
     if (!scrollerImp) {
         {
             Locker locker { m_lock };
+#if USE(SUMMIT)
+            m_paintedState = std::nullopt;
+#endif
             if (!std::exchange(m_needsUpdate, false))
                 return;
         }
@@ -112,7 +125,14 @@ void ScrollerCoordinated::updateValues()
         state = m_state;
     }
 
-    int width = AdwaitaScrollbarPainter::scrollbarSize;
+    int width;
+    float contentsScale;
+    {
+        Locker layerLocker { hostLayer->lock() };
+        auto size = hostLayer->size();
+        width = std::lround(m_orientation == ScrollbarOrientation::Vertical ? size.width() : size.height());
+        contentsScale = hostLayer->contentsScale();
+    }
     IntRect rect { 0, 0, width, int(values.visibleSize) };
 
     if (rect.isEmpty())
@@ -129,10 +149,50 @@ void ScrollerCoordinated::updateValues()
     state.thumbPosition = (values.visibleSize - state.thumbLength) * values.value;
     state.frameRect = rect;
 
-    const float contentsScale = hostLayer->contentsScale();
     auto frameRect = enclosingIntRect(FloatRect(state.frameRect.x() * contentsScale, state.frameRect.y() * contentsScale,
         state.frameRect.width() * contentsScale, state.frameRect.height() * contentsScale));
 
+#if USE(SUMMIT)
+    {
+        // The values move without the scrollbar moving by a pixel on a page
+        // whose height an animated ad nudges every frame. Each repaint
+        // replaced the layer's buffer and damaged the whole strip, which with
+        // the ad at the other side of the page made every frame read back
+        // almost all of its 7 Mpx at 200%.
+        auto same = [](const AdwaitaScrollbarPainter::State& a, const AdwaitaScrollbarPainter::State& b) {
+            return a.enabled == b.enabled && a.useDarkAppearanceForScrollbars == b.useDarkAppearanceForScrollbars
+                && a.shouldPlaceVerticalScrollbarOnLeft == b.shouldPlaceVerticalScrollbarOnLeft
+                && a.usesOverlayScrollbars == b.usesOverlayScrollbars && a.orientation == b.orientation
+                && a.hoveredPart == b.hoveredPart && a.pressedPart == b.pressedPart
+                && a.thumbPosition == b.thumbPosition && a.thumbLength == b.thumbLength
+                && a.frameRect == b.frameRect && a.opacity == b.opacity && a.scrollbarColor == b.scrollbarColor;
+        };
+        Locker locker { m_lock };
+        if (m_paintedState && m_paintedLayer == hostLayer.get() && m_paintedScale == contentsScale && same(*m_paintedState, state))
+            return;
+        m_paintedState = state;
+        m_paintedScale = contentsScale;
+        m_paintedLayer = hostLayer.get();
+    }
+#endif
+
+#if PLATFORM(HAIKU)
+    auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(frameRect.width(), frameRect.height()));
+    if (!surface)
+        return;
+
+    surface->getCanvas()->clear(SK_ColorTRANSPARENT);
+    {
+        GraphicsContextSkia context(*surface->getCanvas(), RenderingMode::Unaccelerated, RenderingPurpose::DOM);
+        context.scale(contentsScale);
+        scrollerImp->paint(context, state.frameRect, state);
+    }
+
+    auto image = NativeImage::create(surface->makeImageSnapshot());
+    if (!image)
+        return;
+    hostLayer->setScrollbarContentsBuffer(CoordinatedPlatformLayerBufferNativeImage::create(image.releaseNonNull(), nullptr), state.frameRect);
+#else
     const auto& threadSafeGrContext = hostLayer->threadSafeGrContext();
     if (!threadSafeGrContext)
         return;
@@ -157,6 +217,7 @@ void ScrollerCoordinated::updateValues()
     recordingContext.endRecording();
 
     hostLayer->setScrollbarContentsBuffer(CoordinatedPlatformLayerBufferSkiaDeferredImage::create(ddlRecorder.detach()), state.frameRect);
+#endif
 }
 
 void ScrollerCoordinated::setHoveredAndPressedParts(ScrollbarPart hoveredPart, ScrollbarPart pressedPart)

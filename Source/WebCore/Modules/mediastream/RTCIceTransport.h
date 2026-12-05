@@ -36,7 +36,8 @@
 #include "ActiveDOMObject.h"
 #include "EventTarget.h"
 #include "EventTargetInterfaces.h"
-#include "RTCIceCandidate.h"
+#include "RTCIceCandidatePair.h"
+#include "RTCIceComponent.h"
 #include "RTCIceGatheringState.h"
 #include "RTCIceTransportBackend.h"
 #include "RTCIceTransportState.h"
@@ -51,7 +52,7 @@ class RTCPeerConnection;
 class RTCIceTransport : public RefCounted<RTCIceTransport>, public ActiveDOMObject, public EventTarget, public RTCIceTransportBackendClient {
     WTF_MAKE_TZONE_ALLOCATED(RTCIceTransport);
 public:
-    static Ref<RTCIceTransport> create(ScriptExecutionContext&, UniqueRef<RTCIceTransportBackend>&&, RTCPeerConnection&);
+    static Ref<RTCIceTransport> create(ScriptExecutionContext&, UniqueRef<RTCIceTransportBackend>&&, RTCPeerConnection&, RTCIceComponent);
     ~RTCIceTransport();
 
     // ContextDestructionObserver.
@@ -59,20 +60,27 @@ public:
     void deref() const final { RefCounted::deref(); }
     USING_CAN_MAKE_WEAKPTR(EventTarget);
 
+    RTCIceRole role() const { return m_role; }
+    void didApplyAnswer();
+    void checkForClosure() { m_backend->checkForClosure(); }
+    void close() { stop(); }
+    RTCIceComponent component() const { return m_component; }
     RTCIceTransportState state() const { return m_transportState; }
     RTCIceGatheringState gatheringState() const { return m_gatheringState; }
 
     const RTCIceTransportBackend& backend() const LIFETIME_BOUND { return m_backend.get(); }
     RefPtr<RTCPeerConnection> connection() const { return m_connection; }
 
-    struct CandidatePair {
-        RefPtr<RTCIceCandidate> local;
-        RefPtr<RTCIceCandidate> remote;
-    };
-    NODELETE std::optional<CandidatePair> getSelectedCandidatePair();
+    using Parameters = RTCIceParameters;
+    const Vector<Ref<RTCIceCandidate>>& getLocalCandidates() { return m_localDescription.info(*this).candidates; }
+    const Vector<Ref<RTCIceCandidate>>& getRemoteCandidates() { return m_remoteDescription.info(*this).candidates; }
+    const std::optional<Parameters>& getLocalParameters() { return m_localDescription.info(*this).parameters; }
+    const std::optional<Parameters>& getRemoteParameters() { return m_remoteDescription.info(*this).parameters; }
+    RTCIceCandidatePair* getSelectedCandidatePair() const;
+    void updateDescriptions(RTCSessionDescription* local, RTCSessionDescription* remote);
 
 private:
-    RTCIceTransport(ScriptExecutionContext&, UniqueRef<RTCIceTransportBackend>&&, RTCPeerConnection&);
+    RTCIceTransport(ScriptExecutionContext&, UniqueRef<RTCIceTransportBackend>&&, RTCPeerConnection&, RTCIceComponent);
 
     // EventTarget
     enum EventTargetInterfaceType eventTargetInterface() const final { return EventTargetInterfaceType::RTCIceTransport; }
@@ -85,16 +93,29 @@ private:
     NODELETE bool virtualHasPendingActivity() const final;
 
     // RTCIceTransportBackendClient
+    void onRoleChanged(RTCIceRole) final;
     void onStateChanged(RTCIceTransportState) final;
     void onGatheringStateChanged(RTCIceGatheringState) final;
-    void onSelectedCandidatePairChanged(RefPtr<RTCIceCandidate>&&, RefPtr<RTCIceCandidate>&&) final;
+    void onSelectedCandidatePairChanged(RefPtr<RTCIceCandidatePair>&&) final;
 
+    struct Description {
+        void update(RTCSessionDescription*);
+        const RTCIceTransportDescription& info(RTCIceTransport&);
+
+        RefPtr<RTCSessionDescription> session;
+        std::optional<RTCIceTransportDescription> cache;
+    };
+    Description m_localDescription;
+    Description m_remoteDescription;
+    const RTCIceComponent m_component;
+    RTCIceRole m_role { RTCIceRole::Unknown };
+    bool m_hasAppliedAnswer { false };
     bool m_isStopped { false };
     const UniqueRef<RTCIceTransportBackend> m_backend;
     WeakPtr<RTCPeerConnection, WeakPtrImplWithEventTargetData> m_connection;
     RTCIceTransportState m_transportState { RTCIceTransportState::New };
     RTCIceGatheringState m_gatheringState { RTCIceGatheringState::New };
-    std::optional<CandidatePair> m_selectedCandidatePair;
+    RefPtr<RTCIceCandidatePair> m_selectedCandidatePair;
 };
 
 } // namespace WebCore

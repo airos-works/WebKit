@@ -512,6 +512,9 @@ void Storage::synchronize()
         size_t recordsSize = 0;
         unsigned recordCount = 0;
         unsigned blobCount = 0;
+#if OS(HAIKU) || OS(ANDROID)
+        size_t unsharedBlobsSize = 0;
+#endif
 
         String anyType;
         traverseRecordsFiles(recordsPathIsolatedCopy(), anyType, [&](const String& fileName, const String& hashString, const String& type, bool isBlob, const String& recordDirectoryPath) {
@@ -526,6 +529,9 @@ void Storage::synchronize()
             if (isBlob) {
                 ++blobCount;
                 blobFilter->add(hash);
+#if OS(HAIKU) || OS(ANDROID)
+                unsharedBlobsSize += FileSystem::fileSize(filePath).value_or(0);
+#endif
                 return;
             }
 
@@ -537,6 +543,9 @@ void Storage::synchronize()
         recordsSize = estimateRecordsSize(recordCount, blobCount);
 
         m_blobStorage.synchronize();
+#if OS(HAIKU) || OS(ANDROID)
+        m_blobStorage.setUnsharedBlobsSize(unsharedBlobsSize);
+#endif
 
         deleteEmptyRecordsDirectories(recordsPathIsolatedCopy());
 
@@ -703,6 +712,12 @@ struct RecordMetaData {
         return false;
     }
 
+    // A record cut short (a power loss while it was written) can still have
+    // its whole meta data, whose checksum covers only that.
+    if (metaData.headerOffset > fileData.size() || metaData.headerSize > fileData.size() - metaData.headerOffset) {
+        LOG(NetworkCacheStorage, "(NetworkProcess) record shorter than its header");
+        return false;
+    }
     headerData = fileData.subrange(metaData.headerOffset, metaData.headerSize);
     if (metaData.headerHash != computeSHA1(headerData, salt)) {
         LOG(NetworkCacheStorage, "(NetworkProcess) header checksum mismatch");

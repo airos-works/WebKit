@@ -102,6 +102,11 @@ class SubresourceLoader;
 class SubstituteResource;
 class UserContentProvider;
 class UserContentURLPattern;
+#if ENABLE(CONTENT_EXTENSIONS) && USE(SUMMIT)
+namespace ContentExtensions {
+class SummitDocumentRequests;
+}
+#endif
 
 struct IntegrityPolicy;
 
@@ -442,6 +447,11 @@ public:
 #if ENABLE(CONTENT_EXTENSIONS)
     void addPendingContentExtensionSheet(const String& identifier, StyleSheetContents&);
     void addPendingContentExtensionDisplayNoneSelector(const String& identifier, const String& selector, uint32_t selectorID);
+#if USE(SUMMIT)
+    // What Summit's content rule lists asked for this document
+    // (SummitContentBlocker.h).
+    ContentExtensions::SummitDocumentRequests& summitRequests();
+#endif
 #endif
 
     void setShouldOpenExternalURLsPolicy(ShouldOpenExternalURLsPolicy shouldOpenExternalURLsPolicy) { m_shouldOpenExternalURLsPolicy = shouldOpenExternalURLsPolicy; }
@@ -487,6 +497,12 @@ public:
 
     void setGlobalPrivacyControlEnabled(std::optional<bool> enabled) { m_globalPrivacyControlEnabled = enabled; }
     std::optional<bool> globalPrivacyControlEnabled() const { return m_globalPrivacyControlEnabled; }
+#if USE(SUMMIT)
+    // Fingerprinting protection's noise salt for the page (Summit #322),
+    // from the embedder's website policies; frames use the main frame's.
+    void setNoiseInjectionHashSalt(std::optional<uint64_t> salt) { m_noiseInjectionHashSalt = salt; }
+    std::optional<uint64_t> noiseInjectionHashSalt() const { return m_noiseInjectionHashSalt; }
+#endif
 
     void setIdempotentModeAutosizingOnlyHonorsPercentages(bool idempotentModeAutosizingOnlyHonorsPercentages) { m_idempotentModeAutosizingOnlyHonorsPercentages = idempotentModeAutosizingOnlyHonorsPercentages; }
     bool idempotentModeAutosizingOnlyHonorsPercentages() const { return m_idempotentModeAutosizingOnlyHonorsPercentages; }
@@ -762,6 +778,9 @@ private:
 #if ENABLE(CONTENT_EXTENSIONS)
     MemoryCompactRobinHoodHashMap<String, Ref<StyleSheetContents>> m_pendingNamedContentExtensionStyleSheets;
     MemoryCompactRobinHoodHashMap<String, Vector<std::pair<String, uint32_t>>> m_pendingContentExtensionDisplayNoneSelectors;
+#if USE(SUMMIT)
+    std::unique_ptr<ContentExtensions::SummitDocumentRequests> m_summitRequests;
+#endif
 #endif
     String m_customUserAgent;
     String m_customUserAgentAsSiteSpecificQuirks;
@@ -782,6 +801,9 @@ private:
     OptionSet<AdvancedPrivacyProtections> m_advancedPrivacyProtections;
     std::optional<OptionSet<AdvancedPrivacyProtections>> m_originatorAdvancedPrivacyProtections;
     std::optional<bool> m_globalPrivacyControlEnabled;
+#if USE(SUMMIT)
+    std::optional<uint64_t> m_noiseInjectionHashSalt;
+#endif
     AutoplayPolicy m_autoplayPolicy { AutoplayPolicy::Default };
     OptionSet<AutoplayQuirk> m_allowedAutoplayQuirks;
     PopUpPolicy m_popUpPolicy { PopUpPolicy::Default };

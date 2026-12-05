@@ -197,6 +197,15 @@ public:
     }
 
     // Returns true if OwnerType owns a property whose name is attributeName.
+#if USE(SUMMIT)
+    // For an accessor that is not one of the member-pointer kinds above (an
+    // element's lazily created property, SVGRectElement's radii: #298).
+    static void registerPropertyAccessor(const QualifiedName& attributeName, const SVGMemberAccessor<OwnerType>& propertyAccessor)
+    {
+        registerProperty(attributeName, propertyAccessor);
+    }
+#endif
+
     static bool isKnownAttribute(const QualifiedName& attributeName)
     {
         return findAccessor(attributeName);

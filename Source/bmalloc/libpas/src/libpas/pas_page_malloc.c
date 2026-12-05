@@ -534,7 +534,14 @@ static void commit_impl(void* ptr, size_t size, bool do_mprotect, bool is_symmet
 
 #if PAS_OS(LINUX)
     PAS_ASSERT(!is_symmetric);
+#if !PAS_OS(ANDROID)
+    /* Android: no core dumps to keep freed pages out of (debuggerd reads a
+       crashed process through ptrace), and each MADV_DODUMP/MADV_DONTDUMP
+       changes the mapping's flags under the process's mmap lock taken for
+       writing, splitting and merging VMAs: the web process's main thread
+       slept on it against the other threads' page faults in Speedometer. */
     PAS_SYSCALL(madvise(ptr, size, MADV_DODUMP));
+#endif
 #elif PAS_OS(WINDOWS)
     if (is_symmetric) {
         /*
@@ -623,7 +630,9 @@ static void decommit_impl(void* ptr, size_t size,
 #elif PAS_OS(LINUX)
     PAS_ASSERT(!is_symmetric);
     PAS_SYSCALL(madvise(ptr, size, MADV_DONTNEED));
+#if !PAS_OS(ANDROID)
     PAS_SYSCALL(madvise(ptr, size, MADV_DONTDUMP));
+#endif
 #elif PAS_OS(WINDOWS)
     if (is_symmetric) {
         /*

@@ -3327,7 +3327,24 @@ String AccessibilityNodeObject::textAsLabelFor(const AccessibilityObject& labele
 
     if (isNativeLabel()) {
         StringBuilder builder;
+#if USE(SUMMIT) && USE(ATSPI)
+        // AT-SPI ignores static text (its parent exposes it as its own text), so the
+        // label's unignored children are only its controls and the label would be
+        // named by their values alone: take its rendered DOM children instead, as
+        // the platforms that keep text objects (air/OS) see them.
+        AccessibilityChildrenVector labelChildren;
+        if (CheckedPtr cache = axObjectCache(); cache && node()) {
+            for (RefPtr childNode = node()->firstChild(); childNode; childNode = childNode->nextSibling()) {
+                if (!childNode->renderer())
+                    continue;
+                if (RefPtr child = cache->getOrCreate(*childNode))
+                    labelChildren.append(child.releaseNonNull());
+            }
+        }
+        for (const auto& child : labelChildren) {
+#else
         for (const auto& child : const_cast<AccessibilityNodeObject*>(this)->unignoredChildren()) {
+#endif
             if (child.ptr() == &labeledObject)
                 continue;
 
@@ -3396,6 +3413,12 @@ String AccessibilityNodeObject::textForLabelElements(Vector<Ref<HTMLElement>>&& 
 #if PLATFORM(COCOA)
         else if (RefPtr axLabel = dynamicDowncast<AccessibilityNodeObject>(*label); axLabel && axLabel->isNativeLabel())
             appendNameToStringBuilder(result, axLabel->textAsLabelFor(*this));
+#elif USE(SUMMIT)
+        // A native <label> that wraps its control names it from the label's own
+        // content, using the values of other embedded controls (accname 2E)
+        // rather than their names. Labels elsewhere keep the generic path.
+        else if (RefPtr axLabel = dynamicDowncast<AccessibilityNodeObject>(*label); axLabel && axLabel->isNativeLabel() && labelElement->contains(protect(node()).get()))
+            appendNameToStringBuilder(result, axLabel->textAsLabelFor(*this));
 #endif
         else
             appendNameToStringBuilder(result, accessibleNameForNode(labelElement.get(), /* labelledByNode */ protect(node()), descendIntoContainers));
@@ -3433,6 +3456,14 @@ void AccessibilityNodeObject::labelText(Vector<AccessibilityText>& textOrder) co
         elementLabels.appendVector(WTF::compactMap(axLabels, [] (auto& axLabel) {
             return RefPtr { dynamicDowncast<HTMLElement>(axLabel->element()) };
         }));
+        // The labelled-by relation is a set with no order. Several native <label>s
+        // concatenate in DOM order (html-aam); aria-labelledby keeps its own order.
+        if (elementLabels.size() > 1 && !element->hasAttributeWithoutSynchronization(aria_labelledbyAttr)
+            && !element->hasAttributeWithoutSynchronization(aria_labeledbyAttr)) {
+            std::ranges::sort(elementLabels, [](auto& a, auto& b) {
+                return is_lt(treeOrder<ComposedTree>(a.get(), b.get()));
+            });
+        }
     }
     // Labels sourced from aria-labelledby are an accname relation traversal, so the text of the
     // whole referenced subtree counts, containers included. Native <label> elements keep the
@@ -4080,7 +4111,13 @@ String AccessibilityNodeObject::textUnderElement(TextUnderElementMode mode) cons
 
         auto childText = object.textUnderElement(mode);
         if (childText.length()) {
-            appendNameToStringBuilder(builder, WTF::move(childText), previousRequiresSpace || shouldPrependSpace(object, previous.get()), shouldPrependNewline(previous.get()));
+            // The alternative text of generated content (`content: ... / "alt"`) stands apart from the
+            // text next to it, like other alternative text (Blink separates kCssAltText names the
+            // same way), unless whitespace already separates them.
+            bool separateAltText = (!object.altTextFromStyle().isNull() || (previous && !previous->altTextFromStyle().isNull()))
+                && !(builder.length() && isASCIIWhitespace(builder[builder.length() - 1]))
+                && !isASCIIWhitespace(childText[0]);
+            appendNameToStringBuilder(builder, WTF::move(childText), previousRequiresSpace || separateAltText || shouldPrependSpace(object, previous.get()), shouldPrependNewline(previous.get()));
             previousRequiresSpace = false;
         }
     };

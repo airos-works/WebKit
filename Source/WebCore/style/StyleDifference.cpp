@@ -30,6 +30,9 @@
 #include "RenderStyleConstants.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleExtractor.h"
+#if USE(SUMMIT)
+#include <cstdlib>
+#endif
 
 namespace WebCore::Style {
 
@@ -186,7 +189,7 @@ public:
         return false;
     }
 
-    static bool miscDataChangeRequiresLayout(const NonInheritedMiscData& a, const NonInheritedMiscData& b, OptionSet<DifferenceContextSensitiveProperty>& changedContextSensitiveProperties)
+    static bool miscDataChangeRequiresLayout(const NonInheritedMiscData& a, const NonInheritedMiscData& b, OptionSet<DifferenceContextSensitiveProperty>& changedContextSensitiveProperties, bool opacityKeepsLayer = false)
     {
         ASSERT(&a != &b);
 
@@ -221,7 +224,7 @@ public:
             }
         }
 
-        if (a.opacity.isOpaque() != b.opacity.isOpaque()) {
+        if (a.opacity.isOpaque() != b.opacity.isOpaque() && !opacityKeepsLayer) {
             // FIXME: We would like to use SimplifiedLayout here, but we can't quite do that yet.
             // We need to make sure SimplifiedLayout can operate correctly on inline boxes (we will need
             // to add a selfNeedsSimplifiedLayout bit in order to not get confused and taint every line).
@@ -471,8 +474,29 @@ public:
         }
 
         if (&a.nonInheritedData() != &b.nonInheritedData()) {
+#if USE(SUMMIT)
+            // An opacity that goes to or from 1 asks for a layout because the
+            // element may get or lose its layer and stacking context. With
+            // will-change: opacity before and after, it has both either way,
+            // and the layout only painted the element again whole: the
+            // gallery of rockstargames.com/VI fades a fixed 1682x1682 glow
+            // between 0.5 and 1 at each section, and each fade repainted it
+            // (2-3 times per section, ~100 ms of painting each at 175 %).
+            // The change is then an opacity change like any other (the
+            // compositor's, for a composited layer). SUMMIT_OPACITY_KEEPS_LAYER=0
+            // lays out again as before.
+            static const bool opacityKeepsLayerEnabled = [] {
+                const char* value = getenv("SUMMIT_OPACITY_KEEPS_LAYER");
+                return !value || value[0] != '0' || value[1];
+            }();
+            const bool opacityKeepsLayer = opacityKeepsLayerEnabled
+                && a.nonInheritedData().rareData->willChange.containsProperty(CSSPropertyID::Opacity)
+                && b.nonInheritedData().rareData->willChange.containsProperty(CSSPropertyID::Opacity);
+#else
+            const bool opacityKeepsLayer = false;
+#endif
             SUPPRESS_UNCOUNTED_ARG if (a.nonInheritedData().miscData.ptr() != b.nonInheritedData().miscData.ptr()
-                && miscDataChangeRequiresLayout(*a.nonInheritedData().miscData, *b.nonInheritedData().miscData, changedContextSensitiveProperties))
+                && miscDataChangeRequiresLayout(*a.nonInheritedData().miscData, *b.nonInheritedData().miscData, changedContextSensitiveProperties, opacityKeepsLayer))
                 return true;
 
             SUPPRESS_UNCOUNTED_ARG if (a.nonInheritedData().rareData.ptr() != b.nonInheritedData().rareData.ptr()

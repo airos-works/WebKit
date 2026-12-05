@@ -34,7 +34,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(GPUCanvasContext);
 
-#if !PLATFORM(COCOA)
+#if !PLATFORM(COCOA) && !USE(DAWN)
 std::unique_ptr<GPUCanvasContext> GPUCanvasContext::create(CanvasBase&, GPU&, Document*)
 {
     return nullptr;

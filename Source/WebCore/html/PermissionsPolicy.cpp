@@ -28,13 +28,24 @@
 
 #include "Allowlist.h"
 #include "Document.h"
+#include "DocumentLoader.h"
 #include "ElementInlines.h"
 #include "HTMLIFrameElement.h"
 #include "HTMLNames.h"
+#include "JSExecState.h"
 #include "LocalDOMWindow.h"
 #include "OwnerPermissionsPolicyData.h"
+#include "PermissionsPolicyViolationReportBody.h"
+#include "PublicSuffixStore.h"
+#include "FormData.h"
+#include "Report.h"
+#include "ViolationReportType.h"
+#include <wtf/StdLibExtras.h>
 #include "Quirks.h"
+#include "RFC8941.h"
 #include "SecurityOrigin.h"
+#include <JavaScriptCore/ScriptCallStack.h>
+#include <JavaScriptCore/ScriptCallStackFactory.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/text/MakeString.h>
 
@@ -73,6 +84,12 @@ static ASCIILiteral toFeatureNameForLogging(PermissionsPolicy::Feature feature)
         return "Fullscreen"_s;
     case PermissionsPolicy::Feature::WebShare:
         return "WebShare"_s;
+    case PermissionsPolicy::Feature::USB:
+        return "USB"_s;
+    case PermissionsPolicy::Feature::EncryptedMedia:
+        return "EncryptedMedia"_s;
+    case PermissionsPolicy::Feature::Bluetooth:
+        return "Bluetooth"_s;
 #if ENABLE(DEVICE_ORIENTATION)
     case PermissionsPolicy::Feature::Gyroscope:
         return "Gyroscope"_s;
@@ -80,6 +97,10 @@ static ASCIILiteral toFeatureNameForLogging(PermissionsPolicy::Feature feature)
         return "Accelerometer"_s;
     case PermissionsPolicy::Feature::Magnetometer:
         return "Magnetometer"_s;
+#endif
+#if ENABLE(GENERIC_SENSORS)
+    case PermissionsPolicy::Feature::AmbientLightSensor:
+        return "AmbientLightSensor"_s;
 #endif
 #if ENABLE(WEB_AUTHN)
     case PermissionsPolicy::Feature::PublickeyCredentialsGetRule:
@@ -105,6 +126,80 @@ static ASCIILiteral toFeatureNameForLogging(PermissionsPolicy::Feature feature)
         return "Invalid"_s;
     }
     ASSERT_NOT_REACHED();
+    return ""_s;
+}
+
+// The policy-controlled feature's token, as reports name it in featureId.
+static ASCIILiteral featureIdentifier(PermissionsPolicy::Feature feature)
+{
+    switch (feature) {
+    case PermissionsPolicy::Feature::Camera:
+        return "camera"_s;
+    case PermissionsPolicy::Feature::Microphone:
+        return "microphone"_s;
+    case PermissionsPolicy::Feature::SpeakerSelection:
+        return "speaker-selection"_s;
+    case PermissionsPolicy::Feature::DisplayCapture:
+        return "display-capture"_s;
+    case PermissionsPolicy::Feature::DeferredFetch:
+        return "deferred-fetch"_s;
+    case PermissionsPolicy::Feature::DeferredFetchMinimal:
+        return "deferred-fetch-minimal"_s;
+    case PermissionsPolicy::Feature::Gamepad:
+        return "gamepad"_s;
+    case PermissionsPolicy::Feature::Geolocation:
+        return "geolocation"_s;
+    case PermissionsPolicy::Feature::Payment:
+        return "payment"_s;
+    case PermissionsPolicy::Feature::ScreenWakeLock:
+        return "screen-wake-lock"_s;
+    case PermissionsPolicy::Feature::SyncXHR:
+        return "sync-xhr"_s;
+    case PermissionsPolicy::Feature::Fullscreen:
+        return "fullscreen"_s;
+    case PermissionsPolicy::Feature::WebShare:
+        return "web-share"_s;
+    case PermissionsPolicy::Feature::USB:
+        return "usb"_s;
+    case PermissionsPolicy::Feature::EncryptedMedia:
+        return "encrypted-media"_s;
+    case PermissionsPolicy::Feature::Bluetooth:
+        return "bluetooth"_s;
+#if ENABLE(DEVICE_ORIENTATION)
+    case PermissionsPolicy::Feature::Gyroscope:
+        return "gyroscope"_s;
+    case PermissionsPolicy::Feature::Accelerometer:
+        return "accelerometer"_s;
+    case PermissionsPolicy::Feature::Magnetometer:
+        return "magnetometer"_s;
+#endif
+#if ENABLE(GENERIC_SENSORS)
+    case PermissionsPolicy::Feature::AmbientLightSensor:
+        return "ambient-light-sensor"_s;
+#endif
+#if ENABLE(WEB_AUTHN)
+    case PermissionsPolicy::Feature::PublickeyCredentialsGetRule:
+        return "publickey-credentials-get"_s;
+    case PermissionsPolicy::Feature::DigitalCredentialsGetRule:
+        return "digital-credentials-get"_s;
+#endif
+#if ENABLE(WEBXR)
+    case PermissionsPolicy::Feature::XRSpatialTracking:
+        return "xr-spatial-tracking"_s;
+#endif
+    case PermissionsPolicy::Feature::PrivateToken:
+        return "private-token"_s;
+    case PermissionsPolicy::Feature::StorageAccess:
+        return "storage-access"_s;
+    case PermissionsPolicy::Feature::LocalNetwork:
+        return "local-network"_s;
+    case PermissionsPolicy::Feature::LoopbackNetwork:
+        return "loopback-network"_s;
+    case PermissionsPolicy::Feature::CrossOriginIsolated:
+        return "cross-origin-isolated"_s;
+    case PermissionsPolicy::Feature::Invalid:
+        break;
+    }
     return ""_s;
 }
 
@@ -134,6 +229,9 @@ static std::pair<PermissionsPolicy::Feature, StringView> readFeatureIdentifier(S
     constexpr auto accelerometerToken { "accelerometer"_s };
     constexpr auto magnetometerToken { "magnetometer"_s };
 #endif
+#if ENABLE(GENERIC_SENSORS)
+    constexpr auto ambientLightSensorToken { "ambient-light-sensor"_s };
+#endif
 #if ENABLE(WEB_AUTHN)
     constexpr auto publickeyCredentialsGetRuleToken { "publickey-credentials-get"_s };
     constexpr auto digitalCredentialsGetRuleToken { "digital-credentials-get"_s };
@@ -141,13 +239,27 @@ static std::pair<PermissionsPolicy::Feature, StringView> readFeatureIdentifier(S
 #if ENABLE(WEBXR)
     constexpr auto xrSpatialTrackingToken { "xr-spatial-tracking"_s };
 #endif
+    constexpr auto usbToken { "usb"_s };
+    constexpr auto bluetoothToken { "bluetooth"_s };
+    constexpr auto encryptedMediaToken { "encrypted-media"_s };
     constexpr auto privateTokenToken { "private-token"_s };
     constexpr auto storageAccessToken { "storage-access"_s };
     constexpr auto localNetworkToken { "local-network"_s };
     constexpr auto loopbackNetworkToken { "loopback-network"_s };
     constexpr auto crossOriginIsolatedToken { "cross-origin-isolated"_s };
 
-    if (value.startsWith(cameraToken)) {
+    if (value == encryptedMediaToken || (value.startsWith(encryptedMediaToken)
+        && isASCIIWhitespace(value[encryptedMediaToken.length()]))) {
+        feature = PermissionsPolicy::Feature::EncryptedMedia;
+        remainingValue = value.substring(encryptedMediaToken.length());
+    } else if (value == bluetoothToken || (value.startsWith(bluetoothToken)
+        && isASCIIWhitespace(value[bluetoothToken.length()]))) {
+        feature = PermissionsPolicy::Feature::Bluetooth;
+        remainingValue = value.substring(bluetoothToken.length());
+    } else if (value.startsWith(usbToken)) {
+        feature = PermissionsPolicy::Feature::USB;
+        remainingValue = value.substring(usbToken.length());
+    } else if (value.startsWith(cameraToken)) {
         feature = PermissionsPolicy::Feature::Camera;
         remainingValue = value.substring(cameraToken.length());
     } else if (value.startsWith(microphoneToken)) {
@@ -196,6 +308,11 @@ static std::pair<PermissionsPolicy::Feature, StringView> readFeatureIdentifier(S
     } else if (value.startsWith(magnetometerToken)) {
         feature = PermissionsPolicy::Feature::Magnetometer;
         remainingValue = value.substring(magnetometerToken.length());
+#endif
+#if ENABLE(GENERIC_SENSORS)
+    } else if (value.startsWith(ambientLightSensorToken)) {
+        feature = PermissionsPolicy::Feature::AmbientLightSensor;
+        remainingValue = value.substring(ambientLightSensorToken.length());
 #endif
 #if ENABLE(WEB_AUTHN)
     } else if (value.startsWith(publickeyCredentialsGetRuleToken)) {
@@ -254,10 +371,16 @@ static ASCIILiteral defaultAllowlistValue(PermissionsPolicy::Feature feature)
     case PermissionsPolicy::Feature::ScreenWakeLock:
     case PermissionsPolicy::Feature::Fullscreen:
     case PermissionsPolicy::Feature::WebShare:
+    case PermissionsPolicy::Feature::USB:
+    case PermissionsPolicy::Feature::EncryptedMedia:
+    case PermissionsPolicy::Feature::Bluetooth:
 #if ENABLE(DEVICE_ORIENTATION)
     case PermissionsPolicy::Feature::Gyroscope:
     case PermissionsPolicy::Feature::Accelerometer:
     case PermissionsPolicy::Feature::Magnetometer:
+#endif
+#if ENABLE(GENERIC_SENSORS)
+    case PermissionsPolicy::Feature::AmbientLightSensor:
 #endif
 #if ENABLE(WEB_AUTHN)
     case PermissionsPolicy::Feature::PublickeyCredentialsGetRule:
@@ -297,11 +420,46 @@ static bool isFeatureAllowedByDefaultAllowlist(PermissionsPolicy::Feature featur
     return false;
 }
 
+// Allowlist::matches() compares whole origins. A serialized origin may also
+// name every subdomain of a host, "https://*.example.com" (the Permissions
+// Policy origin wildcards Chrome and the specification adopted in 2023); the
+// iframe allow attribute and the Permissions-Policy header keep those as
+// origins whose host starts with "*.". Such an entry matches origins with the
+// same scheme and port whose host is a subdomain of the rest, not the host
+// itself, and never one under a public suffix such as "*.co.uk".
+static bool isWildcardOrigin(const SecurityOriginData& origin)
+{
+    auto host = origin.host();
+    return host.length() > 2 && host.startsWith("*."_s) && host.find('*', 1) == notFound
+        && !PublicSuffixStore::singleton().isPublicSuffix(StringView { host }.substring(2));
+}
+
+static bool allowlistMatches(const Allowlist& allowlist, const SecurityOriginData& origin)
+{
+    if (allowlist.matches(origin))
+        return true;
+    auto* origins = std::get_if<HashSet<SecurityOriginData>>(&allowlist.origins());
+    if (!origins || origin.isOpaque())
+        return false;
+    for (auto& entry : *origins) {
+        if (entry.isOpaque() || entry.protocol() != origin.protocol() || entry.port() != origin.port() || !isWildcardOrigin(entry))
+            continue;
+        auto suffix = StringView { entry.host() }.substring(1); // ".example.com"
+        auto host = origin.host();
+        if (host.length() > suffix.length() && StringView { host }.endsWithIgnoringASCIICase(suffix))
+            return true;
+    }
+    return false;
+}
+
 // https://w3c.github.io/webappsec-permissions-policy/#algo-check-permissions-policy
 static bool checkPermissionsPolicy(const PermissionsPolicy& permissionsPolicy, PermissionsPolicy::Feature feature, const SecurityOriginData& origin, const SecurityOriginData& documentOrigin)
 {
     if (!permissionsPolicy.inheritedPolicyValueForFeature(feature))
         return false;
+
+    if (auto iterator = permissionsPolicy.declaredPolicy().find(feature); iterator != permissionsPolicy.declaredPolicy().end())
+        return allowlistMatches(iterator->value, origin);
 
     return isFeatureAllowedByDefaultAllowlist(feature, origin, documentOrigin);
 }
@@ -340,14 +498,74 @@ static Ref<SecurityOrigin> declaredOrigin(const HTMLIFrameElement& iframe)
     return document->securityOrigin();
 }
 
+static constexpr std::array headerPolicyFeatures { std::pair { "encrypted-media"_s, PermissionsPolicy::Feature::EncryptedMedia }, std::pair { "bluetooth"_s, PermissionsPolicy::Feature::Bluetooth } };
+
+// https://w3c.github.io/webappsec-permissions-policy/#reporting: a blocked use
+// is queued as a "permissions-policy-violation" report for the document's
+// ReportingObservers, with the script position that asked for the feature.
+// A directive in the Permissions-Policy header may also name a
+// Reporting-Endpoints endpoint, "encrypted-media=();report-to=main"; the
+// report is then delivered there too.
+static void reportViolation(PermissionsPolicy::Feature feature, const Document& document)
+{
+    auto featureId = featureIdentifier(feature);
+    if (featureId.isEmpty())
+        return;
+    Ref protectedDocument = const_cast<Document&>(document);
+    auto& url = document.url();
+
+    String sourceFile;
+    std::optional<int> lineNumber;
+    std::optional<int> columnNumber;
+    auto stack = Inspector::createScriptCallStack(JSExecState::currentState(), 2);
+    if (auto* callFrame = stack->firstNonNativeCallFrame(); callFrame && callFrame->lineNumber()) {
+        URL sourceURL { callFrame->preRedirectURL().isEmpty() ? callFrame->sourceURL() : callFrame->preRedirectURL() };
+        sourceFile = sourceURL.isValid() ? sourceURL.strippedForUseAsReferrer().string : String { };
+        lineNumber = callFrame->lineNumber();
+        columnNumber = callFrame->columnNumber();
+    }
+    auto message = makeString("Permissions policy violation: "_s, featureId, " is not allowed in this document."_s);
+
+    auto reportBody = PermissionsPolicyViolationReportBody::create(String { featureId }, String { sourceFile }, lineNumber, columnNumber, "enforce"_s, String { message });
+    auto reportType = reportBody->type();
+    protectedDocument->notifyReportObservers(Report::create(reportType, url.string(), WTF::move(reportBody)));
+
+    auto entry = std::ranges::find_if(headerPolicyFeatures, [&](auto& entry) { return entry.second == feature; });
+    RefPtr loader = document.loader();
+    if (entry == headerPolicyFeatures.end() || !loader)
+        return;
+    auto dictionary = RFC8941::parseDictionaryStructuredFieldValue(loader->response().httpHeaderField("Permissions-Policy"_s));
+    if (!dictionary)
+        return;
+    auto iterator = dictionary->find(entry->first);
+    if (iterator == dictionary->end())
+        return;
+    auto* endpoint = iterator->value.second.getIf<RFC8941::Token>("report-to"_s);
+    auto* endpointString = iterator->value.second.getIf<String>("report-to"_s);
+    String token = endpoint ? endpoint->string() : endpointString ? *endpointString : String { };
+    if (token.isEmpty())
+        return;
+    auto report = Report::createReportFormDataForViolation(reportType, url, document.httpUserAgent(), token, [&](auto& body) {
+        body.setString("featureId"_s, String { featureId });
+        if (!sourceFile.isNull()) {
+            body.setString("sourceFile"_s, sourceFile);
+            body.setInteger("lineNumber"_s, lineNumber.value_or(0));
+            body.setInteger("columnNumber"_s, columnNumber.value_or(0));
+        }
+        body.setString("disposition"_s, "enforce"_s);
+        body.setString("message"_s, message);
+    });
+    protectedDocument->sendReportToEndpoints(url, { }, singleElementSpan(token), WTF::move(report), ViolationReportType::StandardReportingAPIViolation);
+}
+
 // https://w3c.github.io/webappsec-permissions-policy/#algo-is-feature-enabled
 static bool computeFeatureEnabled(PermissionsPolicy::Feature feature, const Document& document, const SecurityOriginData& origin, PermissionsPolicy::ShouldReportViolation shouldReportViolation)
 {
     bool enabled = checkPermissionsPolicy(document.permissionsPolicy(), feature, origin, document.securityOrigin().data());
-    // FIXME: Spec suggests generating violation report for Reporting API but we only add log now.
     if (!enabled && shouldReportViolation == PermissionsPolicy::ShouldReportViolation::Yes) {
         if (RefPtr window = document.window())
             window->printErrorMessage(makeString("Permission policy '"_s, toFeatureNameForLogging(feature), "' check failed for document with origin '"_s, origin.toString(), "'."_s), MessageSource::Security);
+        reportViolation(feature, document);
     }
 
     return enabled;
@@ -415,10 +633,13 @@ PermissionsPolicy::PolicyDirective PermissionsPolicy::processPermissionsPolicyAt
 }
 
 // https://w3c.github.io/webappsec-permissions-policy/#algo-get-feature-value-for-origin
-NODELETE static bool featureValueForOrigin(PermissionsPolicy::Feature feature, const PermissionsPolicy& documentPermissionsPolicy, const SecurityOriginData&)
+NODELETE static bool featureValueForOrigin(PermissionsPolicy::Feature feature, const PermissionsPolicy& documentPermissionsPolicy, const SecurityOriginData& origin)
 {
-    // Declared policy is not implemented yet, so origin is unused.
-    return documentPermissionsPolicy.inheritedPolicyValueForFeature(feature);
+    if (!documentPermissionsPolicy.inheritedPolicyValueForFeature(feature))
+        return false;
+    if (auto iterator = documentPermissionsPolicy.declaredPolicy().find(feature); iterator != documentPermissionsPolicy.declaredPolicy().end())
+        return allowlistMatches(iterator->value, origin);
+    return true;
 }
 
 // https://w3c.github.io/webappsec-permissions-policy/#algo-define-inherited-policy-in-container
@@ -437,7 +658,7 @@ bool PermissionsPolicy::computeInheritedPolicyValueInContainer(Feature feature, 
 
     auto containerPolicy = ownerPermissionsPolicy->containerPolicy;
     if (auto iterator = containerPolicy.find(feature); iterator != containerPolicy.end())
-        return iterator->value.matches(origin);
+        return allowlistMatches(iterator->value, origin);
 
     return isFeatureAllowedByDefaultAllowlist(feature, origin, documentOrigin);
 }
@@ -449,8 +670,63 @@ bool PermissionsPolicy::inheritedPolicyValueForFeature(Feature feature) const
     return m_inheritedPolicy.contains(feature);
 }
 
+// Parse EME and Bluetooth directives using the existing structured-fields parser.
+// Other features retain their existing policy behavior. Origin lists use the same
+// exact-origin matching as iframe allowlists; unsupported expressions grant nothing.
+static PermissionsPolicy::PolicyDirective declaredDeviceAndMediaPolicy(const Document& document)
+{
+    PermissionsPolicy::PolicyDirective result;
+    RefPtr loader = document.loader();
+    if (!loader)
+        return result;
+    auto dictionary = RFC8941::parseDictionaryStructuredFieldValue(loader->response().httpHeaderField("Permissions-Policy"_s));
+    if (!dictionary)
+        return result;
+    for (auto entry : headerPolicyFeatures) {
+        auto iterator = dictionary->find(entry.first);
+        if (iterator == dictionary->end())
+            continue;
+        auto& value = iterator->value.first;
+        HashSet<SecurityOriginData> origins;
+        bool allOrigins = false;
+        auto append = [&](const RFC8941::BareItem& item) {
+            if (auto* token = std::get_if<RFC8941::Token>(&item)) {
+                if (token->string() == "*"_s)
+                    allOrigins = true;
+                else if (token->string() == "self"_s)
+                    origins.add(document.securityOrigin().data());
+            } else if (auto* string = std::get_if<String>(&item)) {
+                URL url { *string };
+                auto authority = string->find("://"_s);
+                // A '*' may only start the host ("https://*.example.com").
+                auto wildcard = string->find('*');
+                bool validWildcard = wildcard == notFound
+                    || (authority != notFound && wildcard == authority + 3 && string->find("*."_s) == wildcard && string->find('*', wildcard + 1) == notFound);
+                if (url.isValid() && authority != notFound && string->find('/', authority + 3) == notFound
+                    && validWildcard && !string->contains('?') && !string->contains('#') && !string->contains('@')) {
+                    auto origin = SecurityOrigin::create(url);
+                    if (!origin->isOpaque() && (wildcard == notFound || isWildcardOrigin(origin->data())))
+                        origins.add(origin->data());
+                }
+            }
+        };
+        if (auto* innerList = std::get_if<RFC8941::InnerList>(&value)) {
+            for (auto& item : *innerList)
+                append(item.first);
+        } else {
+            auto& item = std::get<RFC8941::BareItem>(value);
+            if (std::holds_alternative<RFC8941::Token>(item))
+                append(item);
+        }
+        result.add(entry.second,
+            allOrigins ? Allowlist { Allowlist::AllowAllOrigins { } } : Allowlist { WTF::move(origins) });
+    }
+    return result;
+}
+
 // https://w3c.github.io/webappsec-permissions-policy/#algo-create-for-navigable
 PermissionsPolicy::PermissionsPolicy(const Document& document)
+    : m_declaredPolicy(declaredDeviceAndMediaPolicy(document))
 {
     auto ownerPermissionsPolicy = document.ownerPermissionsPolicy();
     forEachFeature([&](auto feature) {

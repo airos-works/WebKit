@@ -477,13 +477,20 @@ NODELETE static bool anchorSideMatchesInsetProperty(CSSValueID anchorSideID, Box
 static LayoutRect boxBoundingBoxInContainer(const RenderBoxModelObject& box, const RenderLayerModelObject& container)
 {
     bool wasFixed = false;
-    auto localRect = [&]() -> LayoutRect {
-        if (box.isInlineBox())
-            return box.borderBoxRectInContainer();
-        return box.borderBoundingBox();
-    }();
+    FloatRect localRect;
+    if (box.isInlineBox()) {
+        // Keep subpixel edges of inline fragments until the anchor has been mapped
+        // into its containing block. The integer paint bounds can expand either edge.
+        auto fragments = box.localBorderBoxRects();
+        if (!fragments.isEmpty()) {
+            localRect = fragments.first();
+            for (auto& fragment : fragments.span().subspan(1))
+                localRect.uniteEvenIfEmpty(fragment);
+        }
+    } else
+        localRect = box.borderBoundingBox();
     // FIXME: figure out if OverscrollClamp is still needed.
-    auto boxQuadInContainer = box.localToContainerQuad(FloatQuad { FloatRect { localRect } }, &container, { MapCoordinatesMode::UseTransforms, MapCoordinatesMode::ClampOverscroll }, &wasFixed);
+    auto boxQuadInContainer = box.localToContainerQuad(FloatQuad { localRect }, &container, { MapCoordinatesMode::UseTransforms, MapCoordinatesMode::ClampOverscroll }, &wasFixed);
     LayoutRect boundingBox { boxQuadInContainer.boundingBox() };
 
     if (wasFixed) {
@@ -523,6 +530,26 @@ void AnchorPositionEvaluator::addAnchorFunctionScrollCompensatedAxis(Style::Comp
 
 static LayoutRect boundingRectForFragmentedAnchor(const RenderBoxModelObject& anchorBox, const RenderLayerModelObject& containingBlock, const RenderFragmentedFlow& fragmentedFlow)
 {
+    if (anchorBox.isInlineBox()) {
+        // Each line may occupy a different part of its column. Cross the fragmentation
+        // boundary before combining the line rectangles in the containing block.
+        constexpr OptionSet coordinateModes { MapCoordinatesMode::UseTransforms, MapCoordinatesMode::ClampOverscroll };
+        auto fragmentBounds = [&](const FloatRect& rect) {
+            auto absoluteQuad = anchorBox.localToAbsoluteQuad(FloatQuad { rect }, coordinateModes);
+            return containingBlock.absoluteToLocalQuad(absoluteQuad, coordinateModes).boundingBox();
+        };
+        auto fragments = anchorBox.localBorderBoxRects();
+        if (fragments.isEmpty())
+            return { };
+        auto bounds = fragmentBounds(fragments.first());
+        for (auto& fragment : fragments.span().subspan(1))
+            bounds.uniteEvenIfEmpty(fragmentBounds(fragment));
+        LayoutRect result { bounds };
+        if (auto* box = dynamicDowncast<RenderBox>(containingBlock))
+            result.moveBy(box->constrainedScrollPosition());
+        return result;
+    }
+
     // Compute the bounding box of the fragments.
     // Location is relative to the fragmented flow.
     CheckedPtr anchorRenderBox = dynamicDowncast<RenderBox>(&anchorBox);

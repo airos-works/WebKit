@@ -72,13 +72,24 @@ std::unique_ptr<CoordinatedPlatformLayerBuffer> GraphicsLayerContentsDisplayDele
 #if USE(COORDINATED_GRAPHICS) && USE(SKIA)
 void GraphicsLayerContentsDisplayDelegate::setThreadSafeGrContext(const sk_sp<GrContextThreadSafeProxy>& threadSafeGrContext)
 {
+#if USE(SUMMIT)
+    Locker locker { m_threadSafeGrContextLock };
+#endif
     m_threadSafeGrContext = threadSafeGrContext;
 }
 
+#if USE(SUMMIT)
+sk_sp<GrContextThreadSafeProxy> GraphicsLayerContentsDisplayDelegate::threadSafeGrContext() const
+{
+    Locker locker { m_threadSafeGrContextLock };
+    return m_threadSafeGrContext;
+}
+#else
 const sk_sp<GrContextThreadSafeProxy>& GraphicsLayerContentsDisplayDelegate::threadSafeGrContext() const
 {
     return m_threadSafeGrContext;
 }
+#endif
 #endif
 
 } // namespace WebCore

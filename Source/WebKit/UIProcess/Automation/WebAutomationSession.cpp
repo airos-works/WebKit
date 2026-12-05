@@ -68,6 +68,7 @@
 #include <WebCore/MIMETypeRegistry.h>
 #include <WebCore/NetworkInterception.h>
 #include <WebCore/PointerEventTypeNames.h>
+#include <WebCore/RegistrableDomain.h>
 #include <algorithm>
 #include <cmath>
 #include <wtf/Borrow.h>
@@ -212,8 +213,16 @@ WebAutomationSession::WebAutomationSession(bool siteIsolationEnabled)
 #endif
 }
 
+#if PLATFORM(HAIKU)
+void setAutomationStorageAccessHaiku(const WebCore::RegistrableDomain& topSite, const WebCore::RegistrableDomain& embeddedSite, std::optional<bool> granted);
+void clearAutomationStorageAccessHaiku();
+#endif
+
 WebAutomationSession::~WebAutomationSession()
 {
+#if PLATFORM(HAIKU)
+    clearAutomationStorageAccessHaiku();
+#endif
 #if ENABLE(REMOTE_INSPECTOR)
     disconnectAllInspectorPassthroughChannels();
 #endif
@@ -851,6 +860,10 @@ void WebAutomationSession::switchToBrowsingContext(const Inspector::Protocol::Au
     });
 }
 
+#if PLATFORM(HAIKU)
+void setAutomationWindowFrameHaiku(WebPageProxy&, const WebCore::FloatRect&);
+#endif
+
 static bool isWindowComingToFront(const WebPageProxy& page)
 {
 #if PLATFORM(MAC)
@@ -951,8 +964,14 @@ void WebAutomationSession::setWindowFrameOfBrowsingContext(const Inspector::Prot
             auto& webPage = *page;
             webPage.getWindowFrameWithCallback([callback = WTF::move(callback), page = protect(page), width, height, x, y](WebCore::FloatRect originalFrame) mutable {
                 WebCore::FloatRect newFrame = WebCore::FloatRect(WebCore::FloatPoint(x.value_or(originalFrame.location().x()), y.value_or(originalFrame.location().y())), WebCore::FloatSize(width.value_or(originalFrame.size().width()), height.value_or(originalFrame.size().height())));
-                if (newFrame != originalFrame)
+                if (newFrame != originalFrame) {
+#if PLATFORM(HAIKU)
+                    // Only WebDriver's own request moves the window (#187).
+                    setAutomationWindowFrameHaiku(*page, newFrame);
+#else
                     page->setWindowFrame(newFrame);
+#endif
+                }
 
                 callback({ });
             });
@@ -3384,6 +3403,14 @@ void WebAutomationSession::setStorageAccessPermissionState(const Inspector::Prot
 
     Ref store = page->websiteDataStore();
     bool granted = state == Inspector::Protocol::Automation::PermissionState::Granted;
+#if PLATFORM(HAIKU)
+    // The host's prompt answers every request on Haiku; the automated pages'
+    // prompt answers from this (#257).
+    std::optional<bool> decision;
+    if (state != Inspector::Protocol::Automation::PermissionState::Prompt)
+        decision = granted;
+    setAutomationStorageAccessHaiku(WebCore::RegistrableDomain { URL { page->currentURL() } }, WebCore::RegistrableDomain { frame->url() }, decision);
+#endif
     if (!granted)
         store->clearResourceLoadStatisticsInWebProcesses([callbackAggregator] { });
     store->setStorageAccessPermissionForTesting(granted, page->identifier(), page->currentURL(), frame->url().string(), [callbackAggregator] { });
@@ -4227,7 +4254,9 @@ void WebAutomationSession::performInteractionSequence(const Inspector::Protocol:
         keyFrames.append(SimulatedInputKeyFrame(WTF::move(entries)));
     }
 
-    runInteractionSequence(*page, frameID, WTF::move(keyFrames), m_inputSources, SimulatedInputRunOptions { }, [protectedThis = Ref { *this }, callback = WTF::move(callback)](std::optional<AutomationCommandError> error) {
+    // Summit: Classic sends each scroll's own delta too (webkit.org/b/332993), so repeated scrolls by the
+    // same amount each scroll.
+    runInteractionSequence(*page, frameID, WTF::move(keyFrames), m_inputSources, SimulatedInputRunOptions { .scrollDeltasArePerAction = true }, [protectedThis = Ref { *this }, callback = WTF::move(callback)](std::optional<AutomationCommandError> error) {
         if (error)
             callback(makeUnexpected(error.value().toProtocolString()));
         else
@@ -4260,11 +4289,12 @@ void WebAutomationSession::cancelInteractionSequence(const Inspector::Protocol::
     auto frameID = webFrameIDForHandle(frameHandle, frameNotFound);
     ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(frameNotFound, WindowNotFound);
 
-    Vector<SimulatedInputKeyFrame> keyFrames({ SimulatedInputKeyFrame::keyFrameToResetInputSources(m_inputSources) });
     Ref inputDispatcher = inputDispatcherForPage(*page);
     inputDispatcher->cancel(AUTOMATION_COMMAND_ERROR_WITH_NAME(InternalError));
     
-    inputDispatcher->run(frameID, WTF::move(keyFrames), m_inputSources, SimulatedInputRunOptions { }, [this, protectedThis = Ref { *this }, callback = WTF::move(callback)](std::optional<AutomationCommandError> error) {
+    // Summit: release the inputs still held in reverse press order, across keys and mouse buttons
+    // (§17.6 Release Actions), rather than resetting every input source in one keyframe.
+    inputDispatcher->run(frameID, inputDispatcher->keyFramesForRelease(), m_inputSources, SimulatedInputRunOptions { }, [this, protectedThis = Ref { *this }, callback = WTF::move(callback)](std::optional<AutomationCommandError> error) {
         if (error)
             callback(makeUnexpected(error.value().toProtocolString()));
         else
@@ -4273,6 +4303,10 @@ void WebAutomationSession::cancelInteractionSequence(const Inspector::Protocol::
     });
 #endif // ENABLE(WEBDRIVER_ACTIONS_API)
 }
+
+#if PLATFORM(HAIKU)
+void presentedFrameScreenshotHaiku(WebPageProxy&, CompletionHandler<void(std::optional<String>&&)>&&);
+#endif
 
 void WebAutomationSession::takeScreenshot(const Inspector::Protocol::Automation::BrowsingContextHandle& handle, const Inspector::Protocol::Automation::FrameHandle& frameHandle, const Inspector::Protocol::Automation::NodeHandle& nodeHandle, std::optional<bool>&& optionalScrollIntoViewIfNeeded, std::optional<bool>&& optionalClipToViewport, CommandCallback<String>&& callback)
 {
@@ -4285,7 +4319,7 @@ void WebAutomationSession::takeScreenshot(const Inspector::Protocol::Automation:
     bool scrollIntoViewIfNeeded = optionalScrollIntoViewIfNeeded && *optionalScrollIntoViewIfNeeded;
     bool clipToViewport = optionalClipToViewport && *optionalClipToViewport;
 
-#if PLATFORM(COCOA) || (!PLATFORM(GTK) && !PLATFORM(WPE))
+#if PLATFORM(COCOA) || (!PLATFORM(GTK) && !PLATFORM(WPE)) || OS(ANDROID)
     auto ipcCompletionHandler = [] (CommandCallback<String>&& callback) mutable {
         return CompletionHandler<void(std::optional<ShareableBitmap::Handle>&&, String&&)> { [callback = WTF::move(callback)] (std::optional<ShareableBitmap::Handle>&& imageDataHandle, String&& errorType) mutable {
             if (!errorType.isEmpty())
@@ -4298,6 +4332,36 @@ void WebAutomationSession::takeScreenshot(const Inspector::Protocol::Automation:
             callback(base64EncodedData.value());
         } };
     };
+#endif
+#if PLATFORM(HAIKU)
+    // The viewport as presented, composited layers included (#186); an element
+    // or the whole page, which can reach past the viewport, are painted in the
+    // web process as before, as on Cocoa.
+    if (nodeHandle.isEmpty() && clipToViewport) {
+        presentedFrameScreenshotHaiku(*page, [page = protect(*page), frameID, scrollIntoViewIfNeeded, clipToViewport, callback = WTF::move(callback), ipcCompletionHandler](std::optional<String>&& png) mutable {
+            if (png)
+                return callback(WTF::move(*png));
+            // No frame presented to the view yet.
+            page->sendWithAsyncReplyToProcessContainingFrameWithoutDestinationIdentifier(frameID, Messages::WebAutomationSessionProxy::TakeScreenshot(page->webPageIDInProcessForFrame(frameID), frameID, String { }, scrollIntoViewIfNeeded, clipToViewport), ipcCompletionHandler(WTF::move(callback)));
+        });
+        return;
+    }
+#endif
+#if OS(ANDROID) && USE(SUMMIT)
+    // The viewport as presented, composited layers included (view transitions,
+    // filters): the view's last frame, read back (WPEBufferAndroid's
+    // import_to_pixels), as air/OS does (#186). An element, or the whole page,
+    // is painted in the web process; so is the viewport when no frame can be read.
+    if (nodeHandle.isEmpty() && clipToViewport) {
+        page->callAfterNextPresentationUpdate([page = protect(*page), frameID, scrollIntoViewIfNeeded, clipToViewport, callback = WTF::move(callback), ipcCompletionHandler]() mutable {
+            if (RefPtr snapshot = page->takeViewSnapshot(std::nullopt, ForceSoftwareCapturingViewportSnapshot::Yes)) {
+                if (auto png = platformGetBase64EncodedPNGData(*snapshot))
+                    return callback(WTF::move(*png));
+            }
+            page->sendWithAsyncReplyToProcessContainingFrameWithoutDestinationIdentifier(frameID, Messages::WebAutomationSessionProxy::TakeScreenshot(page->webPageIDInProcessForFrame(frameID), frameID, String { }, scrollIntoViewIfNeeded, clipToViewport), ipcCompletionHandler(WTF::move(callback)));
+        });
+        return;
+    }
 #endif
 #if PLATFORM(COCOA)
     // We can only get viewport-bounded snapshots from the UIProcess (the on-screen window capture is physically clipped
@@ -4327,7 +4391,10 @@ void WebAutomationSession::takeScreenshot(const Inspector::Protocol::Automation:
         return page->sendWithAsyncReplyToProcessContainingFrameWithoutDestinationIdentifier(frameID, Messages::WebAutomationSessionProxy::TakeScreenshot(page->webPageIDInProcessForFrame(frameID), frameID, nodeHandle, scrollIntoViewIfNeeded, clipToViewport), ipcCompletionHandler(WTF::move(callback)));
     }
 #endif
-#if PLATFORM(GTK) || PLATFORM(COCOA) || PLATFORM(WPE)
+// Summit for Android: the view's snapshot is not available there (wpeview
+// presents through its own surfaces); the web process paints the screenshot,
+// as on the ports without one.
+#if (PLATFORM(GTK) || PLATFORM(COCOA) || PLATFORM(WPE)) && !OS(ANDROID)
     Function<void(WebPageProxy&, std::optional<WebCore::IntRect>&&, CommandCallback<String>&&)> takeViewSnapshot = [](WebPageProxy& page, std::optional<WebCore::IntRect>&& rect, CommandCallback<String>&& callback) {
         page.callAfterNextPresentationUpdate([page = protect(page), rect = WTF::move(rect), callback = WTF::move(callback)] () mutable {
             auto snapshotView = [page, rect = WTF::move(rect), callback = WTF::move(callback)] mutable {

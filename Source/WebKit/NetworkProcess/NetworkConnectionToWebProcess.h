@@ -120,10 +120,13 @@ enum class IsInitiatedByWorker : bool;
 }
 
 namespace IPC {
+class SharedBufferReference;
 struct StreamServerConnectionHandle;
 }
 
 namespace WebKit {
+
+struct ResourceLoadInfo;
 
 class NetworkOriginAccessPatterns;
 class NetworkSchemeRegistry;
@@ -408,6 +411,13 @@ private:
     void setCaptureExtraNetworkLoadMetricsEnabled(bool);
 
     void createSocketChannel(const WebCore::ResourceRequest&, const String& protocol, WebCore::WebSocketIdentifier, WebPageProxyIdentifier, std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::PageIdentifier>, IPC::Untrusted<WebCore::ClientOrigin>&&, bool hadMainFrameMainResourcePrivateRelayed, bool allowPrivacyProxy, OptionSet<WebCore::AdvancedPrivacyProtections>, WebCore::StoredCredentialsPolicy, WebCore::IsInitiatedByWorker);
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    void streamFilterWriteHaiku(uint64_t filterIdentifier, IPC::SharedBufferReference&&);
+    void streamFilterCommandHaiku(uint64_t filterIdentifier, uint8_t command);
+    void streamFilterAcknowledgeHaiku(uint64_t filterIdentifier, uint64_t bytes);
+    void consultWebSocketWebRequestHaiku(uint8_t phase, ResourceLoadInfo&&, WebCore::ResourceRequest&&, const String& protocol, WebCore::WebSocketIdentifier, WebPageProxyIdentifier, std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::PageIdentifier>, const WebCore::ClientOrigin&, bool hadMainFrameMainResourcePrivateRelayed, bool allowPrivacyProxy, OptionSet<WebCore::AdvancedPrivacyProtections>, WebCore::StoredCredentialsPolicy, WebCore::IsInitiatedByWorker);
+    void addSocketChannelHaiku(ResourceLoadInfo&&, const WebCore::ResourceRequest&, const String& protocol, WebCore::WebSocketIdentifier, WebPageProxyIdentifier, std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::PageIdentifier>, const WebCore::ClientOrigin&, bool hadMainFrameMainResourcePrivateRelayed, bool allowPrivacyProxy, OptionSet<WebCore::AdvancedPrivacyProtections>, WebCore::StoredCredentialsPolicy, WebCore::IsInitiatedByWorker);
+#endif
     void queryLocalNetworkAccessPermission(std::optional<WebPageProxyIdentifier>, IPC::Untrusted<WebCore::ClientOrigin>&&, WebCore::IPAddressSpace, CompletionHandler<void(std::optional<WebCore::PermissionState>)>&&);
     void countWebSocketChannelsForTesting(CompletionHandler<void(uint32_t)>&&);
 
@@ -577,6 +587,10 @@ private:
     const PAL::SessionID m_sessionID;
 
     HashMap<WebCore::WebSocketIdentifier, Ref<NetworkSocketChannel>> m_networkSocketChannels;
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // WebSockets waiting for a blocking webRequest decision.
+    HashSet<WebCore::WebSocketIdentifier> m_pendingSocketChannelsHaiku;
+#endif
     NetworkResourceLoadMap m_networkResourceLoaders;
     HashSet<WebCore::ResourceLoaderIdentifier> m_loadsWaitingForServiceWorkerImport;
     Vector<ResourceNetworkActivityTracker> m_networkActivityTrackers;

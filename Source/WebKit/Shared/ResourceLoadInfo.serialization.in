@@ -35,7 +35,10 @@
     Script,
     Stylesheet,
     XMLHTTPRequest,
-    XSLT
+    XSLT,
+#if USE(SUMMIT_EXTENSIONS)
+    WebSocket,
+#endif
 };
 
 struct WebKit::ResourceLoadInfo {
@@ -49,4 +52,16 @@ struct WebKit::ResourceLoadInfo {
     bool loadedFromCache;
     WebKit::ResourceLoadInfo::Type type;
     bool parentFrameIsMainFrame;
+#if USE(SUMMIT_EXTENSIONS)
+    String initiatorOrigin;
+    URL documentURL;
+    URL originURL;
+    bool thirdParty;
+    bool isSynchronous;
+    bool incognito;
+    String remoteIP;
+    uint64_t requestSize;
+    uint64_t responseSize;
+    String extraDetailsJSON;
+#endif
 };

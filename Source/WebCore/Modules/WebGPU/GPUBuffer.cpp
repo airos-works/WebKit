@@ -28,6 +28,11 @@
 
 #include "EventLoop.h"
 #include "GPUDevice.h"
+#if USE(SUMMIT)
+#include "CanvasNoiseInjection.h"
+#include "NoiseInjectionPolicy.h"
+#include "ScriptExecutionContext.h"
+#endif
 #include "JSDOMConvertNull.h"
 #include "JSDOMPromiseDeferred.h"
 #include "JSGPUBufferMapState.h"
@@ -222,6 +227,20 @@ ExceptionOr<Ref<JSC::ArrayBuffer>> GPUBuffer::getMappedRange(GPUSize64 offset, s
 
     if (!result)
         return Exception { ExceptionCode::OperationError, "getMappedRange failed"_s };
+
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #322): pixels of a rendered texture
+    // read back through a buffer come with the page's noise, as WebGL's
+    // readPixels does.
+    if (m_holdsTexturePixels && result->byteLength()) {
+        if (RefPtr device = m_device.get()) {
+            if (RefPtr context = device->scriptExecutionContext(); context && context->noiseInjectionPolicies().contains(NoiseInjectionPolicy::Minimal)) {
+                if (auto salt = context->noiseInjectionHashSalt())
+                    CanvasNoiseInjection::addReadbackNoise(result->mutableSpan(), *salt);
+            }
+        }
+    }
+#endif
 
     return result.releaseNonNull();
 }

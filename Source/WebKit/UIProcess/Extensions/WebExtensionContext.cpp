@@ -34,12 +34,29 @@
 #include "InjectUserScriptImmediately.h"
 #include "Logging.h"
 #include "WebExtensionConstants.h"
+#include "WebExtensionAction.h"
+#include "WebExtensionTab.h"
 #include "WebExtensionContextParameters.h"
 #include "WebExtensionContextProxyMessages.h"
+#include "WebExtensionDeferredReply.h"
+#include "NetworkProcessProxy.h"
 #include "WebExtensionController.h"
+#include "WebExtensionCookieStoreIdentifier.h"
+#include "WebExtensionRegisteredScriptParameters.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include "haiku/WebExtensionPrivacyControllerHaiku.h"
+#endif
 #include "WebExtensionPermission.h"
 #include "WebPageProxy.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include "WebViewPrivate.h"
+#include "BrowserCommandBrokerHaiku.h"
+#include "ExtensionPermissionPromptHaiku.h"
+#include "haiku/ExtensionActionPopupHaiku.h"
+#include "haiku/WebExtensionTestMessageQueueHaiku.h"
+#endif
 #include <WebCore/LocalizedStrings.h>
+#include <WebCore/UserContentURLPattern.h>
 #include <WebCore/TextResourceDecoder.h>
 #include <wtf/Borrow.h>
 #include <wtf/HashMap.h>
@@ -51,6 +68,299 @@ static constexpr size_t maximumCachedPermissionResults = 256;
 namespace WebKit {
 
 using namespace WebCore;
+
+bool WebExtensionContext::hasActiveUserGesture(WebExtensionTab& tab) const
+{
+    ASSERT(isLoaded());
+    if (!isLoaded())
+        return false;
+
+#if USE(SUMMIT_EXTENSIONS)
+    if (tab.extensionContext() != this || !tab.isOpen() || !tab.extensionHasAccess())
+        return false;
+#endif
+    return tab.hasActiveUserGesture();
+}
+
+void WebExtensionContext::clearUserGesture(WebExtensionTab& tab)
+{
+    ASSERT(isLoaded());
+    if (!isLoaded())
+        return;
+
+#if USE(SUMMIT_EXTENSIONS)
+    if (tab.extensionContext() != this)
+        return;
+    if (tab.clearNativeUserGesture())
+        didChangeTabProperties(tab, { WebExtensionTab::ChangedProperties::URL, WebExtensionTab::ChangedProperties::Title });
+#else
+    RefPtr oldTemporaryPermissionMatchPattern = tab.temporaryPermissionMatchPattern();
+
+    tab.setActiveUserGesture(false);
+    tab.setTemporaryPermissionMatchPattern(nullptr);
+
+    removeInjectedContent(tab);
+
+    // Notify the app that the extension lost access to the tab.
+    if (oldTemporaryPermissionMatchPattern)
+        temporaryPermissionMatchPatternsDidChange(PermissionNotification::GrantedPermissionMatchPatternsWereRemoved, MatchPatternSet { *oldTemporaryPermissionMatchPattern }, tab);
+#endif
+}
+
+#if PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS)
+
+std::expected<bool, RefPtr<API::Error>> WebExtensionContext::load(WebExtensionController& controller, String&& storageDirectory)
+{
+    if (isLoaded()) {
+        RELEASE_LOG_ERROR(Extensions, "Extension context already loaded");
+        return makeUnexpected(createError(Error::AlreadyLoaded));
+    }
+
+#if PLATFORM(IOS) || PLATFORM(VISION)
+    RefPtr extension = m_extension;
+    if (extension->backgroundContentIsPersistent()) {
+        RELEASE_LOG_ERROR(Extensions, "Cannot load persistent background content on this platform");
+        return makeUnexpected(extension->createError(WebExtension::Error::InvalidBackgroundPersistence));
+    }
+#endif
+
+#if USE(SUMMIT_EXTENSIONS)
+    if (!m_extension->manifestParsedSuccessfully() || m_extension->version().isEmpty() || m_extension->nativeResourceFingerprint().isEmpty())
+        return makeUnexpected(m_extension->createError(WebExtension::Error::InvalidManifest));
+#endif
+
+    m_storageDirectory = WTF::move(storageDirectory);
+#if USE(SUMMIT_EXTENSIONS)
+    if (!readStateFromStorage())
+        return makeUnexpected(createError(Error::Unknown, "could not read saved extension state"_s));
+    if (auto restored = restoreNativePermissionState(); !restored)
+        return makeUnexpected(createError(Error::Unknown, restored.error()));
+    if (auto restored = restoreNativePrivacySettings(); !restored)
+        return makeUnexpected(createError(Error::Unknown, restored.error()));
+#endif
+    m_extensionController = controller;
+    m_contentScriptWorld = API::ContentWorld::sharedWorldWithName(makeString("WebExtension-"_s, m_uniqueIdentifier));
+
+#if !USE(SUMMIT_EXTENSIONS)
+    readStateFromStorage();
+#endif
+
+    auto lastSeenBaseURL = updatePersistedMetadataDuringLoad();
+
+    loadStorageAccessLevelsFromStorage();
+
+    determineInstallReasonDuringLoad();
+
+#if USE(SUMMIT_EXTENSIONS)
+    restoreMenusFromStorageHaiku();
+    restoreAlarmsHaiku();
+#endif
+
+    writeStateToStorage();
+
+    populateWindowsAndTabs();
+
+    moveLocalStorageIfNeeded(lastSeenBaseURL, [this, protectedThis = Ref { *this }] {
+        // The extension could have been unloaded before this was called.
+        if (!isLoaded())
+            return;
+
+        removeStaleExtensionWebsiteData();
+
+        m_safeToInjectContent = true;
+
+        loadBackgroundWebViewDuringLoad();
+#if USE(SUMMIT_EXTENSIONS)
+        startIdleMonitorIfNeededHaiku();
+#endif
+
+#if ENABLE(INSPECTOR_EXTENSIONS)
+        loadInspectorBackgroundPagesDuringLoad();
+#endif
+
+        loadRegisteredContentScripts();
+
+        loadDeclarativeNetRequestRulesetStateFromStorage();
+        loadDeclarativeNetRequestRules([](bool) { });
+
+        // Notify the WebProcess that the extension loaded before we inject content scripts.
+        // This will ensure that the content world is set up correctly (e.g. configured with the `browser` namespace).
+        if (RefPtr controller = extensionController())
+            controller->dispatchDidLoad(*this);
+
+        addInjectedContent();
+    });
+
+    return true;
+}
+
+std::expected<bool, RefPtr<API::Error>> WebExtensionContext::unload()
+{
+    if (!isLoaded()) {
+        RELEASE_LOG_ERROR(Extensions, "Extension context not loaded");
+        return makeUnexpected(createError(Error::NotLoaded));
+    }
+
+#if USE(SUMMIT_EXTENSIONS)
+    RELEASE_ASSERT(++m_nativePrivacyGeneration);
+    closeNativeActionPopup();
+    unloadUIHaiku();
+    detachDebuggersHaiku();
+    // tts utterances, declarativeContent state, power's hold (#393-#395).
+    unloadExtensionNamespacesHaiku();
+    // Sign-in pages loading unseen (identity.launchWebAuthFlow) close with the extension.
+    while (!m_hiddenAuthFlowsHaiku.isEmpty())
+        finishHiddenAuthFlowHaiku(m_hiddenAuthFlowsHaiku.last().page, makeUnexpected("The extension was unloaded."_s));
+    Vector<WTF::UUID> removedMenuCallbacks;
+    for (auto& token : m_menuClickHandlerIdentifiers.values())
+        removedMenuCallbacks.append(token);
+    m_menuClickHandlerIdentifiers.clear();
+    removeMenusClickHandlers(removedMenuCallbacks);
+    // Detach before closing background pages, which can itself remove ports.
+    for (auto& entry : m_nativePortMap) {
+        entry.value->disconnectForContextUnload();
+        m_ports.remove({ WebExtensionContentWorldType::Native, entry.key });
+        clearQueuedPortMessages(WebExtensionContentWorldType::Main, entry.key);
+        clearQueuedPortMessages(WebExtensionContentWorldType::Native, entry.key);
+    }
+    m_nativePortMap.clear();
+#endif
+
+    writeStateToStorage();
+
+    unloadBackgroundWebView();
+#if ENABLE(WK_WEB_EXTENSIONS_OFFSCREEN)
+    unloadOffscreenWebView();
+#endif
+
+    removeAllInjectedContent();
+
+    invalidateStorage();
+    unloadDeclarativeNetRequestState();
+
+#if USE(SUMMIT_EXTENSIONS)
+    auto oldPrivilegedIdentifier = std::exchange(m_privilegedIdentifier, std::nullopt);
+    // Invalidate the load before delivering queued cancellation completions.
+    if (oldPrivilegedIdentifier && extensionController()) {
+        extensionController()->nativePermissionPrompts()->cancelOwner(oldPrivilegedIdentifier.value().toUInt64());
+        extensionController()->nativeBrowserCommands()->cancelOwner(oldPrivilegedIdentifier.value().toUInt64());
+    }
+#else
+    m_privilegedIdentifier = std::nullopt;
+#endif
+
+#if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WebExtensionContextAdditions.h>)
+    additionsDidUnload();
+#endif
+
+    cancelBackgroundContentTasks();
+    m_backgroundContentEventListeners.clear();
+    m_backgroundContentHasLoadedOnce = false;
+    m_eventListenerFrames.clear();
+    m_installReason = InstallReason::None;
+    m_previousVersion = nullString();
+    m_safeToLoadBackgroundContent = false;
+    m_backgroundContentLoadError = nullptr;
+
+    ++m_registeredContentScriptsGeneration;
+    m_registeredScriptsMap.clear();
+    m_dynamicallyInjectedUserStyleSheets.clear();
+    m_injectedScriptsPerPatternMap.clear();
+    m_injectedStyleSheetsPerPatternMap.clear();
+    m_safeToInjectContent = false;
+
+    m_extensionController = nullptr;
+    m_contentScriptWorld = nullptr;
+#if USE(SUMMIT_EXTENSIONS)
+    m_userScriptWorldsHaiku.clear();
+    m_userScriptWorldConfigurationsHaiku = nullptr;
+#endif
+
+#if USE(SUMMIT_EXTENSIONS)
+    for (auto& entry : m_tabMap)
+        entry.value->clearNativeUserGesture();
+#endif
+    m_tabMap.clear();
+    m_extensionPageTabMap.clear();
+#if PLATFORM(COCOA)
+    clearTabDelegateMap();
+#endif
+
+    m_windowMap.clear();
+#if USE(SUMMIT_EXTENSIONS)
+    m_nativeWindowEventIdentifiers.clear();
+    m_nativeTabEventIdentifiers.clear();
+#endif
+    m_windowOrderVector.clear();
+    m_focusedWindowIdentifier = std::nullopt;
+
+    m_actionWindowMap.clear();
+    m_actionTabMap.clear();
+    m_defaultAction = nullptr;
+#if USE(SUMMIT_EXTENSIONS)
+    m_pageActionTabMap.clear();
+    m_defaultPageAction = nullptr;
+#endif
+#if ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
+    m_sidebarWindowMap.clear();
+    m_sidebarTabMap.clear();
+    m_sidebarPageMap.clear();
+    m_defaultSidebar = nullptr;
+#endif
+    m_popupPageActionMap.clear();
+
+    m_ports.clear();
+    m_pagePortMap.clear();
+    m_portQueuedMessages.clear();
+    m_nativePortMap.clear();
+
+    m_alarmMap.clear();
+
+    m_commands.clear();
+    m_populatedCommands = false;
+
+    m_menuItems.clear();
+    m_mainMenuItems.clear();
+
+#if ENABLE(INSPECTOR_EXTENSIONS)
+    m_inspectorContextMap.clear();
+#endif
+
+    m_pendingPermissionRequests = 0;
+    m_pendingRuntimeMessageReplyDispatchTimes.clear();
+
+    return true;
+}
+
+std::expected<bool, RefPtr<API::Error>> WebExtensionContext::reload()
+{
+    if (!isLoaded()) {
+        RELEASE_LOG_ERROR(Extensions, "Extension context not loaded");
+        return makeUnexpected(createError(Error::NotLoaded));
+    }
+
+    Ref controller = *m_extensionController;
+    auto unloadResult = controller->unload(*this);
+    if (!unloadResult)
+        return makeUnexpected(unloadResult.error());
+
+    auto loadResult = controller->load(*this);
+    if (!loadResult)
+        return makeUnexpected(loadResult.error());
+
+    return true;
+}
+
+#endif // PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS)
+
+void WebExtensionContext::invalidateStorage()
+{
+    m_registeredContentScriptsStorage = nullptr;
+    m_localStorageStore = nullptr;
+    m_sessionStorageStore = nullptr;
+    m_syncStorageStore = nullptr;
+    m_storageAccessLevels.clear();
+}
 
 int WebExtensionContext::toAPIError(WebExtensionContext::Error error)
 {
@@ -269,10 +579,30 @@ URL WebExtensionContext::overrideNewTabPageURL() const
 
 void WebExtensionContext::setHasAccessToPrivateData(bool hasAccess)
 {
+#if USE(SUMMIT_EXTENSIONS)
+    // "incognito": "not_allowed" keeps an extension out of private windows
+    // whatever the user chose (#379).
+    if (RefPtr manifest = protect(extension())->manifestObject(); manifest && manifest->getString("incognito"_s) == "not_allowed"_s)
+        hasAccess = false;
+#endif
     if (m_hasAccessToPrivateData == hasAccess)
         return;
 
     m_hasAccessToPrivateData = hasAccess;
+#if USE(SUMMIT_EXTENSIONS)
+    RELEASE_ASSERT(++m_nativePrivacyGeneration);
+    if (isLoaded())
+        extensionController()->nativePrivacy().refresh();
+    validateNativeActionPopup();
+#endif
+#if USE(SUMMIT_EXTENSIONS)
+    if (!hasAccess && isLoaded()) {
+        for (Ref tab : openTabs(IgnoreExtensionAccess::Yes)) {
+            if (tab->isPrivate())
+                clearUserGesture(tab);
+        }
+    }
+#endif
 
 #if PLATFORM(COCOA)
     // The delegate leaves out private windows while access is off, so ask for the open windows again.
@@ -310,6 +640,15 @@ void WebExtensionContext::setHasAccessToFileURLs(bool hasAccess)
         return;
 
     m_hasAccessToFileURLs = hasAccess;
+#if USE(SUMMIT_EXTENSIONS)
+    if (!hasAccess && isLoaded()) {
+        for (Ref tab : openTabs(IgnoreExtensionAccess::Yes)) {
+            RefPtr pattern = tab->temporaryPermissionMatchPattern();
+            if (pattern && pattern->scheme() == "file"_s)
+                clearUserGesture(tab);
+        }
+    }
+#endif
 
     if (!safeToInjectContent())
         return;
@@ -331,6 +670,10 @@ const WebExtensionContext::PermissionsMap& WebExtensionContext::grantedPermissio
 
 void WebExtensionContext::setGrantedPermissions(PermissionsMap&& grantedPermissions)
 {
+#if USE(SUMMIT_EXTENSIONS)
+    if (!m_nativePermissionStateInitialized)
+        m_nativeGrantedPermissionsWereSet = true;
+#endif
     PermissionsSet removedPermissions;
     for (auto& entry : m_grantedPermissions)
         removedPermissions.add(entry.key);
@@ -397,6 +740,10 @@ const WebExtensionContext::PermissionMatchPatternsMap& WebExtensionContext::gran
 
 void WebExtensionContext::setGrantedPermissionMatchPatterns(PermissionMatchPatternsMap&& grantedPermissionMatchPatterns, EqualityOnly equalityOnly)
 {
+#if USE(SUMMIT_EXTENSIONS)
+    if (!m_nativePermissionStateInitialized)
+        m_nativeGrantedPatternsWereSet = true;
+#endif
     MatchPatternSet removedMatchPatterns;
     for (auto& entry : m_grantedPermissionMatchPatterns)
         removedMatchPatterns.add(entry.key);
@@ -625,7 +972,23 @@ bool WebExtensionContext::removePermissionMatchPatterns(PermissionMatchPatternsM
 
 bool WebExtensionContext::removeGrantedPermissionMatchPatterns(MatchPatternSet& matchPatternsToRemove, EqualityOnly equalityOnly)
 {
-#if PLATFORM(COCOA)
+#if USE(SUMMIT_EXTENSIONS)
+    if (!m_nativePermissionStateInitialized) {
+        for (auto& pattern : matchPatternsToRemove)
+            m_nativeRemovedPatternsBeforeLoad.append({ pattern, equalityOnly });
+    }
+#endif
+#if USE(SUMMIT_EXTENSIONS)
+    bool removedTemporaryPermission = false;
+    if (isLoaded()) {
+        for (Ref tab : openTabs(IgnoreExtensionAccess::Yes)) {
+            if (tab->nativeTemporaryPermissionMatches(matchPatternsToRemove)) {
+                clearUserGesture(tab);
+                removedTemporaryPermission = true;
+            }
+        }
+    }
+#elif PLATFORM(COCOA)
     // Clear activeTab permissions if the patterns match.
     for (Ref tab : openTabs()) {
         auto temporaryPattern = tab->temporaryPermissionMatchPattern();
@@ -643,8 +1006,13 @@ bool WebExtensionContext::removeGrantedPermissionMatchPatterns(MatchPatternSet& 
     }
 #endif
 
-    if (!removePermissionMatchPatterns(m_grantedPermissionMatchPatterns, matchPatternsToRemove, equalityOnly, m_nextGrantedPermissionMatchPatternsExpirationDate, WebExtensionContext::PermissionNotification::GrantedPermissionMatchPatternsWereRemoved))
+    if (!removePermissionMatchPatterns(m_grantedPermissionMatchPatterns, matchPatternsToRemove, equalityOnly, m_nextGrantedPermissionMatchPatternsExpirationDate, WebExtensionContext::PermissionNotification::GrantedPermissionMatchPatternsWereRemoved)) {
+#if USE(SUMMIT_EXTENSIONS)
+        return removedTemporaryPermission;
+#else
         return false;
+#endif
+    }
 
     removeInjectedContent(matchPatternsToRemove);
 
@@ -653,6 +1021,10 @@ bool WebExtensionContext::removeGrantedPermissionMatchPatterns(MatchPatternSet& 
 
 bool WebExtensionContext::removeGrantedPermissions(PermissionsSet& permissionsToRemove)
 {
+#if USE(SUMMIT_EXTENSIONS)
+    if (!m_nativePermissionStateInitialized)
+        m_nativeRemovedPermissionsBeforeLoad.addAll(permissionsToRemove);
+#endif
     return removePermissions(m_grantedPermissions, permissionsToRemove, m_nextGrantedPermissionsExpirationDate, WebExtensionContext::PermissionNotification::GrantedPermissionsWereRemoved);
 }
 
@@ -676,14 +1048,14 @@ WebExtensionContext::PermissionsMap& WebExtensionContext::removeExpired(Permissi
     WallTime currentTime = WallTime::now();
 
     // If the next expiration date hasn't passed yet, there is nothing to remove.
-    if (nextExpirationDate != WallTime::nan() && nextExpirationDate > currentTime)
+    if (!nextExpirationDate.isNaN() && nextExpirationDate > currentTime)
         return permissionMap;
 
     nextExpirationDate = WallTime::infinity();
 
     PermissionsSet removedPermissions;
     permissionMap.removeIf([&](auto& entry) {
-        if (entry.value <= currentTime) {
+        if (entry.value.isNaN() || entry.value <= currentTime) {
             removedPermissions.add(entry.key);
             return true;
         }
@@ -697,7 +1069,7 @@ WebExtensionContext::PermissionsMap& WebExtensionContext::removeExpired(Permissi
     if (removedPermissions.isEmpty() || notification == PermissionNotification::None)
         return permissionMap;
 
-#if PLATFORM(COCOA)
+#if PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS)
     permissionsDidChange(notification, removedPermissions);
 #endif
 
@@ -709,14 +1081,14 @@ WebExtensionContext::PermissionMatchPatternsMap& WebExtensionContext::removeExpi
     WallTime currentTime = WallTime::now();
 
     // If the next expiration date hasn't passed yet, there is nothing to remove.
-    if (nextExpirationDate != WallTime::nan() && nextExpirationDate > currentTime)
+    if (!nextExpirationDate.isNaN() && nextExpirationDate > currentTime)
         return matchPatternMap;
 
     nextExpirationDate = WallTime::infinity();
 
     MatchPatternSet removedMatchPatterns;
     matchPatternMap.removeIf([&](auto& entry) {
-        if (entry.value <= currentTime) {
+        if (entry.value.isNaN() || entry.value <= currentTime) {
             removedMatchPatterns.add(entry.key);
             return true;
         }
@@ -730,7 +1102,7 @@ WebExtensionContext::PermissionMatchPatternsMap& WebExtensionContext::removeExpi
     if (removedMatchPatterns.isEmpty() || notification == PermissionNotification::None)
         return matchPatternMap;
 
-#if PLATFORM(COCOA)
+#if PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS)
     permissionsDidChange(notification, removedMatchPatterns);
 #endif
 
@@ -889,7 +1261,11 @@ WebExtensionContext::PermissionState WebExtensionContext::permissionState(const 
 {
     ASSERT(!permission.isEmpty());
 
-#if PLATFORM(COCOA)
+#if USE(SUMMIT_EXTENSIONS)
+    if (tab && (tab->extensionContext() != this || !tab->isOpen() || !tab->extensionHasAccess()))
+        return PermissionState::Unknown;
+#endif
+#if PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS)
     if (tab && permission == WebExtensionPermission::tabs()) {
         if (tab->extensionHasTemporaryPermission())
             return PermissionState::GrantedExplicitly;
@@ -920,8 +1296,21 @@ WebExtensionContext::PermissionState WebExtensionContext::permissionState(const 
     return PermissionState::Unknown;
 }
 
-WebExtensionContext::PermissionState WebExtensionContext::permissionState(const URL& url, WebExtensionTab* tab, OptionSet<PermissionStateOptions> options)
+WebExtensionContext::PermissionState WebExtensionContext::permissionState(const URL& requestedURL, WebExtensionTab* tab, OptionSet<PermissionStateOptions> options)
 {
+#if USE(SUMMIT_EXTENSIONS)
+    if (tab && (tab->extensionContext() != this || !tab->isOpen() || !tab->extensionHasAccess()))
+        return PermissionState::Unknown;
+    // Access to a host covers its WebSocket connections, as in Chrome
+    // (blocking webRequest sees them, #103).
+    URL url = requestedURL;
+    if (url.protocolIs("ws"_s))
+        url.setProtocol("http"_s);
+    else if (url.protocolIs("wss"_s))
+        url.setProtocol("https"_s);
+#else
+    const URL& url = requestedURL;
+#endif
     if (url.isEmpty())
         return PermissionState::Unknown;
 
@@ -934,11 +1323,16 @@ WebExtensionContext::PermissionState WebExtensionContext::permissionState(const 
     if (url.protocolIsFile() && !m_hasAccessToFileURLs)
         return PermissionState::Unknown;
 
+#if USE(SUMMIT_EXTENSIONS)
+    if (tab && tab->hasNativeTemporaryPermission(url))
+        return PermissionState::GrantedExplicitly;
+#else
     if (tab) {
         auto temporaryPattern = tab->temporaryPermissionMatchPattern();
         if (temporaryPattern && temporaryPattern->matchesURL(url))
             return PermissionState::GrantedExplicitly;
     }
+#endif
 
     bool skipRequestedPermissions = options.contains(PermissionStateOptions::SkipRequestedPermissions);
 
@@ -1054,6 +1448,10 @@ WebExtensionContext::PermissionState WebExtensionContext::permissionState(const 
 
 WebExtensionContext::PermissionState WebExtensionContext::permissionState(const WebExtensionMatchPattern& pattern, WebExtensionTab* tab, OptionSet<PermissionStateOptions> options)
 {
+#if USE(SUMMIT_EXTENSIONS)
+    if (tab && (tab->extensionContext() != this || !tab->isOpen() || !tab->extensionHasAccess()))
+        return PermissionState::Unknown;
+#endif
     if (!pattern.isValid())
         return PermissionState::Unknown;
 
@@ -1066,11 +1464,15 @@ WebExtensionContext::PermissionState WebExtensionContext::permissionState(const 
     if (!pattern.matchesAllURLs() && pattern.scheme() == "file"_s && !m_hasAccessToFileURLs)
         return PermissionState::Unknown;
 
+#if !USE(SUMMIT_EXTENSIONS)
+    // Native activeTab grants include an origin port. A match pattern cannot
+    // express that scope; only URL decisions may consume that temporary grant.
     if (tab) {
         auto temporaryPattern = tab->temporaryPermissionMatchPattern();
         if (temporaryPattern && temporaryPattern->matchesPattern(pattern))
             return PermissionState::GrantedExplicitly;
     }
+#endif
 
     // Access the maps here to remove any expired entries, and only do it once for this call.
     auto& grantedPermissionMatchPatterns = this->grantedPermissionMatchPatterns();
@@ -1244,6 +1646,13 @@ WebExtensionContext::InjectedContentVector WebExtensionContext::injectedContents
 bool WebExtensionContext::hasInjectedContentForURL(const URL& url)
 {
     for (auto& injectedContent : injectedContents()) {
+#if USE(SUMMIT_EXTENSIONS)
+        // include_globs narrow the matches; exclude_globs remove URLs.
+        if (!injectedContent.includeGlobPatternStrings.isEmpty() && !injectedContent.includeGlobPatternStrings.containsIf([&](auto& glob) { return WebCore::UserContentURLPattern::matchesGlob(glob, url.string()); }))
+            continue;
+        if (injectedContent.excludeGlobPatternStrings.containsIf([&](auto& glob) { return WebCore::UserContentURLPattern::matchesGlob(glob, url.string()); }))
+            continue;
+#endif
         if (injectedContent.matchesURL(url))
             return true;
     }
@@ -1316,7 +1725,8 @@ NODELETE static WebCore::UserScriptInjectionTime toImpl(WebExtension::InjectionT
     case WebExtension::InjectionTime::DocumentStart:
         return WebCore::UserScriptInjectionTime::DocumentStart;
     case WebExtension::InjectionTime::DocumentIdle:
-        // FIXME: <rdar://problem/57613315> Implement idle injection time. For now, the end injection time is fine.
+        // Summit: a DocumentEnd script that WebCore holds until idle (the
+        // "summit-run-at:document_idle" marker added in addInjectedContent).
     case WebExtension::InjectionTime::DocumentEnd:
         return WebCore::UserScriptInjectionTime::DocumentEnd;
     }
@@ -1390,6 +1800,22 @@ void WebExtensionContext::addInjectedContent(const InjectedContentVector& inject
 
     auto& userContentControllers = this->userContentControllers();
 
+#if USE(SUMMIT_EXTENSIONS)
+    // The granted pattern's host, keeping the port a script's pattern names
+    // ("http://*:8080/*", #365).
+    auto restrictedHost = [&](const WebExtensionMatchPattern& includeMatchPattern) {
+        auto host = pattern.host();
+        auto& port = includeMatchPattern.pattern().port();
+        if (port.isEmpty() || host.contains(':'))
+            return host;
+        return makeString(host, ':', port);
+    };
+#else
+    auto restrictedHost = [&](const WebExtensionMatchPattern&) {
+        return pattern.host();
+    };
+#endif
+
     for (auto& injectedContentData : borrow(injectedContents)) {
         HashSet<String> includeMatchPatternsSet;
 
@@ -1400,7 +1826,7 @@ void WebExtensionContext::addInjectedContent(const InjectedContentVector& inject
             // When the include pattern matches all hosts, we can generate a restricted patten here and skip
             // the more expensive calls to matchesPattern() below since we know they will match.
             if (includeMatchPattern->matchesAllHosts()) {
-                auto restrictedPattern = WebExtensionMatchPattern::getOrCreate(includeMatchPattern->scheme(), pattern.host(), includeMatchPattern->path());
+                auto restrictedPattern = WebExtensionMatchPattern::getOrCreate(includeMatchPattern->scheme(), restrictedHost(includeMatchPattern), includeMatchPattern->path());
                 if (!restrictedPattern)
                     continue;
 
@@ -1420,7 +1846,7 @@ void WebExtensionContext::addInjectedContent(const InjectedContentVector& inject
             // In that case we need to use the include pattern scheme and path, but with the granted pattern host.
             RefPtr restrictedPattern = includeMatchPattern.ptr();
             if (includeMatchPattern->matchesPattern(pattern, { WebExtensionMatchPattern::Options::IgnoreSchemes, WebExtensionMatchPattern::Options::IgnorePaths }))
-                restrictedPattern = WebExtensionMatchPattern::getOrCreate(includeMatchPattern->scheme(), pattern.host(), includeMatchPattern->path());
+                restrictedPattern = WebExtensionMatchPattern::getOrCreate(includeMatchPattern->scheme(), restrictedHost(includeMatchPattern), includeMatchPattern->path());
             if (!restrictedPattern)
                 continue;
 
@@ -1439,9 +1865,38 @@ void WebExtensionContext::addInjectedContent(const InjectedContentVector& inject
 
         auto excludeMatchPatterns = copyToVector(excludeMatchPatternsSet);
 
+#if USE(SUMMIT_EXTENSIONS)
+        // Globs and document_idle as WebCore's markers in the pattern lists
+        // (UserContentURLPattern::matchesPatterns, LocalFrame::injectUserScripts).
+        for (auto& glob : injectedContentData.includeGlobPatternStrings)
+            includeMatchPatterns.append(makeString("summit-include-glob:"_s, glob));
+        for (auto& glob : injectedContentData.excludeGlobPatternStrings)
+            excludeMatchPatterns.append(makeString("summit-exclude-glob:"_s, glob));
+        if (injectedContentData.injectionTime == WebExtension::InjectionTime::DocumentIdle)
+            excludeMatchPatterns.append("summit-run-at:document_idle"_s);
+        // Firefox's cookieStoreId: only tabs of these stores. A store that
+        // does not exist is a session no page has.
+        for (auto& storeIdentifier : injectedContentData.cookieStoreIdentifiers.split('\n')) {
+            if (storeIdentifier == "firefox-private"_s) {
+                includeMatchPatterns.append("summit-session:private"_s);
+                continue;
+            }
+            auto session = parseWebExtensionCookieStoreIdentifier(storeIdentifier);
+            RefPtr store = session ? websiteDataStore(*session) : nullptr;
+            includeMatchPatterns.append(makeString("summit-session:"_s, store ? store->sessionID().toUInt64() : 0));
+        }
+#endif
+
         auto injectedFrames = injectedContentData.injectsIntoAllFrames ? WebCore::UserContentInjectedFrames::InjectInAllFrames : WebCore::UserContentInjectedFrames::InjectInTopFrameOnly;
         auto injectionTime = toImpl(injectedContentData.injectionTime);
+#if USE(SUMMIT_EXTENSIONS)
+        // userScripts run in their USER_SCRIPT world (#381), not with the
+        // content scripts and their extension APIs.
+        Ref executionWorld = isWebExtensionUserScriptIdentifier(injectedContentData.identifier) && injectedContentData.contentWorldType != WebExtensionContentWorldType::Main
+            ? Ref { userScriptWorldHaiku(injectedContentData.userScriptWorldIdentifier) } : Ref { toContentWorld(injectedContentData.contentWorldType) };
+#else
         Ref executionWorld = toContentWorld(injectedContentData.contentWorldType);
+#endif
         auto styleLevel = injectedContentData.styleLevel;
         auto matchParentFrame = injectedContentData.matchParentFrame;
 
@@ -1484,6 +1939,19 @@ void WebExtensionContext::addInjectedContent(const InjectedContentVector& inject
                 registeredScript->addUserScript(scriptID, userScript);
             }
         }
+
+#if USE(SUMMIT_EXTENSIONS)
+        for (auto& [scriptPath, source] : injectedContentData.scriptSources) {
+            Ref userScript = API::UserScript::create(WebCore::UserScript { String { source }, URL { m_baseURL, scriptPath }, Vector { includeMatchPatterns }, Vector { excludeMatchPatterns }, injectionTime, injectedFrames, matchParentFrame }, executionWorld);
+            originInjectedScripts.append(userScript);
+
+            for (Ref userContentController : userContentControllers)
+                userContentController->addUserScript(userScript, InjectUserScriptImmediately::Yes);
+
+            if (RefPtr registeredScript = isRegisteredScript ? m_registeredScriptsMap.get(scriptID) : nullptr)
+                registeredScript->addUserScript(scriptID, userScript);
+        }
+#endif
 
         for (auto& styleSheetPath : borrow(injectedContentData.styleSheetPaths)) {
             auto styleSheetStringResult = extension->resourceStringForPath(styleSheetPath, WebExtension::CacheResult::Yes);
@@ -1729,6 +2197,29 @@ bool WebExtensionContext::purgeMatchedRulesFromBefore(const WallTime& startTime)
 
 void WebExtensionContext::addDeclarativeNetRequestRules(WebUserContentControllerProxy& controllerProxy)
 {
+#if USE(SUMMIT_EXTENSIONS)
+    // Host-access-only extensions (Tampermonkey, 1Password) included: their
+    // rules were compiled but never reached a page.
+    if (!isLoaded() || (!m_nativeDNRRules && m_nativeDNRTabRules.isEmpty()) || !nativeDeclarativeNetRequestAllowed())
+        return;
+    // The network process applies response header changes (#366) in
+    // installation order.
+    {
+        OptionSet<WebExtensionMatchPattern::Options> expandOptions;
+        if (hasAccessToFileURLs())
+            expandOptions.add(WebExtensionMatchPattern::Options::AllowFileScheme);
+        Vector<String> patterns;
+        for (Ref pattern : currentPermissionMatchPatterns())
+            patterns.appendVector(pattern->expandedStrings(expandOptions));
+        NetworkProcessProxy::setDeclarativeNetRequestOrderHaiku(uniqueIdentifier(), nativeInstallationOrder(), WTF::move(patterns));
+    }
+    for (Ref controller : userContentControllers()) {
+        if (controller.ptr() == &controllerProxy) {
+            attachNativeDeclarativeNetRequestRules(controllerProxy);
+            break;
+        }
+    }
+#else
     API::ContentRuleListStore::defaultStoreSingleton().lookupContentRuleListFile(declarativeNetRequestContentRuleListFilePath(), uniqueIdentifier().isolatedCopy(), [this, protectedThis = Ref { *this }, controllerProxy = Ref { controllerProxy }](RefPtr<API::ContentRuleList> ruleList, std::error_code) {
         if (!ruleList)
             return;
@@ -1739,10 +2230,17 @@ void WebExtensionContext::addDeclarativeNetRequestRules(WebUserContentController
 
         controllerProxy->addContentRuleList(*ruleList, m_baseURL);
     });
+#endif
 }
 
 void WebExtensionContext::addDeclarativeNetRequestRulesToPrivateUserContentControllers()
 {
+#if USE(SUMMIT_EXTENSIONS)
+    if (!isLoaded() || !hasAccessToPrivateData() || (!m_nativeDNRRules && m_nativeDNRTabRules.isEmpty()) || !nativeDeclarativeNetRequestAllowed())
+        return;
+    for (Ref controller : extensionController()->allPrivateUserContentControllers())
+        attachNativeDeclarativeNetRequestRules(controller);
+#else
     API::ContentRuleListStore::defaultStoreSingleton().lookupContentRuleListFile(declarativeNetRequestContentRuleListFilePath(), uniqueIdentifier().isolatedCopy(), [this, protectedThis = Ref { *this }](RefPtr<API::ContentRuleList> ruleList, std::error_code) {
         if (!ruleList)
             return;
@@ -1754,6 +2252,7 @@ void WebExtensionContext::addDeclarativeNetRequestRulesToPrivateUserContentContr
         for (Ref controller : extensionController()->allPrivateUserContentControllers())
             controller->addContentRuleList(*ruleList, m_baseURL);
     });
+#endif
 }
 
 NODELETE static HashMap<WebExtensionContextIdentifier, WeakRef<WebExtensionContext>>& webExtensionContexts()
@@ -1773,8 +2272,16 @@ WebExtensionContext::WebExtensionContext()
     webExtensionContexts().add(identifier(), *this);
 }
 
-#if !USE(GLIB)
-WebExtensionContext::~WebExtensionContext() = default;
+#if !USE(GLIB) || USE(SUMMIT_EXTENSIONS)
+WebExtensionContext::~WebExtensionContext()
+{
+    webExtensionContexts().remove(identifier());
+#if USE(SUMMIT_EXTENSIONS)
+    clearNativeDeclarativeNetRequestRules();
+    closeNativeActionPopup();
+    unloadBackgroundWebView();
+#endif
+}
 #endif
 
 WebExtensionContextIdentifier WebExtensionContext::privilegedIdentifier() const
@@ -1800,6 +2307,9 @@ WebExtensionContextParameters WebExtensionContext::parameters(IncludePrivilegedI
         includePrivilegedIdentifier == IncludePrivilegedIdentifier::Yes ? std::optional(privilegedIdentifier()) : std::nullopt,
         baseURL(),
         uniqueIdentifier(),
+#if USE(SUMMIT_EXTENSIONS)
+        m_contentScriptWorld ? std::optional(m_contentScriptWorld->identifier()) : std::nullopt,
+#endif
         unsupportedAPIs(),
         m_grantedPermissions,
         extension->serializeLocalization(),
@@ -1809,7 +2319,7 @@ WebExtensionContextParameters WebExtensionContext::parameters(IncludePrivilegedI
         m_storageAccessLevels,
         protect(extensionController()->configuration())->defaultWebsiteDataStore().sessionID(),
         backgroundPageIdentifier(destinationProcess),
-#if ENABLE(INSPECTOR_EXTENSIONS)
+#if ENABLE(INSPECTOR_EXTENSIONS) || USE(SUMMIT_EXTENSIONS)
         inspectorPageIdentifiers(),
         inspectorBackgroundPageIdentifiers(),
 #endif
@@ -1913,9 +2423,17 @@ void WebExtensionContext::loadBackgroundContent(CompletionHandler<void(RefPtr<AP
         return;
     }
 
-    wakeUpBackgroundContentIfNecessary([this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)]() mutable {
-        if (completionHandler)
-            completionHandler(backgroundContentLoadError());
+    if (!completionHandler) {
+        wakeUpBackgroundContentIfNecessary([] { });
+        return;
+    }
+    auto pendingReply = deferWebExtensionReply<RefPtr<API::Error>>(
+        [completionHandler = WTF::move(completionHandler)](RefPtr<API::Error>&& error) mutable {
+            completionHandler(WTF::move(error));
+        }, createError(Error::BackgroundContentFailedToLoad, "Background content became unavailable before it finished loading"_s));
+    wakeUpBackgroundContentIfNecessary([this, protectedThis = Ref { *this }, pendingReply = WTF::move(pendingReply)]() mutable {
+        auto completionHandler = resumeWebExtensionReply(WTF::move(pendingReply));
+        completionHandler(backgroundContentLoadError());
     });
 }
 
@@ -2000,6 +2518,9 @@ void WebExtensionContext::wakeUpBackgroundContentIfNecessary(Function<void()>&& 
         return;
     }
 
+#if USE(SUMMIT_EXTENSIONS)
+    cancelBackgroundSuspendIfNeededHaiku();
+#endif
     scheduleBackgroundContentToUnload();
 
     if (backgroundContentIsLoaded()) {
@@ -2139,6 +2660,128 @@ Ref<WebExtensionRegisteredScriptsSQLiteStore> WebExtensionContext::registeredCon
     return *m_registeredContentScriptsStorage;
 }
 
+void WebExtensionContext::cancelBackgroundContentTasks()
+{
+    if (m_actionsToPerformAfterBackgroundContentLoads.isEmpty())
+        return;
+    auto tasks = std::exchange(m_actionsToPerformAfterBackgroundContentLoads, { });
+    RunLoop::mainSingleton().dispatch([tasks = WTF::move(tasks)]() mutable { tasks.clear(); });
+}
+
+void WebExtensionContext::removePage(WebPageProxy& page)
+{
+    disconnectPortsForPage(page);
+}
+
+#if PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS)
+void WebExtensionContext::performTasksAfterBackgroundContentLoads()
+{
+    if (!isLoaded() || !m_backgroundWebView)
+        return;
+
+    auto background = m_backgroundWebView;
+    RELEASE_LOG_DEBUG(Extensions, "Background content loaded");
+
+    if (m_shouldFireStartupEvent) {
+        fireRuntimeStartupEventIfNeeded();
+        m_shouldFireStartupEvent = false;
+    }
+
+    if (m_installReason != InstallReason::None) {
+        fireRuntimeInstalledEventIfNeeded();
+
+        m_installReason = InstallReason::None;
+        m_previousVersion = nullString();
+    }
+
+    RELEASE_LOG_DEBUG(Extensions, "Performing %{public}zu task(s) after background content loaded", m_actionsToPerformAfterBackgroundContentLoads.size());
+
+    m_backgroundContentIsLoaded = true;
+    m_backgroundContentHasLoadedOnce = true;
+    auto actions = std::exchange(m_actionsToPerformAfterBackgroundContentLoads, { });
+    for (auto& action : actions) {
+        if (!isLoaded() || m_backgroundWebView != background)
+            return;
+        action();
+    }
+    if (!isLoaded() || m_backgroundWebView != background)
+        return;
+
+    saveBackgroundPageListenersToStorage();
+    scheduleBackgroundContentToUnload();
+}
+
+#endif
+
+Vector<WebExtensionContext::PageIdentifierTuple> WebExtensionContext::popupPageIdentifiers(WebProcessProxy& destinationProcess) const
+{
+    Vector<PageIdentifierTuple> result;
+
+    for (auto entry : m_popupPageActionMap) {
+        Ref page = entry.key;
+        Ref value = entry.value;
+        RefPtr tab = value->tab();
+        RefPtr window = tab ? tab->window() : value->window();
+
+        auto tabIdentifier = tab ? std::optional(tab->identifier()) : std::nullopt;
+        auto windowIdentifier = window ? std::optional(window->identifier()) : std::nullopt;
+
+        result.append({ page->webPageIDInProcess(destinationProcess), tabIdentifier, windowIdentifier });
+    }
+
+    return result;
+}
+
+Vector<WebExtensionContext::PageIdentifierTuple> WebExtensionContext::tabPageIdentifiers(WebProcessProxy& destinationProcess) const
+{
+    Vector<PageIdentifierTuple> result;
+
+    for (auto entry : m_extensionPageTabMap) {
+        RefPtr tab = getTab(entry.value);
+        if (!tab)
+            continue;
+
+        Ref page = entry.key;
+        RefPtr window = tab->window();
+        auto windowIdentifier = window ? std::optional(window->identifier()) : std::nullopt;
+
+        result.append({ page->webPageIDInProcess(destinationProcess), tab->identifier(), windowIdentifier });
+    }
+
+    return result;
+}
+
+void WebExtensionContext::addPopupPage(WebPageProxy& page, WebExtensionAction& action)
+{
+    m_popupPageActionMap.set(page, action);
+
+    RefPtr tab = action.tab();
+    RefPtr window = tab ? tab->window() : action.window();
+
+    auto tabIdentifier = tab ? std::optional(tab->identifier()) : std::nullopt;
+    auto windowIdentifier = window ? std::optional(window->identifier()) : std::nullopt;
+
+    Ref protectedPage = page;
+    protectedPage->forEachWebContentProcess([&](auto& webProcess, auto pageID) {
+        webProcess.send(Messages::WebExtensionContextProxy::AddPopupPageIdentifier(pageID, tabIdentifier, windowIdentifier), identifier());
+    });
+}
+
+void WebExtensionContext::addExtensionTabPage(WebPageProxy& page, WebExtensionTab& tab)
+{
+    m_extensionPageTabMap.set(page, tab.identifier());
+
+    RefPtr window = tab.window();
+
+    auto tabIdentifier = tab.identifier();
+    auto windowIdentifier = window ? std::optional(window->identifier()) : std::nullopt;
+
+    Ref protectedPage = page;
+    protectedPage->forEachWebContentProcess([&](auto& webProcess, auto pageID) {
+        webProcess.send(Messages::WebExtensionContextProxy::AddTabPageIdentifier(pageID, tabIdentifier, windowIdentifier), identifier());
+    });
+}
+
 void WebExtensionContext::reloadBackgroundContentForTesting()
 {
     ASSERT(isLoaded() && inTestingMode());
@@ -2247,6 +2890,34 @@ void WebExtensionContext::addTestMessageToQueue(const String& message, const Str
 
 void WebExtensionContext::sendQueuedTestMessagesIfNeeded(WebExtensionEventListenerType type)
 {
+#if USE(SUMMIT_EXTENSIONS)
+    // Stop when delivery becomes unavailable, so an undelivered message is kept
+    // and not re-queued in a loop.
+    auto canSend = [&] { return isLoaded() && inTestingMode() && hasTestEventListeners(type); };
+    switch (type) {
+    case WebExtensionEventListenerType::TestOnMessage:
+        drainWebExtensionTestMessagesHaiku(m_testMessageQueue, canSend, [&](auto testMessage) {
+            sendTestMessage(testMessage.message, testMessage.argument);
+        });
+        break;
+
+    case WebExtensionEventListenerType::TestOnTestStarted:
+        drainWebExtensionTestMessagesHaiku(m_testStartedQueue, canSend, [&](auto testMessage) {
+            sendTestStarted(testMessage.argument);
+        });
+        break;
+
+    case WebExtensionEventListenerType::TestOnTestFinished:
+        drainWebExtensionTestMessagesHaiku(m_testFinishedQueue, canSend, [&](auto testMessage) {
+            sendTestFinished(testMessage.argument);
+        });
+        break;
+
+    default:
+        ASSERT_NOT_REACHED();
+        return;
+    }
+#else
     switch (type) {
     case WebExtensionEventListenerType::TestOnMessage:
         while (!m_testMessageQueue.isEmpty()) {
@@ -2273,10 +2944,16 @@ void WebExtensionContext::sendQueuedTestMessagesIfNeeded(WebExtensionEventListen
         ASSERT_NOT_REACHED();
         return;
     }
+#endif
 }
 
 bool WebExtensionContext::hasTestEventListeners(WebExtensionEventListenerType type)
 {
+#if USE(SUMMIT_EXTENSIONS)
+    // The listener frames, not counters: a counter can stay positive after
+    // a listener's frame goes away.
+    return hasWebExtensionTestEventListenersHaiku(type, m_eventListenerFrames);
+#else
     switch (type) {
     case WebExtensionEventListenerType::TestOnMessage:
         return m_testMessageListenersCount;
@@ -2288,6 +2965,7 @@ bool WebExtensionContext::hasTestEventListeners(WebExtensionEventListenerType ty
     default:
         return false;
     }
+#endif
 }
 
 } // namespace WebKit

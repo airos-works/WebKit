@@ -51,6 +51,11 @@ template<typename> class ExceptionOr;
 
 class GPUBuffer : public RefCountedAndCanMakeWeakPtr<GPUBuffer> {
 public:
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #322): an 8-bit RGBA or BGRA
+    // texture was copied into this buffer, so its mapped reads get noise.
+    void setHoldsTexturePixels() { m_holdsTexturePixels = true; }
+#endif
     static Ref<GPUBuffer> create(Ref<::WebGPU::Buffer>&& backing, size_t bufferSize, GPUBufferUsageFlags usage, bool mappedAtCreation, String&& label, GPUDevice& device)
     {
         return adoptRef(*new GPUBuffer(WTF::move(backing), bufferSize, usage, mappedAtCreation, WTF::move(label), device));
@@ -108,6 +113,9 @@ private:
     bool m_destroyed { false };
     bool m_mappedAtCreation { false };
     std::atomic<size_t> m_memoryCost { 0 }; // Atomic, accessed from arbitrary thread by GC.
+#if USE(SUMMIT)
+    bool m_holdsTexturePixels { false };
+#endif
 };
 
 }

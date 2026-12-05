@@ -65,8 +65,14 @@ webrtc::DataChannelInit LibWebRTCDataChannelHandler::fromRTCDataChannelInit(cons
 LibWebRTCDataChannelHandler::LibWebRTCDataChannelHandler(webrtc::scoped_refptr<webrtc::DataChannelInterface>&& channel)
     : m_channel(toRef(WTF::move(channel)))
 {
-    checkState();
+    // The channel changes state on the network thread, and the observer is only told about the changes
+    // that happen once it is registered. Register first and read the state afterwards, so that a channel
+    // opening at this moment is either in the state read here or reported to the observer: reading the
+    // state first lost the opening, and the channel then stayed in the connecting state for good.
+    // The lock keeps whatever the observer is told meanwhile behind this first state.
+    Locker locker { m_clientLock };
     m_channel->RegisterObserver(this);
+    m_bufferedMessages.append(currentState());
 }
 
 LibWebRTCDataChannelHandler::~LibWebRTCDataChannelHandler()
@@ -150,7 +156,7 @@ void LibWebRTCDataChannelHandler::OnStateChange()
     checkState();
 }
 
-void LibWebRTCDataChannelHandler::checkState()
+auto LibWebRTCDataChannelHandler::currentState() const -> StateChange
 {
     std::optional<webrtc::RTCError> error;
     RTCDataChannelState state;
@@ -169,6 +175,12 @@ void LibWebRTCDataChannelHandler::checkState()
         state = RTCDataChannelState::Closed;
         break;
     }
+    return { state, WTF::move(error) };
+}
+
+void LibWebRTCDataChannelHandler::checkState()
+{
+    auto [state, error] = currentState();
 
     Locker locker { m_clientLock };
     if (!m_hasClient) {

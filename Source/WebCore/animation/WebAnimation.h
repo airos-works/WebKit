@@ -191,6 +191,7 @@ public:
 
     NODELETE std::optional<Seconds> convertAnimationTimeToTimelineTime(Seconds) const;
 
+    void autoAlignStartTime();
     void progressBasedTimelineSourceDidChangeMetrics();
 
     // ContextDestructionObserver.
@@ -233,7 +234,6 @@ private:
     NODELETE double effectivePlaybackRate() const;
     void applyPendingPlaybackRate();
     void setEffectiveFrameRate(std::optional<FramesPerSecond>);
-    void autoAlignStartTime();
     void maybeMarkAsReady();
     NODELETE bool isTimeValid(const std::optional<WebAnimationTime>&) const;
 

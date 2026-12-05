@@ -31,6 +31,9 @@
 #if ENABLE(ENCRYPTED_MEDIA)
 
 #include "MediaStrategy.h"
+#if OS(HAIKU)
+#include "CDMClearKey.h"
+#endif
 #include "PlatformStrategies.h"
 #include <mutex>
 #include <wtf/NeverDestroyed.h>
@@ -62,8 +65,13 @@ void CDMFactory::unregisterFactory(CDMFactory& factory)
 }
 
 #if !USE(GSTREAMER) && !USE(AVFOUNDATION)
-void CDMFactory::platformRegisterFactories(Vector<WeakRef<CDMFactory>>&)
+void CDMFactory::platformRegisterFactories(Vector<WeakRef<CDMFactory>>& factories)
 {
+#if OS(HAIKU)
+    factories.append(CDMFactoryClearKey::singleton());
+#else
+    UNUSED_PARAM(factories);
+#endif
 }
 #endif
 

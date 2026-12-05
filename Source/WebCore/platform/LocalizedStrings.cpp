@@ -46,6 +46,10 @@
 #include <wtf/glib/GUniquePtr.h>
 #endif
 
+#if USE(HAIKU)
+#include <String.h>
+#endif
+
 namespace WebCore {
 
 #if PLATFORM(COCOA)
@@ -85,6 +89,16 @@ String formatLocalizedString(const char* format, ...)
     GUniquePtr<gchar> result(g_strdup_vprintf(format, arguments));
     va_end(arguments);
     return String::fromUTF8(result.get());
+#elif USE(HAIKU)
+    BString formatted;
+    va_list arguments;
+    va_start(arguments, format);
+
+    formatted.SetToFormatVarArgs(format, arguments);
+
+    va_end(arguments);
+
+    return String::fromUTF8(formatted.String());
 #else
     notImplemented();
     return String::fromUTF8(format);

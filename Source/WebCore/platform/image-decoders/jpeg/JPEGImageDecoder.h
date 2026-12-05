@@ -27,6 +27,7 @@
 #pragma once
 
 #include "ScalableImageDecoder.h"
+#include <atomic>
 #include <stdio.h> // Needed by jpeglib.h for FILE.
 
 // ICU defines TRUE and FALSE macros, breaking libjpeg v9 headers
@@ -35,6 +36,9 @@
 
 #if USE(LCMS)
 #include "LCMSUniquePtr.h"
+#if PLATFORM(HAIKU)
+#include "ImageDecoderICCHaiku.h"
+#endif
 #endif
 
 extern "C" {
@@ -65,6 +69,17 @@ namespace WebCore {
 
         bool outputScanlines();
         void jpegComplete();
+#if PLATFORM(HAIKU)
+        // A picture shown at half its size or less is decoded smaller (#212).
+        PlatformImagePtr createFrameImageAtIndex(size_t, SubsamplingLevel = SubsamplingLevel::Default, const DecodingOptions& = DecodingOptions(DecodingMode::Synchronous)) override;
+        // libjpeg's scaled output in eighths: 8 is full size.
+        unsigned scaleEighthsHaiku() const { return m_scaleEighthsHaiku; }
+        // A complete picture came from a scaled decode, though this decoder's
+        // own frame was never made: the image source keeps that picture only
+        // while the frame counts as complete.
+        bool frameIsCompleteAtIndex(size_t) const override;
+        bool frameHasAlphaAtIndex(size_t) const override;
+#endif
 
         void setOrientation(ImageOrientation orientation) { m_orientation = orientation; }
 #if USE(LCMS)
@@ -89,7 +104,13 @@ namespace WebCore {
         void clear();
 
         std::unique_ptr<JPEGImageReader> m_reader;
-#if USE(LCMS)
+#if PLATFORM(HAIKU)
+        unsigned m_scaleEighthsHaiku { 8 };
+        std::atomic<bool> m_scaledFrameCompleteHaiku { false };
+#endif
+#if USE(LCMS) && PLATFORM(HAIKU)
+        RefPtr<SharedLCMSTransformHaiku> m_iccTransform;
+#elif USE(LCMS)
         LCMSTransformPtr m_iccTransform;
 #endif
     };

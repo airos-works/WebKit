@@ -71,7 +71,11 @@ public:
     void removeResource(MediaResource&);
 
     NODELETE Document* document();
+#if PLATFORM(HAIKU)
+    NODELETE const String& crossOriginMode() const final;
+#else
     NODELETE const String& crossOriginMode() const;
+#endif
 
     NODELETE WEBCORE_EXPORT static void recordResponsesForTesting();
     WEBCORE_EXPORT Vector<ResourceResponse> responsesForTesting() const;

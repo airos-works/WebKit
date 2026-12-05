@@ -35,7 +35,7 @@
 #include "WebEvent.h"
 #include "WebHitTestResultData.h"
 #include "WebImage.h"
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
 #include "WebKitWebExtensionContext.h"
 #endif
 #include "WebKitWebView.h"
@@ -146,6 +146,6 @@ void webkitWebViewSetIsImmersiveModeEnabled(WebKitWebView*, bool);
 
 void webkitWebViewLoadServiceWorker(WebKitWebView*, const URL&, bool usingModules, CompletionHandler<void(bool success)>&&);
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
 WebKitWebExtensionContext *webkitWebViewGetWebExtensionContext(WebKitWebView*);
 #endif

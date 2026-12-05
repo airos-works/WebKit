@@ -1011,9 +1011,24 @@ static bool isNeverRenderedSVGElement(const Element& element)
     }
 }
 
+#if USE(SUMMIT)
+static bool hasFocusableScrollRegion(const Element& element)
+{
+    auto* htmlElement = dynamicDowncast<HTMLElement>(element);
+    if (!htmlElement || htmlElement->isActuallyDisabled())
+        return false;
+    CheckedPtr box = element.renderBox();
+    return box && !box->isDocumentElementRenderer() && box->hasScrollableOverflow();
+}
+#endif
+
 bool Element::isFocusable() const
 {
+#if USE(SUMMIT)
+    if (!isConnected() || (!supportsFocus() && !hasFocusableScrollRegion(*this)))
+#else
     if (!isConnected() || !supportsFocus())
+#endif
         return false;
 
     if (!renderer()) {
@@ -2264,8 +2279,15 @@ std::optional<std::pair<CheckedPtr<RenderElement>, FloatRect>> Element::bounding
     } else if (auto pair = listBoxElementBoundingBox(*this)) {
         renderer = WTF::move(pair.value().first);
         quads.append(renderer->localToAbsoluteQuad(FloatQuad { pair.value().second }));
-    } else if (shouldObtainBoundsFromBoxModel(this))
+    } else if (shouldObtainBoundsFromBoxModel(this)) {
+        // Summit (#286): an unfragmented box has exactly one border quad (RenderBox::absoluteQuads
+        // via RenderBox::localBorderBoxRects); map it directly instead of filling two vectors.
+        if (CheckedPtr box = dynamicDowncast<RenderBox>(*renderer); box && !is<RenderView>(*box) && !box->enclosingFragmentedFlow()) {
+            auto quad = box->localToAbsoluteQuad(FloatRect { { }, box->borderBoxSize() }, MapCoordinatesMode::UseTransforms);
+            return std::make_pair(WTF::move(renderer), quad.boundingBox());
+        }
         renderer->absoluteQuads(quads);
+    }
 
     if (quads.isEmpty())
         return std::nullopt;
@@ -3985,11 +4007,13 @@ void Element::childrenChanged(const ChildChange& change)
         } else {
             // No light DOM dir=auto ancestor, but this element may be slotted
             // into a dir=auto slot whose direction depends on slotted content.
+            // Every such slot up the composed tree can depend on it: a slot's
+            // assigned element can hold, in a deeper shadow tree, the slot this
+            // content went to.
             for (Ref ancestor : composedTreeAncestors(*this)) {
                 if (auto* slot = dynamicDowncast<HTMLSlotElement>(ancestor.get())) {
                     if (slot->selfOrPrecedingNodesAffectDirAuto())
                         slot->updateEffectiveTextDirection();
-                    break;
                 }
             }
         }
@@ -4382,6 +4406,10 @@ static bool isProgramaticallyFocusable(Element& element)
     if (element.document().haveStylesheetsLoaded()) {
         if (!element.isFocusable())
             return false;
+#if USE(SUMMIT)
+        if (hasFocusableScrollRegion(element))
+            return true;
+#endif
     }
     return element.supportsFocus();
 }
@@ -4475,6 +4503,14 @@ void Element::focus(const FocusOptions& options)
     if (renderer() && document->haveStylesheetsLoaded())
         document->updateStyleIfNeeded();
 
+#if USE(SUMMIT)
+    if (options.trigger == FocusTrigger::Bindings && !supportsFocus() && document->haveStylesheetsLoaded()) {
+        document->updateStyleIfNeeded();
+        if (CheckedPtr box = renderBox(); box && box->scrollsOverflow())
+            document->updateLayoutIfDimensionsOutOfDate(*this);
+    }
+#endif
+
     if (&newTarget->document() != document.ptr())
         return;
 
@@ -4516,6 +4552,14 @@ void Element::focus(const FocusOptions& options)
     }
 
     newTarget->findTargetAndUpdateFocusAppearance(options.selectionRestorationMode, options.preventScroll ? SelectionRevealMode::DoNotReveal : SelectionRevealMode::Reveal);
+#if USE(SUMMIT)
+    // Script can read the new scroll position as soon as focus() returns.
+    // Use the normal reveal path, which also handles smooth scrolling.
+    if (options.trigger == FocusTrigger::Bindings && !options.preventScroll && document->focusedElement() == newTarget.get()) {
+        if (RefPtr view = document->view())
+            view->scrollToFocusedElementImmediatelyIfNeeded();
+    }
+#endif
 }
 
 void Element::focusForBindings(FocusOptions&& options)

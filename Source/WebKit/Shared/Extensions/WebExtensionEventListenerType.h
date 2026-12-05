@@ -99,11 +99,239 @@ enum class WebExtensionEventListenerType : uint8_t {
     WindowsOnCreated,
     WindowsOnFocusChanged,
     WindowsOnRemoved,
+#if USE(SUMMIT_EXTENSIONS)
+    PrivacyOnChange,
+    IdleOnStateChanged,
+    ManagementOnDisabled,
+    ManagementOnEnabled,
+    ManagementOnInstalled,
+    ManagementOnUninstalled,
+    NotificationsOnShown,
+    RuntimeOnSuspend,
+    RuntimeOnSuspendCanceled,
+    RuntimeOnUpdateAvailable,
+    WebNavigationOnCreatedNavigationTarget,
+    WebNavigationOnHistoryStateUpdated,
+    WebNavigationOnReferenceFragmentUpdated,
+    WebNavigationOnTabReplaced,
+    DownloadsOnErased,
+    TabsOnZoomChange,
+    WindowsOnBoundsChanged,
+    HistoryOnVisited,
+    HistoryOnVisitRemoved,
+    BookmarksOnCreated,
+    BookmarksOnRemoved,
+    BookmarksOnChanged,
+    BookmarksOnMoved,
+    SessionsOnChanged,
+    MenusOnShown,
+    MenusOnHidden,
+    TabGroupsOnCreated,
+    TabGroupsOnUpdated,
+    TabGroupsOnRemoved,
+    TabGroupsOnMoved,
+    // declarativeNetRequest.onRuleMatchedDebug without Cocoa's
+    // DNR_ON_RULE_MATCHED_DEBUG (whose value sits mid-enum).
+    DeclarativeNetRequestOnRuleMatchedDebugHaiku,
+    ContextualIdentitiesOnCreated,
+    ContextualIdentitiesOnUpdated,
+    ContextualIdentitiesOnRemoved,
+    // chrome.debugger.onEvent and onDetach (WebExtensionContextAPIDebuggerHaiku.cpp).
+    DebuggerOnEventHaiku,
+    DebuggerOnDetachHaiku,
+    ProxyOnErrorHaiku,
+    DownloadsOnDeterminingFilename,
+    BookmarksOnChildrenReordered,
+    BookmarksOnImportBegan,
+    BookmarksOnImportEnded,
+    HistoryOnTitleChanged,
+    IdentityOnSignInChanged,
+    // Summit's extension UI (WebExtensionContextUIHaiku.cpp).
+    ActionOnUserSettingsChangedHaiku,
+    PageActionOnClickedHaiku,
+    OmniboxOnInputStartedHaiku,
+    OmniboxOnInputChangedHaiku,
+    OmniboxOnInputEnteredHaiku,
+    OmniboxOnInputCancelledHaiku,
+    OmniboxOnDeleteSuggestionHaiku,
+    ThemeOnUpdatedHaiku,
+    SidePanelOnOpenedHaiku,
+    SidePanelOnClosedHaiku,
+    NotificationsOnPermissionLevelChangedHaiku,
+    NotificationsOnShowSettingsHaiku,
+    // The namespaces of #393-#395 (WebExtensionContextAPINamespacesHaiku.cpp).
+    // TtsOnUtteranceEventHaiku carries a tts.speak() call's onEvent events to
+    // the page that spoke; NeverFiresHaiku is the type of the events of
+    // namespaces that exist so that code using them runs, but never fire.
+    TtsOnVoicesChangedHaiku,
+    TtsOnUtteranceEventHaiku,
+    ReadingListOnEntryAddedHaiku,
+    ReadingListOnEntryRemovedHaiku,
+    ReadingListOnEntryUpdatedHaiku,
+    FontSettingsOnFontChangedHaiku,
+    FontSettingsOnDefaultFontSizeChangedHaiku,
+    FontSettingsOnDefaultFixedFontSizeChangedHaiku,
+    FontSettingsOnMinimumFontSizeChangedHaiku,
+    SystemDisplayOnDisplayChangedHaiku,
+    SystemStorageOnAttachedHaiku,
+    SystemStorageOnDetachedHaiku,
+    BrowserSettingOnChangeHaiku,
+    CaptivePortalOnStateChangedHaiku,
+    CaptivePortalOnConnectivityAvailableHaiku,
+    TabCaptureOnStatusChangedHaiku,
+    NeverFiresHaiku,
+#endif
 };
 
 inline String toAPIString(WebExtensionEventListenerType eventType)
 {
     switch (eventType) {
+#if USE(SUMMIT_EXTENSIONS)
+    case WebExtensionEventListenerType::PrivacyOnChange:
+        return "onChange"_s;
+    case WebExtensionEventListenerType::IdleOnStateChanged:
+        return "onStateChanged"_s;
+    case WebExtensionEventListenerType::ManagementOnDisabled:
+        return "onDisabled"_s;
+    case WebExtensionEventListenerType::ManagementOnEnabled:
+        return "onEnabled"_s;
+    case WebExtensionEventListenerType::ManagementOnInstalled:
+        return "onInstalled"_s;
+    case WebExtensionEventListenerType::ManagementOnUninstalled:
+        return "onUninstalled"_s;
+    case WebExtensionEventListenerType::NotificationsOnShown:
+        return "onShown"_s;
+    case WebExtensionEventListenerType::RuntimeOnSuspend:
+        return "onSuspend"_s;
+    case WebExtensionEventListenerType::RuntimeOnSuspendCanceled:
+        return "onSuspendCanceled"_s;
+    case WebExtensionEventListenerType::RuntimeOnUpdateAvailable:
+        return "onUpdateAvailable"_s;
+    case WebExtensionEventListenerType::WebNavigationOnCreatedNavigationTarget:
+        return "onCreatedNavigationTarget"_s;
+    case WebExtensionEventListenerType::WebNavigationOnHistoryStateUpdated:
+        return "onHistoryStateUpdated"_s;
+    case WebExtensionEventListenerType::WebNavigationOnReferenceFragmentUpdated:
+        return "onReferenceFragmentUpdated"_s;
+    case WebExtensionEventListenerType::WebNavigationOnTabReplaced:
+        return "onTabReplaced"_s;
+    case WebExtensionEventListenerType::DownloadsOnErased:
+        return "onErased"_s;
+    case WebExtensionEventListenerType::TabsOnZoomChange:
+        return "onZoomChange"_s;
+    case WebExtensionEventListenerType::WindowsOnBoundsChanged:
+        return "onBoundsChanged"_s;
+    case WebExtensionEventListenerType::HistoryOnVisited:
+        return "onVisited"_s;
+    case WebExtensionEventListenerType::HistoryOnVisitRemoved:
+        return "onVisitRemoved"_s;
+    case WebExtensionEventListenerType::BookmarksOnCreated:
+        return "onCreated"_s;
+    case WebExtensionEventListenerType::BookmarksOnRemoved:
+        return "onRemoved"_s;
+    case WebExtensionEventListenerType::BookmarksOnChanged:
+        return "onChanged"_s;
+    case WebExtensionEventListenerType::BookmarksOnMoved:
+        return "onMoved"_s;
+    case WebExtensionEventListenerType::SessionsOnChanged:
+        return "onChanged"_s;
+    case WebExtensionEventListenerType::MenusOnShown:
+        return "onShown"_s;
+    case WebExtensionEventListenerType::MenusOnHidden:
+        return "onHidden"_s;
+    case WebExtensionEventListenerType::TabGroupsOnCreated:
+        return "onCreated"_s;
+    case WebExtensionEventListenerType::TabGroupsOnUpdated:
+        return "onUpdated"_s;
+    case WebExtensionEventListenerType::TabGroupsOnRemoved:
+        return "onRemoved"_s;
+    case WebExtensionEventListenerType::TabGroupsOnMoved:
+        return "onMoved"_s;
+    case WebExtensionEventListenerType::DeclarativeNetRequestOnRuleMatchedDebugHaiku:
+        return "onRuleMatchedDebug"_s;
+    case WebExtensionEventListenerType::ContextualIdentitiesOnCreated:
+        return "onCreated"_s;
+    case WebExtensionEventListenerType::ContextualIdentitiesOnUpdated:
+        return "onUpdated"_s;
+    case WebExtensionEventListenerType::ContextualIdentitiesOnRemoved:
+        return "onRemoved"_s;
+    case WebExtensionEventListenerType::DebuggerOnEventHaiku:
+        return "onEvent"_s;
+    case WebExtensionEventListenerType::DebuggerOnDetachHaiku:
+        return "onDetach"_s;
+    case WebExtensionEventListenerType::ProxyOnErrorHaiku:
+        return "onProxyError"_s;
+    case WebExtensionEventListenerType::DownloadsOnDeterminingFilename:
+        return "onDeterminingFilename"_s;
+    case WebExtensionEventListenerType::BookmarksOnChildrenReordered:
+        return "onChildrenReordered"_s;
+    case WebExtensionEventListenerType::BookmarksOnImportBegan:
+        return "onImportBegan"_s;
+    case WebExtensionEventListenerType::BookmarksOnImportEnded:
+        return "onImportEnded"_s;
+    case WebExtensionEventListenerType::HistoryOnTitleChanged:
+        return "onTitleChanged"_s;
+    case WebExtensionEventListenerType::IdentityOnSignInChanged:
+        return "onSignInChanged"_s;
+    case WebExtensionEventListenerType::ActionOnUserSettingsChangedHaiku:
+        return "onUserSettingsChanged"_s;
+    case WebExtensionEventListenerType::PageActionOnClickedHaiku:
+        return "onClicked"_s;
+    case WebExtensionEventListenerType::OmniboxOnInputStartedHaiku:
+        return "onInputStarted"_s;
+    case WebExtensionEventListenerType::OmniboxOnInputChangedHaiku:
+        return "onInputChanged"_s;
+    case WebExtensionEventListenerType::OmniboxOnInputEnteredHaiku:
+        return "onInputEntered"_s;
+    case WebExtensionEventListenerType::OmniboxOnInputCancelledHaiku:
+        return "onInputCancelled"_s;
+    case WebExtensionEventListenerType::OmniboxOnDeleteSuggestionHaiku:
+        return "onDeleteSuggestion"_s;
+    case WebExtensionEventListenerType::ThemeOnUpdatedHaiku:
+        return "onUpdated"_s;
+    case WebExtensionEventListenerType::SidePanelOnOpenedHaiku:
+        return "onOpened"_s;
+    case WebExtensionEventListenerType::SidePanelOnClosedHaiku:
+        return "onClosed"_s;
+    case WebExtensionEventListenerType::NotificationsOnPermissionLevelChangedHaiku:
+        return "onPermissionLevelChanged"_s;
+    case WebExtensionEventListenerType::NotificationsOnShowSettingsHaiku:
+        return "onShowSettings"_s;
+    case WebExtensionEventListenerType::TtsOnVoicesChangedHaiku:
+        return "onVoicesChanged"_s;
+    case WebExtensionEventListenerType::TtsOnUtteranceEventHaiku:
+        return "onEvent"_s;
+    case WebExtensionEventListenerType::ReadingListOnEntryAddedHaiku:
+        return "onEntryAdded"_s;
+    case WebExtensionEventListenerType::ReadingListOnEntryRemovedHaiku:
+        return "onEntryRemoved"_s;
+    case WebExtensionEventListenerType::ReadingListOnEntryUpdatedHaiku:
+        return "onEntryUpdated"_s;
+    case WebExtensionEventListenerType::FontSettingsOnFontChangedHaiku:
+        return "onFontChanged"_s;
+    case WebExtensionEventListenerType::FontSettingsOnDefaultFontSizeChangedHaiku:
+        return "onDefaultFontSizeChanged"_s;
+    case WebExtensionEventListenerType::FontSettingsOnDefaultFixedFontSizeChangedHaiku:
+        return "onDefaultFixedFontSizeChanged"_s;
+    case WebExtensionEventListenerType::FontSettingsOnMinimumFontSizeChangedHaiku:
+        return "onMinimumFontSizeChanged"_s;
+    case WebExtensionEventListenerType::SystemDisplayOnDisplayChangedHaiku:
+        return "onDisplayChanged"_s;
+    case WebExtensionEventListenerType::SystemStorageOnAttachedHaiku:
+        return "onAttached"_s;
+    case WebExtensionEventListenerType::SystemStorageOnDetachedHaiku:
+        return "onDetached"_s;
+    case WebExtensionEventListenerType::BrowserSettingOnChangeHaiku:
+        return "onChange"_s;
+    case WebExtensionEventListenerType::CaptivePortalOnStateChangedHaiku:
+        return "onStateChanged"_s;
+    case WebExtensionEventListenerType::CaptivePortalOnConnectivityAvailableHaiku:
+        return "onConnectivityAvailable"_s;
+    case WebExtensionEventListenerType::TabCaptureOnStatusChangedHaiku:
+        return "onStatusChanged"_s;
+    case WebExtensionEventListenerType::NeverFiresHaiku:
+        return "onEvent"_s;
+#endif
     case WebExtensionEventListenerType::Unknown:
         return nullString();
     case WebExtensionEventListenerType::ActionOnClicked:

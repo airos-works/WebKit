@@ -241,9 +241,9 @@ template<typename... F> constexpr decltype(auto) AlignItems::switchOn(NOESCAPE F
     case PrimaryKind::SelfEnd:
         return visitOverflowPosition(CSS::Keyword::SelfEnd { }, overflowPosition(), visitor);
     case PrimaryKind::FlexStart:
-        return visitOverflowPosition(CSS::Keyword::FlexStart { }, overflowPosition(), visitor);
+        return visitOverflowPosition(CSS::Keyword::FlowStart { }, overflowPosition(), visitor);
     case PrimaryKind::FlexEnd:
-        return visitOverflowPosition(CSS::Keyword::FlexEnd { }, overflowPosition(), visitor);
+        return visitOverflowPosition(CSS::Keyword::FlowEnd { }, overflowPosition(), visitor);
     case PrimaryKind::AnchorCenter:
         return visitOverflowPosition(CSS::Keyword::AnchorCenter { }, overflowPosition(), visitor);
     }

@@ -51,6 +51,7 @@
 #include <wtf/HashMap.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RunLoop.h>
+#include <wtf/Scope.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/WeakRandom.h>
 #include <wtf/WorkQueue.h>
@@ -338,7 +339,7 @@ static std::expected<MappedData, std::error_code> compiledToFile(WTF::String&& j
             writeToFile(sourceJSON.is8Bit());
             m_sourceWritten += sizeof(bool);
             if (sourceJSON.is8Bit()) {
-                writeToFile(WebKit::NetworkCache::Data(sourceJSON.span8()));
+                writeToFile(WebKit::NetworkCache::Data(asBytes(sourceJSON.span8())));
                 m_sourceWritten += sourceJSON.length();
             } else {
                 writeToFile(WebKit::NetworkCache::Data(asBytes(sourceJSON.span16())));
@@ -432,6 +433,14 @@ static std::expected<MappedData, std::error_code> compiledToFile(WTF::String&& j
         return makeUnexpected(ContentRuleListStore::Error::CompileFailed);
     }
 
+    // Rejected rules and failed writes must not leave partial files which
+    // identifier enumeration would mistake for persistent rule lists. Close
+    // the original handle too when failure precedes its transfer to the client.
+    auto removeTemporaryFile = makeScopeExit([&] {
+        temporaryFileHandle = { };
+        deleteFile(temporaryFilePath);
+    });
+
     std::array<uint8_t, currentVersionFileHeaderSize> invalidHeader;
     invalidHeader.fill(0xFF);
 
@@ -462,6 +471,8 @@ static std::expected<MappedData, std::error_code> compiledToFile(WTF::String&& j
         RELEASE_LOG_ERROR(ContentRuleLists, "Content Rule List compiling failed: Moving file failed.");
         return makeUnexpected(ContentRuleListStore::Error::CompileFailed);
     }
+
+    removeTemporaryFile.release();
 
     if (!FileSystem::makeSafeToUseMemoryMapForPath(finalFilePath)) {
         RELEASE_LOG_ERROR(ContentRuleLists, "Content Rule List compiling failed: makeSafeToUseMemoryMapForPath failed.");
@@ -623,6 +634,59 @@ void ContentRuleListStore::compileContentRuleList(WTF::String&& identifier, WTF:
     compileContentRuleListFile(WTF::move(filePath), WTF::move(identifier), WTF::move(json), WebCore::ContentExtensions::CSSSelectorsAllowed::Yes, WTF::move(completionHandler));
 }
 
+#if USE(SUMMIT)
+// SUMMIT_TRACE_CONTENT_RULE_LISTS=1: how long each list took, and the longest the main thread checked selectors at once.
+static bool traceContentRuleListCompiles()
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_TRACE_CONTENT_RULE_LISTS");
+        return value && !strcmp(value, "1");
+    }();
+    return enabled;
+}
+
+// A hiding rule's selector is checked with WebCore's CSS parser, which runs on the main thread only. The rest of
+// the list is parsed on the store's queue, and the main thread checks the selectors a few milliseconds at a time,
+// so what else it has to do is not held up. All on the main thread, the first compile of Summit's two hiding lists
+// (28,612 and 11,414 rules) held Android's UI thread, where the engine's main loop runs, 376 and 223 ms (#403).
+static void checkSelectorsOnMainThread(Vector<WTF::String>&& selectors, size_t next, Vector<WTF::String>&& invalid, Seconds longest, Function<void(Vector<WTF::String>&&, Seconds)>&& completion)
+{
+    ASSERT(RunLoop::isMain());
+    static constexpr Seconds slice = 4_ms;
+    auto start = MonotonicTime::now();
+    auto now = start;
+    while (next < selectors.size() && now - start < slice) {
+        if (!WebCore::ContentExtensions::isValidCSSSelector(selectors[next]))
+            invalid.append(selectors[next].isolatedCopy());
+        ++next;
+        now = MonotonicTime::now();
+    }
+    longest = std::max(longest, now - start);
+    if (next < selectors.size()) {
+        RunLoop::mainSingleton().dispatch([selectors = WTF::move(selectors), next, invalid = WTF::move(invalid), longest, completion = WTF::move(completion)]() mutable {
+            checkSelectorsOnMainThread(WTF::move(selectors), next, WTF::move(invalid), longest, WTF::move(completion));
+        });
+        return;
+    }
+    completion(WTF::move(invalid), longest);
+}
+
+static void finishCompileOnWorkQueue(Ref<ContentRuleListStore>&& protectedThis, WTF::String&& json, Vector<WebCore::ContentExtensions::ContentExtensionRule>&& parsedRules, const WTF::String& filePath, WTF::String&& identifier, CompletionHandler<void(RefPtr<API::ContentRuleList>, std::error_code)>&& completionHandler)
+{
+    auto result = compiledToFile(WTF::move(json), WTF::move(parsedRules), filePath);
+    if (!result.has_value()) {
+        RunLoop::mainSingleton().dispatch([protectedThis = WTF::move(protectedThis), error = WTF::move(result.error()), completionHandler = WTF::move(completionHandler)] () mutable {
+            completionHandler(nullptr, error);
+        });
+        return;
+    }
+    RunLoop::mainSingleton().dispatch([protectedThis = WTF::move(protectedThis), identifier = WTF::move(identifier), data = WTF::move(result.value()), completionHandler = WTF::move(completionHandler)] () mutable {
+        auto contentRuleList = createExtension(WTF::move(identifier), WTF::move(data));
+        completionHandler(contentRuleList.ptr(), { });
+    });
+}
+#endif
+
 void ContentRuleListStore::compileContentRuleListFile(WTF::String&& filePath, WTF::String&& identifier, WTF::String&& json, WebCore::ContentExtensions::CSSSelectorsAllowed cssSelectorsAllowed, CompletionHandler<void(RefPtr<API::ContentRuleList>, std::error_code)> completionHandler)
 {
     ASSERT(RunLoop::isMain());
@@ -630,11 +694,65 @@ void ContentRuleListStore::compileContentRuleListFile(WTF::String&& filePath, WT
     WebCore::initializeCommonAtomStrings();
     WebCore::QualifiedName::init();
 
+#if USE(SUMMIT)
+    // SUMMIT_CONTENT_RULE_LISTS_ON_MAIN_THREAD=1: WebKit's way, all parsed on the main thread (to compare).
+    static const bool parsesOnMainThread = [] {
+        const char* value = getenv("SUMMIT_CONTENT_RULE_LISTS_ON_MAIN_THREAD");
+        return value && !strcmp(value, "1");
+    }();
+    if (cssSelectorsAllowed == WebCore::ContentExtensions::CSSSelectorsAllowed::Yes && !parsesOnMainThread) {
+        m_workQueue->dispatch([protectedThis = Ref { *this }, filePath = WTF::move(filePath).isolatedCopy(), identifier = WTF::move(identifier).isolatedCopy(), json = WTF::move(json).isolatedCopy(), completionHandler = WTF::move(completionHandler)] () mutable {
+            auto started = MonotonicTime::now();
+            auto rules = WebCore::ContentExtensions::parseRuleListJSON(json);
+            if (!rules.has_value()) {
+                RunLoop::mainSingleton().dispatch([protectedThis = WTF::move(protectedThis), error = rules.error(), completionHandler = WTF::move(completionHandler)]() mutable {
+                    completionHandler(nullptr, error);
+                });
+                return;
+            }
+            auto selectors = WebCore::ContentExtensions::cssDisplayNoneSelectors(rules->get());
+            auto selectorCount = selectors.size();
+            // The parsed list stays with this queue's tasks: the main thread only passes it on.
+            RunLoop::mainSingleton().dispatch([protectedThis = WTF::move(protectedThis), filePath = WTF::move(filePath), identifier = WTF::move(identifier), json = WTF::move(json), rules = RefPtr { WTF::move(rules.value()) }, selectors = WTF::move(selectors), selectorCount, started, completionHandler = WTF::move(completionHandler)]() mutable {
+                Ref workQueue = protectedThis->m_workQueue;
+                checkSelectorsOnMainThread(WTF::move(selectors), 0, { }, { }, [workQueue = WTF::move(workQueue), protectedThis = WTF::move(protectedThis), filePath = WTF::move(filePath), identifier = WTF::move(identifier), json = WTF::move(json), rules = WTF::move(rules), selectorCount, started, completionHandler = WTF::move(completionHandler)](Vector<WTF::String>&& invalid, Seconds longest) mutable {
+                    workQueue->dispatch([protectedThis = WTF::move(protectedThis), filePath = WTF::move(filePath), identifier = WTF::move(identifier), json = WTF::move(json), rules = WTF::move(rules), invalid = WTF::move(invalid), selectorCount, longest, started, completionHandler = WTF::move(completionHandler)]() mutable {
+                        HashSet<WTF::String> invalidSelectors;
+                        for (auto& selector : invalid)
+                            invalidSelectors.add(WTF::move(selector));
+                        auto parsedRules = WebCore::ContentExtensions::parseRuleList(*rules, invalidSelectors);
+                        rules = nullptr;
+                        if (!parsedRules.has_value()) {
+                            RunLoop::mainSingleton().dispatch([protectedThis = WTF::move(protectedThis), error = parsedRules.error(), completionHandler = WTF::move(completionHandler)]() mutable {
+                                completionHandler(nullptr, error);
+                            });
+                            return;
+                        }
+                        if (traceContentRuleListCompiles()) {
+                            WTFLogAlways("Summit content rule list %s: %zu rules, %zu selectors checked (%u invalid), main thread at most %.1f ms at once, parsed in %.0f ms",
+                                makeUTF8CString(identifier).legacyCStringPointer(), parsedRules->size(), selectorCount, invalidSelectors.size(), longest.milliseconds(), (MonotonicTime::now() - started).milliseconds());
+                        }
+                        finishCompileOnWorkQueue(WTF::move(protectedThis), WTF::move(json), WTF::move(parsedRules.value()), filePath, WTF::move(identifier), WTF::move(completionHandler));
+                    });
+                });
+            });
+        });
+        return;
+    }
+#endif
+
     std::expected<Vector<WebCore::ContentExtensions::ContentExtensionRule>, std::error_code> parsedRules;
     if (cssSelectorsAllowed == WebCore::ContentExtensions::CSSSelectorsAllowed::Yes) {
+#if USE(SUMMIT)
+        auto started = MonotonicTime::now();
+#endif
         parsedRules = WebCore::ContentExtensions::parseRuleList(json, cssSelectorsAllowed);
         if (!parsedRules.has_value())
             return completionHandler(nullptr, parsedRules.error());
+#if USE(SUMMIT)
+        if (traceContentRuleListCompiles())
+            WTFLogAlways("Summit content rule list %s: %zu rules, parsed on the main thread in %.0f ms", makeUTF8CString(identifier).legacyCStringPointer(), parsedRules->size(), (MonotonicTime::now() - started).milliseconds());
+#endif
     }
 
     m_workQueue->dispatch([protectedThis = Ref { *this }, filePath = WTF::move(filePath).isolatedCopy(), identifier = WTF::move(identifier).isolatedCopy(), json = WTF::move(json).isolatedCopy(), parsedRules = crossThreadCopy(WTF::move(parsedRules).value()), storePath = m_storePath.isolatedCopy(), completionHandler = WTF::move(completionHandler), cssSelectorsAllowed] () mutable {

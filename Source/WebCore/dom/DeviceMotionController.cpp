@@ -79,6 +79,13 @@ RefPtr<Event> DeviceMotionController::getLastEvent()
     return DeviceMotionEvent::create(eventNames().devicemotionEvent, lastMotion.get());
 }
 
+#if !PLATFORM(IOS_FAMILY)
+void DeviceMotionController::provideTo(Page& page, DeviceMotionClient& client)
+{
+    Supplement<Page>::provideTo(&page, supplementName(), makeUnique<DeviceMotionController>(client));
+}
+#endif
+
 DeviceMotionController* DeviceMotionController::from(Page* page)
 {
     return downcast<DeviceMotionController>(Supplement<Page>::from(page, supplementName()));

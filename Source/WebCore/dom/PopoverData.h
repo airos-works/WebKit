@@ -88,6 +88,29 @@ public:
         bool m_wasSet;
     };
 
+    // https://html.spec.whatwg.org/#popover-hiding: only a hide nested in another hide of the same
+    // popover skips its events. A hide during the popover's show (e.g. from a focus or blur handler
+    // run by the focusing steps) still fires them.
+    class ScopedStartHiding {
+    public:
+    explicit ScopedStartHiding(Element& popover)
+        : m_popover(popover)
+        , m_wasSet(popover.popoverData()->m_isHidingPopover)
+    {
+        m_popover->popoverData()->m_isHidingPopover = true;
+    }
+    ~ScopedStartHiding()
+    {
+        if (!m_wasSet && m_popover->popoverData())
+            m_popover->popoverData()->m_isHidingPopover = false;
+    }
+    bool wasHiding() const { return m_wasSet; }
+
+    private:
+        const Ref<Element> m_popover;
+        bool m_wasSet;
+    };
+
     class PopoverCloseWatcherEventListener final : public EventListener {
     public:
         static Ref<PopoverCloseWatcherEventListener> create(HTMLElement& popover)
@@ -109,6 +132,7 @@ private:
     WeakPtr<HTMLElement, WeakPtrImplWithEventTargetData> m_invoker;
     WeakPtr<HTMLElement, WeakPtrImplWithEventTargetData> m_hintStackParent;
     bool m_isHidingOrShowingPopover = false;
+    bool m_isHidingPopover = false;
     bool m_showingAsHint = false;
     RefPtr<CloseWatcher> m_closeWatcher;
 };

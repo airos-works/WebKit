@@ -28,6 +28,7 @@
 #if ENABLE(WK_WEB_EXTENSIONS)
 
 #include "WebExtensionError.h"
+#include <WebCore/DoubleRect.h>
 #include "WebExtensionWindowIdentifier.h"
 #include "WebPageProxyIdentifier.h"
 #include <wtf/Identified.h>
@@ -76,6 +77,11 @@ public:
     }
 
     explicit WebExtensionWindow(const WebExtensionContext&, WKWebExtensionWindow*);
+#if USE(SUMMIT_EXTENSIONS)
+    WebExtensionWindow(const WebExtensionContext&, uint64_t nativeWindowIdentifier);
+    uint64_t nativeWindowIdentifier() const { return m_nativeWindowIdentifier; }
+    bool isValid() const;
+#endif
 
     enum class Type : uint8_t {
         Normal,
@@ -122,6 +128,10 @@ public:
     bool isFocused() const;
     bool isFrontmost() const;
     void focus(CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+#if USE(SUMMIT_EXTENSIONS)
+    // left, top, width, height in screen pixels; NaN keeps a member.
+    void setFrameHaiku(WebCore::DoubleRect, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+#endif
 
     bool isPrivate() const;
 
@@ -148,6 +158,9 @@ public:
 
 private:
     WeakPtr<WebExtensionContext> m_extensionContext;
+#if USE(SUMMIT_EXTENSIONS)
+    uint64_t m_nativeWindowIdentifier;
+#endif
 #if PLATFORM(COCOA)
     WeakObjCPtr<WKWebExtensionWindow> m_delegate;
 #endif

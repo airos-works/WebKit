@@ -32,6 +32,11 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #include <wtf/RefPtr.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WorkQueue.h>
+#if PLATFORM(HAIKU) && USE(TEXTURE_MAPPER)
+#include <wtf/WorkerPool.h>
+#endif
+
+class SkFont;
 
 namespace WebCore {
 
@@ -58,11 +63,38 @@ public:
     static bool shouldUseDMABufAtlasTextures();
     static bool shouldUseLinearTileTextures();
     static bool shouldUseVivanteSuperTiledTileTextures();
+#if PLATFORM(HAIKU)
+    // Whether the page's tiles are painted on the GPU (SUMMIT_GPU_TILES).
+    static bool paintsTilesOnGPUHaiku();
+#if USE(TEXTURE_MAPPER)
+    // Tiles painted on the GPU are painted with each painting thread's own
+    // Skia GL context, on these threads (CoordinatedTileManager's pool when
+    // paintsTilesOnGPUHaiku()).
+    static unsigned numberOfGPUPaintingThreads();
+    static RefPtr<WorkerPool> gpuPaintingWorkerPoolHaiku();
+#endif
+    // The GPU painting threads are one pool per process; a spare process
+    // calls this so that its first page's tiles do not wait for each
+    // thread's GL context and Skia's first programs (about 50 ms of a new
+    // tab on the X399). font, when given, warms text drawing too.
+    static void prewarmGPUPaintingThreadsHaiku(const SkFont* font);
+#endif
 
     const sk_sp<GrContextThreadSafeProxy>& threadSafeGrContext() const { return m_threadSafeGrContext; }
+#if USE(SUMMIT)
+    // The compositor's Skia context after its GL context was lost (main thread; tiles painting meanwhile keep the
+    // old one). The atlases kept for the old one go.
+    void setThreadSafeGrContextSummit(sk_sp<GrContextThreadSafeProxy>&&);
+#endif
 
     Ref<SkiaRecordingResult> record(const GraphicsLayerCoordinated&, const IntRect& recordRect, RenderingMode, bool contentsOpaque, float contentsScale, unsigned dirtyTilesCount);
+#if PLATFORM(HAIKU)
+    // mayHaveNoTexture: a CPU tile whose replay drew nothing keeps no
+    // texture (not a mask layer's: a mask hides where it is transparent).
+    void replay(const Ref<CoordinatedTileBuffer>&, const Ref<SkiaRecordingResult>&, const IntRect& tileRect, const IntRect& dirtyRect, bool mayHaveNoTexture) const;
+#else
     void replay(const Ref<CoordinatedTileBuffer>&, const Ref<SkiaRecordingResult>&, const IntRect& tileRect, const IntRect& dirtyRect) const;
+#endif
 
 private:
     void paintIntoGraphicsContext(const GraphicsLayer&, GraphicsContext&, const IntRect&, bool contentsOpaque, float contentsScale) const;

@@ -264,6 +264,9 @@ public:
     bool fullKeyboardAccessEnabled() const { return m_fullKeyboardAccessEnabled; }
 
     void contentWorldDestroyed(ContentWorldIdentifier);
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    void setNetworkSettingsHaiku(String&& json);
+#endif
 #if ENABLE(OFFSCREEN_CANVAS) && ENABLE(GPU_PROCESS)
     void commitOffscreenCanvasPlaceholderFrame(WebCore::PlaceholderRenderingContextIdentifier, WebCore::ImageBufferTransferHandle&&, WebCore::PlaceholderFrameIdentifier, bool originClean, bool opaque, CompletionHandler<void(bool)>&&);
     // For a transferred buffer this process owns but has no use for; it is otherwise kept until this

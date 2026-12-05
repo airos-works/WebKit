@@ -739,6 +739,11 @@ public:
     // layers that intersect the point from front to back.
     void paint(GraphicsContext&, const LayoutRect& damageRect, const LayoutSize& subpixelOffset = LayoutSize(), OptionSet<PaintBehavior> = PaintBehavior::Normal,
         RenderObject* subtreePaintRoot = nullptr, OptionSet<PaintLayerFlag> = { }, SecurityOriginPaintPolicy = SecurityOriginPaintPolicy::AnyOrigin, RegionContext* = nullptr);
+#if USE(SUMMIT)
+    // The second pass of a paint() of this layer's subtree: overlay scroll
+    // bars over what the first painted (a view transition's snapshot, #195).
+    void paintOverlayScrollbarsHaiku(GraphicsContext&, const LayoutRect& damageRect, const LayoutSize& subpixelOffset, OptionSet<PaintBehavior>, OptionSet<PaintLayerFlag>);
+#endif
     WEBCORE_EXPORT bool hitTest(const HitTestRequest&, HitTestResult&);
     bool hitTest(const HitTestRequest&, const HitTestLocation&, HitTestResult&);
 

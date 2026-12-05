@@ -48,6 +48,10 @@ namespace WebCore {
 class SpielSpeechWrapper;
 #endif
 
+#if PLATFORM(HAIKU)
+class HaikuSpeechWrapper;
+#endif
+
 enum class SpeechBoundary : uint8_t {
     SpeechWordBoundary,
     SpeechSentenceBoundary
@@ -111,6 +115,8 @@ private:
     const std::unique_ptr<GstSpeechSynthesisWrapper> m_platformSpeechWrapper;
 #elif USE(SPIEL)
     const std::unique_ptr<SpielSpeechWrapper> m_platformSpeechWrapper;
+#elif PLATFORM(HAIKU)
+    const std::unique_ptr<HaikuSpeechWrapper> m_platformSpeechWrapper;
 #endif
 };
 

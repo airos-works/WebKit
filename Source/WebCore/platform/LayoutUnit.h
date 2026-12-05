@@ -645,8 +645,12 @@ inline float roundToDevicePixel(LayoutUnit value, float pixelSnappingFactor, boo
     // This adjusts directional rounding on negative halfway values. It produces the same direction for both negative and positive values.
     // Instead of rounding negative halfway cases away from zero, we translate them to positive values before rounding.
     // It helps snapping relative negative coordinates to the same position as if they were positive absolute coordinates.
-    unsigned translateOrigin = WTF::negate(value.rawValue());
-    return (round((valueToRound + translateOrigin) * pixelSnappingFactor) / pixelSnappingFactor) - translateOrigin;
+    // The translation is a whole number of device pixels, so the result stays on the device pixel grid at a fractional
+    // pixelSnappingFactor too (translating by whole CSS pixels left negative values off the grid at 1.25x, 1.5x, 1.75x...).
+    // At an integer factor this gives the same result as before.
+    double devicePixels = valueToRound * pixelSnappingFactor;
+    double translateOrigin = std::ceil(-devicePixels);
+    return (round(devicePixels + translateOrigin) - translateOrigin) / pixelSnappingFactor;
 }
 
 inline float floorToDevicePixel(LayoutUnit value, float pixelSnappingFactor)

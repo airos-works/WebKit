@@ -446,6 +446,7 @@
 [UnsafeWrapper] std::optional<WebCore::SharedMemory::Handle> {
     [Legacy] MessageParamReply WebPage.DrawPagesForPrinting data
     [Legacy] MessageParamReply WebPage.DrawPagesForPrintingDuringDOMPrintOperation data
+    [Legacy] MessageParamReply WebPage.DrawPagesForPrintingHaiku data
     [Legacy] MessageParamReply RemoteMediaResourceLoader.DataReceived remoteData
     [Legacy] MessageParam RemoteBuffer.Copy data
     [Legacy] MessageParam RemoteQueue.WriteBuffer data
@@ -579,3 +580,24 @@
 [NeedsReview] MessageParam NetworkTransportSession.ExportKeyingMaterial label std::span<const uint8_t>
 [NeedsReview] MessageParam NetworkTransportSession.ExportKeyingMaterial context std::span<const uint8_t>
 [NeedsReview] MessageParamReply NetworkTransportSession.ExportKeyingMaterial keyingMaterial std::optional<Vector<uint8_t>>
+
+# Haiku WebUSB payloads are device-protocol bytes, never parsed as native objects.
+# WebPageProxy::usbRequest bounds the IPC payload and checks the process/frame;
+# WebUSBBrokerHaiku independently checks origin grants, lease, operation, endpoint,
+# protected classes, and all lengths before handing a span to USBHaiku::Session.
+[UnsafeWrapper, Docs='WebUSBBrokerHaiku and USBDeviceSessionHaiku enforce a 16 MiB maximum and device capabilities before native transfer'] MessageParam WebPageProxy.UsbRequest bytes Vector<uint8_t>
+[NotSentFromWebContent] MessageParamReply WebPageProxy.UsbRequest data Vector<uint8_t>
+
+# Haiku Web Bluetooth payloads are ATT attribute values, not native objects.
+# WebPageProxy::bluetoothRequest validates the process/frame and payload size;
+# WebBluetoothBrokerHaiku and GATTClient validate origin grants, connection
+# generations, discovered handles, blocklists, and lengths before native I/O.
+[UnsafeWrapper, Docs='WebBluetoothBrokerHaiku and BluetoothGATTHaiku enforce a 512-byte maximum and granted GATT capabilities before native transfer'] MessageParam WebPageProxy.BluetoothRequest bytes Vector<uint8_t>
+[NotSentFromWebContent] MessageParamReply WebPageProxy.BluetoothRequest data Vector<uint8_t>
+[NotSentFromWebContent] StructureParam WebKit::WebExtensionWebRequestGateResultHaiku.surrogate std::optional<std::pair<String, Vector<uint8_t>>>
+
+# Firefox's StreamFilter (#383): response body bytes an extension wrote, passed
+# on to the page as body bytes only (NetworkStreamFilterChainHaiku::write checks
+# the filter belongs to the sending process); never parsed in the network process.
+[UnsafeWrapper, Docs='NetworkStreamFilterChainHaiku forwards the bytes to the page unparsed and only for filters the sending WebProcess owns'] MessageParam NetworkConnectionToWebProcess.StreamFilterWriteHaiku data IPC::SharedBufferReference
+[NotSentFromWebContent] MessageParam NetworkProcessConnection.StreamFilterEventHaiku data IPC::SharedBufferReference

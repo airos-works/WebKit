@@ -28,6 +28,10 @@
 #include "config.h"
 #include "TextFieldAdwaita.h"
 
+#if PLATFORM(HAIKU) && USE(SKIA)
+#include "ControlLookHaiku.h"
+#endif
+
 #include "GraphicsContextStateSaver.h"
 
 #if USE(THEME_ADWAITA)
@@ -40,8 +44,15 @@ TextFieldAdwaita::TextFieldAdwaita(ControlPart& part, ControlFactoryAdwaita& con
 {
 }
 
-void TextFieldAdwaita::draw(GraphicsContext& graphicsContext, const FloatRoundedRect& borderRect, float /*deviceScaleFactor*/, const ControlStyle& style)
+void TextFieldAdwaita::draw(GraphicsContext& graphicsContext, const FloatRoundedRect& borderRect, float deviceScaleFactor, const ControlStyle& style)
 {
+#if PLATFORM(HAIKU) && USE(SKIA)
+    // As Haiku applications draw a text control (#114).
+    if (paintControlLookHaiku(graphicsContext, ControlLookPartHaiku::TextField, borderRect.rect(), deviceScaleFactor, style))
+        return;
+#else
+    UNUSED_PARAM(deviceScaleFactor);
+#endif
     GraphicsContextStateSaver stateSaver(graphicsContext);
 
     SRGBA<uint8_t> textFieldBackgroundColor;

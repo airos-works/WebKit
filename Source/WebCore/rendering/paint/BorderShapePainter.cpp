@@ -242,7 +242,7 @@ FloatRoundedRect BorderShapePainter::deprecatedPixelSnappedRoundedRect(float dev
 
 FloatRoundedRect BorderShapePainter::deprecatedPixelSnappedInnerRoundedRect(float deviceScaleFactor) const
 {
-    return m_innerEdgeRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor);
+    return snappedInnerShapeRect(deviceScaleFactor);
 }
 
 FloatRect BorderShapePainter::snappedOuterRect(float deviceScaleFactor) const
@@ -252,7 +252,7 @@ FloatRect BorderShapePainter::snappedOuterRect(float deviceScaleFactor) const
 
 FloatRect BorderShapePainter::snappedInnerRect(float deviceScaleFactor) const
 {
-    return snapRectToDevicePixels(innerEdgeRect(), deviceScaleFactor);
+    return snappedInnerShapeRect(deviceScaleFactor).rect();
 }
 
 bool BorderShapePainter::innerShapeContains(const LayoutRect& rect) const
@@ -660,7 +660,7 @@ Path BorderShapePainter::pathForInnerShape(float deviceScaleFactor) const
     }
 
     auto outerSnapped = m_borderRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor);
-    auto innerSnapped = m_innerEdgeRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor);
+    auto innerSnapped = snappedInnerShapeRect(deviceScaleFactor);
     if (hasNonRoundCornerShape())
         return pathForInnerCornerShape(outerSnapped, innerSnapped, snappedOffsetReferenceRect(deviceScaleFactor));
 
@@ -690,7 +690,7 @@ void BorderShapePainter::addInnerShapeToPath(Path& path, float deviceScaleFactor
     }
 
     auto outerSnapped = m_borderRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor);
-    auto innerSnapped = m_innerEdgeRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor);
+    auto innerSnapped = snappedInnerShapeRect(deviceScaleFactor);
     if (hasNonRoundCornerShape()) {
         path.addPath(pathForInnerCornerShape(outerSnapped, innerSnapped, snappedOffsetReferenceRect(deviceScaleFactor)), AffineTransform());
         return;
@@ -719,7 +719,7 @@ std::optional<Path> BorderShapePainter::pathForBorderArea(float deviceScaleFacto
     }
 
     auto outerSnapped = m_borderRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor);
-    auto innerSnapped = m_innerEdgeRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor);
+    auto innerSnapped = snappedInnerShapeRect(deviceScaleFactor);
 
     ASSERT(innerSnapped.isRenderable());
 
@@ -756,7 +756,7 @@ void BorderShapePainter::clipToInnerShape(GraphicsContext& context, float device
     }
 
     auto outerSnapped = m_borderRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor);
-    auto innerSnapped = m_innerEdgeRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor);
+    auto innerSnapped = snappedInnerShapeRect(deviceScaleFactor);
     if (hasNonRoundCornerShape()) {
         context.clipPath(pathForInnerCornerShape(outerSnapped, innerSnapped, snappedOffsetReferenceRect(deviceScaleFactor)));
         return;
@@ -799,7 +799,7 @@ void BorderShapePainter::clipOutInnerShape(GraphicsContext& context, float devic
     }
 
     auto outerSnapped = m_borderRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor);
-    auto innerSnapped = m_innerEdgeRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor);
+    auto innerSnapped = snappedInnerShapeRect(deviceScaleFactor);
     if (innerSnapped.isEmpty())
         return;
 
@@ -844,7 +844,7 @@ void BorderShapePainter::fillInnerShape(GraphicsContext& context, const Color& c
     }
 
     auto outerSnapped = m_borderRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor);
-    auto innerSnapped = m_innerEdgeRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor);
+    auto innerSnapped = snappedInnerShapeRect(deviceScaleFactor);
     if (hasNonRoundCornerShape()) {
         context.setFillColor(color);
         context.fillPath(pathForInnerCornerShape(outerSnapped, innerSnapped, snappedOffsetReferenceRect(deviceScaleFactor)));
@@ -927,6 +927,52 @@ LayoutRoundedRect BorderShapePainter::computeInnerEdgeRoundedRect(const LayoutRo
     }
 
     return innerEdgeRect;
+}
+
+std::optional<float> BorderShapePainter::wholeDevicePixelWidth(float width, float deviceScaleFactor)
+{
+    // At an integer scale snapping each edge on its own already keeps such a width.
+    if (deviceScaleFactor == std::floor(deviceScaleFactor))
+        return std::nullopt;
+    // Within a layout unit of whole device pixels: a width snapped to device pixels (as border
+    // widths are), less what LayoutUnit's 1/64 px precision took from it.
+    float devicePixels = width * deviceScaleFactor;
+    float rounded = std::round(devicePixels);
+    if (std::abs(devicePixels - rounded) > deviceScaleFactor / kFixedPointDenominator)
+        return std::nullopt;
+    return rounded / deviceScaleFactor;
+}
+
+FloatRoundedRect BorderShapePainter::snappedInnerShapeRect(float deviceScaleFactor) const
+{
+    // The inner rect snapped to device pixels, for painting and clipping the border. Its edges
+    // are snapped one by one, except where an inset is whole device pixels at a fractional scale:
+    // that edge is the snapped outer edge moved by the inset. Such a width (1px at 175% is 1/1.75
+    // = 0.5714 px) is not a whole number of layout units (36/64 = 0.5625 px, 0.984 device px), so
+    // snapped on their own, outer and inner edges near a half pixel round to the same pixel and
+    // the even-odd border fill loses that side (or a side gets two pixels).
+    auto innerSnapped = m_innerEdgeRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor);
+    auto outerRect = m_borderRect.pixelSnappedRoundedRectForPainting(deviceScaleFactor).rect();
+    auto innerRect = innerSnapped.rect();
+    float left = innerRect.x();
+    float top = innerRect.y();
+    float right = innerRect.maxX();
+    float bottom = innerRect.maxY();
+    if (auto width = wholeDevicePixelWidth(m_borderWidths.left().toFloat(), deviceScaleFactor))
+        left = outerRect.x() + *width;
+    if (auto width = wholeDevicePixelWidth(m_borderWidths.top().toFloat(), deviceScaleFactor))
+        top = outerRect.y() + *width;
+    if (auto width = wholeDevicePixelWidth(m_borderWidths.right().toFloat(), deviceScaleFactor))
+        right = outerRect.maxX() - *width;
+    if (auto width = wholeDevicePixelWidth(m_borderWidths.bottom().toFloat(), deviceScaleFactor))
+        bottom = outerRect.maxY() - *width;
+    FloatRect adjusted { left, top, std::max(0.0f, right - left), std::max(0.0f, bottom - top) };
+    if (adjusted == innerRect)
+        return innerSnapped;
+    innerSnapped.setRect(adjusted);
+    if (!innerSnapped.isRenderable())
+        innerSnapped.adjustRadii();
+    return innerSnapped;
 }
 
 } // namespace Paint

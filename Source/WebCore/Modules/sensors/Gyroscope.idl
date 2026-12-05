@@ -1,0 +1,15 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// https://w3c.github.io/gyroscope/#gyroscope-interface
+[
+    ActiveDOMObject,
+    Conditional=GENERIC_SENSORS,
+    EnabledBySetting=GenericSensorAPIEnabled,
+    Exposed=Window,
+    SecureContext
+] interface Gyroscope : Sensor {
+    [CallWith=CurrentScriptExecutionContext] constructor(optional GyroscopeSensorOptions sensorOptions = {});
+    readonly attribute double? x;
+    readonly attribute double? y;
+    readonly attribute double? z;
+};

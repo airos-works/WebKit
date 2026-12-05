@@ -187,22 +187,19 @@ RTCError JsepTransportController::SetLocalDescription_n(
     const SessionDescription* local_desc,
     const SessionDescription* remote_desc) {
   // Per RFC 8445 Section 6.1.1, the ICE role must remain fixed for the ICE
-  // session unless an ICE restart occurs. Set the role based on the initial
-  // SetLocalDescription (controlling for offer, controlled for answer).
-  // Subsequent descriptions (e.g. renegotiation without ICE restart) must not
-  // modify the existing role. When an ICE restart occurs, re-evaluate the role
-  // for the new ICE session.
+  // session. Set the role based on the initial SetLocalDescription
+  // (controlling for offer, controlled for answer).
   // Note that ApplyDescription_n() will call DetermineIceRole() which handles
   // special cases such as when the remote endpoint uses ICE-Lite.
-  if (config_.redetermine_role_on_ice_restart && HasIceRestart_n(local_desc)) {
-    ice_role_initialized_ = false;
-  }
-
-  if (!ice_role_initialized_) {
+  // WEBRTC_WEBKIT_BUILD change (Summit): the initial role is selected until the
+  // first answer is applied, so a rolled-back offer does not fix it. Once
+  // negotiated, new offers and ICE restarts by either peer retain the role,
+  // including any role conflict result (ICEbis; RTCIceTransport.role in WPT),
+  // so redetermine_role_on_ice_restart is not applied here.
+  if (!has_negotiated_ice_role_) {
     ice_role_initialized_ = true;
-    const IceRole role =
-        (type == SdpType::kOffer) ? ICEROLE_CONTROLLING : ICEROLE_CONTROLLED;
-    SetIceRole_n(role);
+    SetIceRole_n(type == SdpType::kOffer ? ICEROLE_CONTROLLING
+                                        : ICEROLE_CONTROLLED);
   }
   return ApplyDescription_n(/*local=*/true, type, local_desc, remote_desc);
 }
@@ -933,6 +930,10 @@ RTCError JsepTransportController::ApplyDescription_n(
           << "Failed to apply the description for m= section with mid='"
           << content_info.mid() << "': " << error.message());
     }
+  }
+  if (!has_negotiated_ice_role_ &&
+      (type == SdpType::kAnswer || type == SdpType::kPrAnswer)) {
+    has_negotiated_ice_role_ = !GetDtlsTransports().empty();
   }
   if (type == SdpType::kAnswer) {
     transports_.CommitTransports();

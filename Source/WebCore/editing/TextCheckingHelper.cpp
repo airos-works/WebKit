@@ -74,7 +74,7 @@ static void findGrammaticalErrors(TextCheckerClient& client, StringView text, Ve
     }
 }
 
-static void findMisspellings(TextCheckerClient& client, StringView text, Vector<TextCheckingResult>& results)
+static void findMisspellings(TextCheckerClient& client, StringView text, Node* node, Vector<TextCheckingResult>& results)
 {
     UBreakIterator* iterator = wordBreakIterator(text);
     if (!iterator)
@@ -87,7 +87,7 @@ static void findMisspellings(TextCheckerClient& client, StringView text, Vector<
         int wordLength = wordEnd - wordStart;
         int misspellingLocation = -1;
         int misspellingLength = 0;
-        client.checkSpellingOfString(text.substring(wordStart, wordLength), &misspellingLocation, &misspellingLength);
+        client.checkSpellingOfStringForNode(text.substring(wordStart, wordLength), node, &misspellingLocation, &misspellingLength);
 
         if (misspellingLength > 0) {
             ASSERT(misspellingLocation >= 0);
@@ -245,7 +245,8 @@ auto TextCheckingHelper::findMisspelledWords(Operation operation) const -> std::
 
         int misspellingLocation = -1;
         int misspellingLength = 0;
-        protect(m_client)->textChecker()->checkSpellingOfString(text, &misspellingLocation, &misspellingLength);
+        auto chunkStart = resolveCharacterRange(m_range, CharacterRange(currentChunkOffset, 0)).start;
+        protect(m_client)->textChecker()->checkSpellingOfStringForNode(text, chunkStart.container.ptr(), &misspellingLocation, &misspellingLength);
 
         int textLength = text.length();
 
@@ -341,7 +342,7 @@ auto TextCheckingHelper::findFirstMisspelledWordOrUngrammaticalPhrase(bool check
                 VisibleSelection currentSelection;
                 if (RefPtr frame = paragraphRange.start.document().frame())
                     currentSelection = frame->selection().selection();
-                checkTextOfParagraph(*protect(m_client)->textChecker(), paragraphString, checkingTypes, results, currentSelection);
+                checkTextOfParagraph(*protect(m_client)->textChecker(), paragraphString, checkingTypes, results, currentSelection, paragraphRange.start.container.ptr());
 
                 for (auto& result : borrow(results)) {
                     if (result.type == TextCheckingType::Spelling && result.range.location >= currentStartOffset && result.range.location + result.range.length <= currentEndOffset) {
@@ -522,7 +523,7 @@ TextCheckingGuesses TextCheckingHelper::guessesForMisspelledWordOrUngrammaticalP
     if (RefPtr frame = m_range.start.document().frame())
         currentSelection = frame->selection().selection();
     CheckedRef client = m_client;
-    checkTextOfParagraph(*client->textChecker(), paragraph.text(), checkingTypes, results, currentSelection);
+    checkTextOfParagraph(*client->textChecker(), paragraph.text(), checkingTypes, results, currentSelection, paragraph.paragraphRange().start.container.ptr());
 
     for (auto& result : borrow(results)) {
         if (result.type == TextCheckingType::Spelling && paragraph.checkingRangeMatches(result.range)) {
@@ -570,16 +571,18 @@ bool TextCheckingHelper::unifiedTextCheckerEnabled() const
     return WebCore::unifiedTextCheckerEnabled(m_range.start.document().frame());
 }
 
-void checkTextOfParagraph(TextCheckerClient& client, StringView text, OptionSet<TextCheckingType> checkingTypes, Vector<TextCheckingResult>& results, const VisibleSelection& currentSelection)
+void checkTextOfParagraph(TextCheckerClient& client, StringView text, OptionSet<TextCheckingType> checkingTypes, Vector<TextCheckingResult>& results, const VisibleSelection& currentSelection, Node* node)
 {
 #if USE(UNIFIED_TEXT_CHECKING)
+    UNUSED_PARAM(node);
     results = client.checkTextOfParagraph(text, checkingTypes, currentSelection);
 #else
-    UNUSED_PARAM(currentSelection);
+    if (!node)
+        node = currentSelection.start().containerNode();
 
     Vector<TextCheckingResult> misspellings;
     if (checkingTypes.contains(TextCheckingType::Spelling))
-        findMisspellings(client, text, misspellings);
+        findMisspellings(client, text, node, misspellings);
 
     // Look for grammatical errors that occur before the first misspelling.
     Vector<TextCheckingResult> grammaticalErrors;

@@ -29,6 +29,53 @@ if (NOT TARGET SQLite3::SQLite3) # CMake < 4.3
     add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
 endif ()
 
+# Summit on WPE: Summit for Android (ANDROID) and Summit for Linux
+# (SUMMIT_LINUX, tools/linux/build-engine.sh: WPE under Summit's GNOME and KDE
+# interfaces). Both get Summit's engine work (USE(SUMMIT)), its WebExtensions
+# and libwebrtc, as the Haiku port has them.
+option(SUMMIT_LINUX "Build Summit's engine for Linux" OFF)
+if (ANDROID OR SUMMIT_LINUX)
+    set(SUMMIT_WPE ON)
+else ()
+    set(SUMMIT_WPE OFF)
+endif ()
+
+# Summit for Android: profile-guided optimization with Clang (as air/OS's
+# engine has with GCC, SUMMIT_PROFILE_USE in OptionsHaiku.cmake).
+# SUMMIT_ANDROID_PGO_GENERATE builds an instrumented engine whose processes
+# write their counters every 10 seconds (WTF::initialize); SUMMIT_ANDROID_PGO_USE
+# is the .profdata `llvm-profdata merge` made of them.
+if (ANDROID)
+    option(SUMMIT_ANDROID_PGO_GENERATE "Instrument the engine for profile-guided optimization" OFF)
+    set(SUMMIT_ANDROID_PGO_USE "" CACHE FILEPATH "Optimize with this .profdata")
+    if (SUMMIT_ANDROID_PGO_GENERATE)
+        # Indirect-call targets are profiled, so the optimized build turns
+        # hot indirect and virtual calls into checked direct ones (Speedometer
+        # 3.1 +4 %, summit#308); memcpy/memset sizes are not. Train with one GC
+        # marker (JSC_numberOfGCMarkers=1 in files/summit.env): with sizes
+        # profiled too and eight markers, JSC's GC helpers and the main thread
+        # once looped in __llvm_profile_instrument_target during Speedometer.
+        add_compile_options(-fprofile-generate "SHELL:-mllvm -pgo-instr-memop=false")
+        add_compile_definitions(SUMMIT_PGO_GENERATE)
+        add_link_options(-fprofile-generate)
+    elseif (SUMMIT_ANDROID_PGO_USE)
+        add_compile_options(-fprofile-use=${SUMMIT_ANDROID_PGO_USE} -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin)
+    endif ()
+endif ()
+if (SUMMIT_LINUX)
+    # OpenSSL (WebCrypto, WebTransport's QUIC TLS) is linked in statically
+    # (tools/linux/build-deps.sh) and stays private to the engine: the system's
+    # libssl may be loaded beside it.
+    add_link_options("LINKER:--exclude-libs,libssl.a:libcrypto.a")
+endif ()
+if (SUMMIT_WPE)
+    # Calls inside libWPEWebKit (WTF, JavaScriptCore and WebCore in one
+    # library) to its exported functions go straight to them, not through
+    # the PLT, as air/OS's engine links (OptionsHaiku.cmake: Speedometer +40%
+    # there). Nothing interposes the engine's functions in Summit.
+    add_link_options(-Wl,-Bsymbolic-functions)
+endif ()
+
 if (ANDROID)
     find_package(Android REQUIRED COMPONENTS Android Log)
     find_package(Intl REQUIRED)
@@ -194,7 +241,32 @@ WEBKIT_OPTION_DEPEND(ENABLE_WEBXR ENABLE_GAMEPAD)
 
 include(GStreamerDependencies)
 
+# Summit for Android: the device's motion sensors, as on air/OS
+# (Source/WebKit/UIProcess/Sensors/android).
+if (SUMMIT_WPE)
+    # WebRTC through libwebrtc, as on air/OS (Source/ThirdParty/libwebrtc:
+    # SUMMIT_WEBRTC_POSIX).
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEB_RTC PRIVATE ON)
+endif ()
+if (ANDROID)
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_DEVICE_ORIENTATION PRIVATE ON)
+    WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_GENERIC_SENSORS PRIVATE ON)
+endif ()
+
 WEBKIT_OPTION_END()
+
+# Summit's engine (#if USE(SUMMIT)): on Android and Linux, WPE is Summit, with
+# the web behaviour, layout and paint work of the Haiku port (OptionsHaiku.cmake).
+if (SUMMIT_WPE)
+    SET_AND_EXPOSE_TO_BUILD(USE_SUMMIT ON)
+endif ()
+
+# Summit: on Android and Linux, WebExtensions are Summit's implementation,
+# shared with the Haiku port (Source/WebKit/SummitExtensions.cmake).
+if (SUMMIT_WPE AND ENABLE_WK_WEB_EXTENSIONS)
+    SET_AND_EXPOSE_TO_BUILD(USE_SUMMIT_EXTENSIONS ON)
+    add_definitions(-DENABLE_WK_WEB_EXTENSIONS_OFFSCREEN=1)
+endif ()
 
 find_package(GI)
 if (ENABLE_INTROSPECTION AND NOT GI_FOUND)

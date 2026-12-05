@@ -29,6 +29,7 @@
 
 #include "ResourceUsageData.h"
 #include <array>
+#include <atomic>
 #include <functional>
 #include <wtf/Condition.h>
 #include <wtf/HashMap.h>
@@ -88,11 +89,22 @@ private:
     // They should ensure their use of the VM is thread safe.
     JSC::VM* m_vm { nullptr };
 
+#if OS(HAIKU)
+    // Only the collector thread owns the counters. Observer changes happen on
+    // the main thread and may overlap a collection already in progress.
+    std::atomic<bool> m_resetCPUSample { true };
+    int64_t m_previousSampleTime { 0 };
+    int64_t m_previousTeamCPUTime { 0 };
+    HashMap<int32_t, int64_t> m_previousThreadCPUTimes;
+#endif
+
 #if ENABLE(SAMPLING_PROFILER)
 #if OS(DARWIN)
     mach_port_t m_samplingProfilerMachThread { MACH_PORT_NULL };
 #elif OS(LINUX)
     pid_t m_samplingProfilerThreadID { 0 };
+#elif OS(HAIKU)
+    std::atomic<pid_t> m_samplingProfilerThreadID { 0 };
 #endif
 #endif
 

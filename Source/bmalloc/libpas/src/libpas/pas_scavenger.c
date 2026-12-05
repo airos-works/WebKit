@@ -71,6 +71,13 @@ double pas_scavenger_period_in_milliseconds = 100.;
 #endif
 #if PAS_PLATFORM(MAC)
 uint64_t pas_scavenger_max_epoch_delta = 600ll * 1000ll * 1000ll;
+#elif PAS_OS(ANDROID)
+/* Linux returns decommitted pages with MADV_DONTNEED, so reusing one costs a page fault and a
+   zero fill. With 300 ms the web process's main thread took ~190,000 such faults per 30 s of
+   Speedometer 3.1 on a Snapdragon 8+ Gen 1, 5 % of its time in the kernel; 10 s cut them by 80 %
+   and raised the score 1.4 % (summit#308). Memory pressure still returns every empty page at once:
+   pas_scavenger_run_synchronously_now() does not look at the epoch. */
+uint64_t pas_scavenger_max_epoch_delta = 10ll * 1000ll * 1000ll * 1000ll;
 #else
 uint64_t pas_scavenger_max_epoch_delta = 300ll * 1000ll * 1000ll;
 #endif

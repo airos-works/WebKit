@@ -56,6 +56,9 @@
 #include "WebPageInspectorController.h"
 #include "WebPageMessages.h"
 #include "WebPageProxy.h"
+#if ENABLE(WEB_BLUETOOTH)
+#include "PageClient.h"
+#endif
 #include "WebPageProxyMessages.h"
 #include "WebPasteboardProxy.h"
 #include "WebProcessMessages.h"
@@ -609,6 +612,12 @@ void WebFrameProxy::collapseSelection()
 
 void WebFrameProxy::disconnect()
 {
+#if ENABLE(WEB_BLUETOOTH)
+    if (RefPtr page = m_page.get()) {
+        if (auto* client = page->pageClient())
+            client->bluetoothFrameDisconnected();
+    }
+#endif
     if (RefPtr parentFrame = m_parentFrame.get()) {
 #if ENABLE(WEBDRIVER_BIDI)
         if (RefPtr page = m_page.get()) {

@@ -121,16 +121,6 @@ ForcedDisplayIsMonochromeAccessibilityValue:
   refinedType: ForcedAccessibilityValue
   defaultValue: ForcedAccessibilityValue::System
 
-ForcedPrefersContrastAccessibilityValue:
-  type: uint32_t
-  refinedType: ForcedAccessibilityValue
-  defaultValue: ForcedAccessibilityValue::System
-
-ForcedPrefersReducedMotionAccessibilityValue:
-  type: uint32_t
-  refinedType: ForcedAccessibilityValue
-  defaultValue: ForcedAccessibilityValue::System
-
 ForcedSupportsHighDynamicRangeValue:
   type: uint32_t
   refinedType: ForcedAccessibilityValue

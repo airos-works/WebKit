@@ -304,6 +304,10 @@ private:
     SearchResults m_searchResults;
     const std::unique_ptr<RevalidateStyleAttributeTask> m_revalidateStyleAttrTask;
     RefPtr<Node> m_nodeToFocus;
+#if USE(SUMMIT)
+    // This session turned accessibility on (buildObjectForAccessibilityProperties).
+    bool m_enabledAccessibility { false };
+#endif
     RefPtr<Node> m_mousedOverNode;
     RefPtr<Node> m_inspectedNode;
     std::unique_ptr<InspectorOverlay::Highlight::Config> m_inspectModeHighlightConfig;

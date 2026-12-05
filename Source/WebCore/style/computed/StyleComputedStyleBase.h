@@ -516,6 +516,8 @@ public:
 
     inline bool hasDisplayAffectedByAnimations() const;
     inline void setHasDisplayAffectedByAnimations();
+    inline bool hasBackdropRootAnimation() const;
+    inline void setHasBackdropRootAnimation();
 
     inline bool transformStyleForcedToFlat() const;
     inline void setTransformStyleForcedToFlat(bool);

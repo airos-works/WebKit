@@ -35,6 +35,19 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/StringToIntegerConversion.h>
 
+#if ENABLE(DAMAGE_TRACKING)
+#include "Damage.h"
+#endif
+
+#if USE(SKIA)
+#include "SkiaRecordingResult.h"
+#endif
+
+#if USE(SUMMIT)
+#include <cstdio>
+#include <cstdlib>
+#endif
+
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(CoordinatedBackingStoreProxy);
@@ -134,14 +147,31 @@ void CoordinatedBackingStoreProxy::setAffectedByTransformAnimation(bool affected
     }
 }
 
+#if ENABLE(DAMAGE_TRACKING)
+OptionSet<CoordinatedBackingStoreProxy::UpdateResult> CoordinatedBackingStoreProxy::updateIfNeeded(const IntRect& unscaledVisibleRect, const FloatSize& unscaledSize, const FloatRect& unscaledViewportRect, float contentsScale, bool contentsOpaque, bool shouldCreateAndDestroyTiles, const Vector<IntRect, 1>& dirtyRegion, Damage& damage, CoordinatedPlatformLayer& layer)
+#else
 OptionSet<CoordinatedBackingStoreProxy::UpdateResult> CoordinatedBackingStoreProxy::updateIfNeeded(const IntRect& unscaledVisibleRect, const FloatSize& unscaledSize, const FloatRect& unscaledViewportRect, float contentsScale, bool contentsOpaque, bool shouldCreateAndDestroyTiles, const Vector<IntRect, 1>& dirtyRegion, CoordinatedPlatformLayer& layer)
+#endif
 {
     assertIsMainThread();
     ASSERT(layer.owner());
     Vector<uint32_t> tilesToCreate;
     Vector<uint32_t> tilesToRemove;
-    if (shouldCreateAndDestroyTiles)
-        createOrDestroyTiles(layer, unscaledVisibleRect, IntRect { { }, IntSize(unscaledSize) }, enclosingIntRect(unscaledViewportRect).size(), contentsScale, layer.maxTextureSize(), tilesToCreate, tilesToRemove);
+#if USE(SUMMIT)
+    // Rounded up: a layer 65.5 CSS pixels tall is 131 device pixels at 2x,
+    // and truncating left its last row without tiles, so never painted
+    // (a box shadow's last row in the view transition tests, #195).
+    IntSize unscaledContentsSize = expandedIntSize(unscaledSize);
+#else
+    IntSize unscaledContentsSize(unscaledSize);
+#endif
+    if (shouldCreateAndDestroyTiles) {
+#if ENABLE(DAMAGE_TRACKING)
+        createOrDestroyTiles(layer, unscaledVisibleRect, IntRect { { }, unscaledContentsSize }, enclosingIntRect(unscaledViewportRect).size(), contentsScale, layer.maxTextureSize(), damage, tilesToCreate, tilesToRemove);
+#else
+        createOrDestroyTiles(layer, unscaledVisibleRect, IntRect { { }, unscaledContentsSize }, enclosingIntRect(unscaledViewportRect).size(), contentsScale, layer.maxTextureSize(), tilesToCreate, tilesToRemove);
+#endif
+    }
 
     if (m_animatedBackingStoreClient)
         m_animatedBackingStoreClient->update(layer.owner(), unscaledViewportRect, m_coverRect, unscaledSize, contentsScale);
@@ -153,6 +183,69 @@ OptionSet<CoordinatedBackingStoreProxy::UpdateResult> CoordinatedBackingStorePro
     if (m_pendingTileCreation)
         result.add(UpdateResult::TilesPending);
 
+#if USE(SUMMIT)
+    static bool traceTileCoverage = [] {
+        const char* value = std::getenv("SUMMIT_TILE_COVERAGE_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    if (traceTileCoverage && unscaledSize.height() > 1000)
+        std::fprintf(stderr, "Summit tile coverage: layer=%p size=%.0fx%.0f visible=%d,%d,%d,%d cover=%d,%d,%d,%d tiles=%u create=%u remove=%u pending=%d refresh=%d\n",
+            &layer, unscaledSize.width(), unscaledSize.height(), unscaledVisibleRect.x(), unscaledVisibleRect.y(),
+            unscaledVisibleRect.width(), unscaledVisibleRect.height(), m_coverRect.x(), m_coverRect.y(),
+            m_coverRect.width(), m_coverRect.height(), static_cast<unsigned>(m_tiles.size()),
+            static_cast<unsigned>(tilesToCreate.size()), static_cast<unsigned>(tilesToRemove.size()),
+            m_pendingTileCreation, shouldCreateAndDestroyTiles);
+#endif
+
+#if USE(SKIA) && PLATFORM(HAIKU)
+    // Only a tile in view holds up the composition of the page's
+    // rendering update, and with it the next requestAnimationFrame:
+    // pages that scroll themselves (Lenis, GSAP) jumped hundreds of
+    // pixels at once while 50 tiles ahead of the scroll were painted
+    // (getartcraft.com, 250 ms). The others are painted at a distance
+    // from the view (CoordinatedTileManager), and the compositor takes
+    // them once they are painted. SUMMIT_TILES_AHEAD_HOLD_UPDATE=1 waits
+    // for all.
+    static const bool tilesAheadHoldUpdate = [] {
+        const char* value = getenv("SUMMIT_TILES_AHEAD_HOLD_UPDATE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    // So nothing slows down the repaints of tiles out of view, and the
+    // painting threads take them only when no tile in view is waiting. A
+    // page that repaints part of a large layer in every frame (a 3D view
+    // and its controls on virtualhifi.com, with a window large enough
+    // that the tiles in view kept the painters busy) queued a repaint of
+    // each dirty tile out of view per frame faster than any was painted,
+    // and the compositor keeps a tile's updates until all are painted:
+    // the web process grew by 1 GB a second until the machine's memory
+    // was gone. A tile out of view is repainted again only once its last
+    // repaint is painted; until then it stays dirty, and the layer asks
+    // for another update. SUMMIT_TILES_AHEAD_BACKPRESSURE=0 turns this off.
+    static const bool tilesAheadBackpressure = [] {
+        const char* value = getenv("SUMMIT_TILES_AHEAD_BACKPRESSURE");
+        return !value || value[0] != '0' || value[1];
+    }();
+    auto holdsRenderingUpdate = [&](const Tile& tile) {
+        return tilesAheadHoldUpdate || tile.rect.intersects(m_visibleRect);
+    };
+    auto isStillPaintingAhead = [&](const Tile& tile) {
+        if (!tilesAheadBackpressure || holdsRenderingUpdate(tile) || !tile.paintingAheadHaiku)
+            return false;
+        auto state = tile.paintingAheadHaiku->paintingState();
+        return state != CoordinatedTileBuffer::PaintingState::Complete && state != CoordinatedTileBuffer::PaintingState::Cancelled;
+    };
+    // How far a tile out of view is from it, in tiles, as createOrDestroyTiles() orders their creation:
+    // the painting threads take the tiles in view first, then the nearest.
+    IntPoint visibleCenterPosition = tilePositionForPoint(m_visibleRect.center());
+    auto paintingDistance = [&](const Tile& tile) -> unsigned {
+        if (holdsRenderingUpdate(tile))
+            return 0;
+        auto tilePosition = tilePositionForPoint(tile.rect.location());
+        return std::max(1, std::max(std::abs(visibleCenterPosition.y() - tilePosition.y()), std::abs(visibleCenterPosition.x() - tilePosition.x())));
+    };
+    bool tilesWaitForPainting = false;
+#endif
+
     auto& tileManager = layer.tileManager();
 
     IntRect tileDirtyRectUnion;
@@ -160,6 +253,12 @@ OptionSet<CoordinatedBackingStoreProxy::UpdateResult> CoordinatedBackingStorePro
     HashMap<uint32_t, bool> tilesToUpdateVisibility;
     for (auto& tile : m_tiles.values()) {
         if (tile.isDirty()) {
+#if USE(SKIA) && PLATFORM(HAIKU)
+            if (isStillPaintingAhead(tile)) {
+                tilesWaitForPainting = true;
+                continue;
+            }
+#endif
             tileDirtyRectUnion.unite(tile.dirtyRect);
             ++dirtyTilesCount;
         }
@@ -169,15 +268,33 @@ OptionSet<CoordinatedBackingStoreProxy::UpdateResult> CoordinatedBackingStorePro
     if (dirtyTilesCount) {
         WTFBeginSignpost(this, UpdateTiles, "dirty tiles: %u", dirtyTilesCount);
 
+#if USE(SKIA)
+        // Record only once the whole layer.
+        auto recording = tileManager.record(*layer.owner(), tileDirtyRectUnion, contentsOpaque, contentsScale, dirtyTilesCount);
+#endif
+
         unsigned dirtyTileIndex = 0;
         for (auto& tile : m_tiles.values()) {
             if (!tile.isDirty())
                 continue;
+#if USE(SKIA) && PLATFORM(HAIKU)
+            if (isStillPaintingAhead(tile))
+                continue;
+#endif
 
             WTFBeginSignpost(this, UpdateTile, "%u/%u, id: %d, rect: %ix%i+%i+%i, dirty: %ix%i+%i+%i", ++dirtyTileIndex, dirtyTilesCount, tile.id,
                 tile.rect.x(), tile.rect.y(), tile.rect.width(), tile.rect.height(), tile.dirtyRect.x(), tile.dirtyRect.y(), tile.dirtyRect.width(), tile.dirtyRect.height());
 
+#if USE(SKIA) && PLATFORM(HAIKU)
+            // A tile in view is painted at distance 0: the composition of the rendering update waits for it.
+            const unsigned distance = paintingDistance(tile);
+            auto buffer = tileManager.scheduleReplay(*layer.owner(), recording, tile.rect, tile.dirtyRect, distance, false);
+            tile.paintingAheadHaiku = distance ? RefPtr { buffer.ptr() } : nullptr;
+#elif USE(SKIA)
+            auto buffer = tileManager.scheduleReplay(*layer.owner(), recording, tile.rect, tile.dirtyRect, 0, false);
+#else
             auto buffer = tileManager.schedulePaint(*layer.owner(), tile.dirtyRect, contentsOpaque, contentsScale);
+#endif
 
             IntRect updateRect(tile.dirtyRect);
             updateRect.move(-tile.rect.x(), -tile.rect.y());
@@ -197,6 +314,12 @@ OptionSet<CoordinatedBackingStoreProxy::UpdateResult> CoordinatedBackingStorePro
 
 #if !HAVE(OS_SIGNPOST) && !USE(SYSPROF_CAPTURE) && !USE(ATRACE_CAPTURE)
     UNUSED_VARIABLE(dirtyTilesCount);
+#endif
+#if USE(SKIA) && PLATFORM(HAIKU)
+    // Dirty tiles left for their last repaint to be painted get another
+    // update, even if nothing else changes in the layer.
+    if (tilesWaitForPainting)
+        result.add(UpdateResult::TilesPending);
 #endif
 
     if (tilesToCreate.isEmpty() && tilesToUpdate.isEmpty() && tilesToRemove.isEmpty() && tilesToUpdateVisibility.isEmpty())
@@ -233,7 +356,11 @@ void CoordinatedBackingStoreProxy::invalidateRegion(const Vector<IntRect, 1>& di
     }
 }
 
+#if ENABLE(DAMAGE_TRACKING)
+void CoordinatedBackingStoreProxy::createOrDestroyTiles(CoordinatedPlatformLayer& layer, const IntRect& unscaledVisibleRect, const IntRect& unscaledContentsRect, const IntSize& unscaledViewportSize, float contentsScale, int maxTextureSize, Damage& damage, Vector<uint32_t>& tilesToCreate, Vector<uint32_t>& tilesToRemove)
+#else
 void CoordinatedBackingStoreProxy::createOrDestroyTiles(CoordinatedPlatformLayer& layer, const IntRect& unscaledVisibleRect, const IntRect& unscaledContentsRect, const IntSize& unscaledViewportSize, float contentsScale, int maxTextureSize, Vector<uint32_t>& tilesToCreate, Vector<uint32_t>& tilesToRemove)
+#endif
 {
     UNUSED_PARAM(layer);
 
@@ -245,6 +372,9 @@ void CoordinatedBackingStoreProxy::createOrDestroyTiles(CoordinatedPlatformLayer
     IntRect visibleRect = mapFromContents(unscaledVisibleRect);
     bool contentsRectChanged = contentsScaleChanged || m_contentsRect != contentsRect;
     bool geometryChanged = contentsRectChanged || m_visibleRect != visibleRect || m_coverAreaMultiplier != coverAreaMultiplier;
+#if USE(SUMMIT)
+    geometryChanged |= m_coverStaysInViewportHaiku != m_staysInViewportHaiku;
+#endif
     if (!geometryChanged && !m_pendingTileCreation)
         return;
 
@@ -256,6 +386,9 @@ void CoordinatedBackingStoreProxy::createOrDestroyTiles(CoordinatedPlatformLayer
         m_contentsRect = contentsRect;
         m_visibleRect = visibleRect;
         m_coverAreaMultiplier = coverAreaMultiplier;
+#if USE(SUMMIT)
+        m_coverStaysInViewportHaiku = m_staysInViewportHaiku;
+#endif
 
         bool tileSizeChanged = false;
         if (!m_contentsRect.isEmpty()) {
@@ -370,6 +503,17 @@ void CoordinatedBackingStoreProxy::createOrDestroyTiles(CoordinatedPlatformLayer
 
         for (const auto& position : tilePositionsToCreate) {
             auto tile = Tile(generateTileID(), tileRectForPosition(position));
+#if ENABLE(DAMAGE_TRACKING)
+            // All of the tile, in layer units: IntRect::scale() truncates the
+            // position and the size, and at 175 % a tile of device rows
+            // 512-1023 (layer rows 292.57-585.14) went in as 292-584. Its last
+            // device rows were left out of the frame that brought it, and kept
+            // what the frame before showed there: the white of a tile not yet
+            // painted, a line across a dark page (Summit #227).
+            FloatRect unscaledDirtyRect(tile.dirtyRect);
+            unscaledDirtyRect.scale(1 / contentsScale);
+            damage.add(enclosingIntRect(unscaledDirtyRect));
+#endif
             tilesToCreate.append(tile.id);
             m_tiles.add(position, WTF::move(tile));
         }
@@ -402,7 +546,13 @@ IntSize CoordinatedBackingStoreProxy::computeTileSize(const IntSize& viewportSiz
         return overridenTileSize;
 
     IntSize tileSize;
-    if (ProcessCapabilities::canUseAcceleratedBuffers()) {
+#if USE(SUMMIT)
+    // air/OS sizes its tiles as CPU tiles, painted on the GPU or not.
+    const bool canUseAcceleratedTiles = false;
+#else
+    const bool canUseAcceleratedTiles = ProcessCapabilities::canUseAcceleratedBuffers();
+#endif
+    if (canUseAcceleratedTiles) {
         static constexpr int minGPUTileHeight = 256;
 
         auto gpuTileSize = [&](const IntSize& baseSize) -> IntSize {
@@ -425,9 +575,25 @@ IntSize CoordinatedBackingStoreProxy::computeTileSize(const IntSize& viewportSiz
             tileSize = gpuTileSize(baseSize);
         }
     } else {
+#if USE(SUMMIT)
+        // 256 pixels are 128 of the page's at 200%: 105 tiles to a window of
+        // 3840x1756, and the graphics card takes 9 us for each tile it
+        // draws whatever its size (2.4 ms for a layer of 105 tiles, 1.9 for
+        // one of 32, 1.4 for one quad). A tile covers the same part of the
+        // page at 200% as at 100%. SUMMIT_TILE_SCALING=0 keeps 256.
+        static const bool scalesTiles = [] {
+            const char* value = getenv("SUMMIT_TILE_SCALING");
+            return !value || value[0] != '0' || value[1];
+        }();
+        const int tileScale = scalesTiles && m_contentsScale >= 1.5 ? 2 : 1;
+        tileSize = { s_defaultCPUTileSize * tileScale, s_defaultCPUTileSize * tileScale };
+
+        const int maxUntiledContentSize = 512 * tileScale;
+#else
         tileSize = { s_defaultCPUTileSize, s_defaultCPUTileSize };
 
         static constexpr int maxUntiledContentSize = 512;
+#endif
         // If the contents width is small, increase tile size vertically.
         if (m_contentsRect.width() < tileSize.width())
             tileSize.setHeight(maxUntiledContentSize);
@@ -490,6 +656,30 @@ void CoordinatedBackingStoreProxy::adjustForContentsRect(IntRect& rect) const
 
 std::pair<IntRect, IntRect> CoordinatedBackingStoreProxy::computeCoverAndKeepRect() const
 {
+#if USE(SUMMIT)
+    // A layer that stays where it is in the viewport (fixed, and what moves
+    // with it) shows the same part of itself however the page scrolls, so
+    // tiles ahead of the scroll are never shown: they were only painted. A
+    // dirty tile is painted again wherever it is, and at 175 % the
+    // 1682x1682 radial-gradient glow behind rockstargames.com/VI's gallery,
+    // recoloured from script at each section of the page, painted all 36 of
+    // its tiles each time, 12 of them on the screen (78 % of the painting of
+    // a scroll). Such a layer has tiles for what shows and a margin of an
+    // eighth of a tile, which a layer that is moved now and then (by script,
+    // a transition) gets new tiles beyond. SUMMIT_FIXED_LAYER_TILES_AHEAD=1
+    // gives it tiles ahead of the scroll as before.
+    static const bool fixedLayerTilesAhead = [] {
+        const char* value = getenv("SUMMIT_FIXED_LAYER_TILES_AHEAD");
+        return value && value[0] == '1' && !value[1];
+    }();
+    if (m_coverStaysInViewportHaiku && !fixedLayerTilesAhead) {
+        IntRect coverRect = m_visibleRect;
+        coverRect.inflateX(m_tileSize.width() / 8);
+        coverRect.inflateY(m_tileSize.height() / 8);
+        coverRect.intersect(m_contentsRect);
+        return { coverRect, coverRect };
+    }
+#endif
     IntRect coverRect = m_visibleRect;
     IntRect keepRect = m_visibleRect;
 
@@ -503,6 +693,31 @@ std::pair<IntRect, IntRect> CoordinatedBackingStoreProxy::computeCoverAndKeepRec
     }
 
     adjustForContentsRect(coverRect);
+
+#if USE(SUMMIT)
+    // The page's own layer is as wide as the viewport, so the area it may
+    // cover goes into its height: tiles one and a half viewports above and
+    // below what shows. A layer of a part of the page (a picture with a
+    // filter behind it, a post's gallery) got tiles only once it was within
+    // half a viewport, 400 pixels of the page: scrolled at an ordinary speed
+    // it was in view before the page had painted it, and Reddit's pictures
+    // came in as the black boxes they lie on. Such a layer now has tiles as
+    // far out as the page around it. SUMMIT_LAYER_TILE_REACH=<viewports>
+    // sets the distance, 0 the old one.
+    static const float reach = [] {
+        const char* value = getenv("SUMMIT_LAYER_TILE_REACH");
+        return value && *value ? std::max(0.0, std::atof(value)) : 1.5;
+    }();
+    if (reach > 0 && m_coverAreaMultiplier > 1 && !m_visibleRect.isEmpty()
+        && static_cast<int64_t>(m_contentsRect.width()) * m_contentsRect.height() <= 2 * static_cast<int64_t>(m_visibleRect.width()) * m_visibleRect.height()) {
+        IntRect reachRect = m_visibleRect;
+        reachRect.inflateX(m_visibleRect.width() * (m_coverAreaMultiplier - 1) / 2);
+        reachRect.inflateY(m_visibleRect.height() * reach);
+        reachRect.intersect(m_contentsRect);
+        if (!reachRect.isEmpty())
+            coverRect.unite(reachRect);
+    }
+#endif
 
     // The keep rect is an inflated version of the cover rect, inflated in tile dimensions.
     keepRect.unite(coverRect);

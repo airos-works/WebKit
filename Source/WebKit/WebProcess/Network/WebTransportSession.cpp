@@ -33,6 +33,13 @@
 #include "WebProcess.h"
 #include <WebCore/ContentSecurityPolicy.h>
 #include <WebCore/Document.h>
+#if USE(SUMMIT) && ENABLE(CONTENT_EXTENSIONS)
+#include <WebCore/ContentRuleListResults.h>
+#include <WebCore/DocumentLoader.h>
+#include <WebCore/LocalFrame.h>
+#include <WebCore/Page.h>
+#include <WebCore/UserContentProvider.h>
+#endif
 #include <WebCore/Exception.h>
 #include <WebCore/NetworkLoadPolicy.h>
 #include <WebCore/ScriptExecutionContext.h>
@@ -143,6 +150,18 @@ Ref<WebCore::WebTransportSessionInitializationPromise> WebTransportSession::init
         return WebCore::WebTransportSessionInitializationPromise::createAndReject();
     if (!context.networkLoadPolicy().allowsLoadFromURL(url, WebCore::MainFrameMainResource::No))
         return WebCore::WebTransportSessionInitializationPromise::createAndReject();
+#if USE(SUMMIT) && ENABLE(CONTENT_EXTENSIONS)
+    // The content blocker's rules, as for a WebSocket (#412).
+    if (RefPtr document = dynamicDowncast<WebCore::Document>(context)) {
+        RefPtr page = document->page();
+        RefPtr frame = document->frame();
+        RefPtr userContentProvider = frame ? frame->userContentProvider() : nullptr;
+        RefPtr documentLoader = document->loader();
+        if (page && userContentProvider && documentLoader
+            && userContentProvider->processContentRuleListsForLoad(*page, url, WebCore::ContentExtensions::ResourceType::WebSocket, *documentLoader).shouldBlock())
+            return WebCore::WebTransportSessionInitializationPromise::createAndReject();
+    }
+#endif
     return sendWithPromisedReply(Messages::NetworkConnectionToWebProcess::InitializeWebTransportSession(m_identifier, url, options, additionalHeaders, m_pageID, origin))->whenSettled(RunLoop::mainSingleton(), [] (auto&& result) {
         if (result && *result)
             return WebCore::WebTransportSessionInitializationPromise::createAndResolve(WTF::move(**result));

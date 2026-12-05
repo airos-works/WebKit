@@ -27,8 +27,14 @@
 #include "config.h"
 #include "DragController.h"
 
+#include "DataTransfer.h"
 #include "Document.h"
 #include "DragData.h"
+#include "Editor.h"
+#include "Element.h"
+#include "FrameDestructionObserverInlines.h"
+#include "LocalFrameInlines.h"
+#include "NodeDocument.h"
 #include "NotImplemented.h"
 #include "Pasteboard.h"
 
@@ -72,12 +78,12 @@ const IntSize& DragController::maxDragImageSize()
 
 void DragController::cleanupAfterSystemDrag()
 {
-    notImplemented();
 }
 
-void DragController::declareAndWriteDragImage(DataTransfer& /*clipboard*/, Element&, const URL&, const String& /*label*/)
+void DragController::declareAndWriteDragImage(DataTransfer& dataTransfer, Element& element, const URL& url, const String& label)
 {
-    notImplemented();
+    if (RefPtr frame = element.document().frame())
+        frame->editor().writeImageToPasteboard(dataTransfer.pasteboard(), element, url, label);
 }
 
 } // namespace WebCore

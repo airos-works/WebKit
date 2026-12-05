@@ -59,6 +59,8 @@ struct ExtraMarginsFromSubgrids {
         return *this;
     }
 
+    void reverse() { std::swap(m_extraMargins.first, m_extraMargins.second); }
+
     void addTrackStartMargin(LayoutUnit extraMargin) { m_extraMargins.first += extraMargin; }
     void addTrackEndMargin(LayoutUnit extraMargin) { m_extraMargins.second += extraMargin; }
 
@@ -83,8 +85,6 @@ NODELETE bool hasRelativeOrKeywordOrAutoSizeForGridItem(const RenderBox& gridIte
 NODELETE bool isFlippedDirection(const RenderGrid&, Style::GridTrackSizingDirection);
 NODELETE bool isSubgridReversedDirection(const RenderGrid&, Style::GridTrackSizingDirection outerDirection, const RenderGrid& subgrid);
 ExtraMarginsFromSubgrids extraMarginForSubgridAncestors(Style::GridTrackSizingDirection, const RenderBox& gridItem);
-
-NODELETE unsigned alignmentContextForBaselineAlignment(const GridSpan&, const ItemPosition& alignment);
 
 NODELETE bool hasAutoMarginsInColumnAxis(const RenderBox&, WritingMode parentWritingMode);
 NODELETE bool hasAutoMarginsInRowAxis(const RenderBox&, WritingMode parentWritingMode);

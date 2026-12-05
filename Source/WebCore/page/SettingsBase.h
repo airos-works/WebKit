@@ -176,6 +176,7 @@ protected:
 #endif
     void layerBasedSVGEngineEnabledChanged();
     void useSystemAppearanceChanged();
+    void accessibilitySettingsChanged();
     void fontFallbackPrefersPictographsChanged();
     void updateDisplayEDRHeadroom();
 

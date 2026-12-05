@@ -33,25 +33,28 @@
 #include "EventNames.h"
 #include "EventTargetInlines.h"
 #include "RTCPeerConnection.h"
+#include "RTCSessionDescription.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RTCIceTransport);
 
-Ref<RTCIceTransport> RTCIceTransport::create(ScriptExecutionContext& context, UniqueRef<RTCIceTransportBackend>&& backend, RTCPeerConnection& connection)
+Ref<RTCIceTransport> RTCIceTransport::create(ScriptExecutionContext& context, UniqueRef<RTCIceTransportBackend>&& backend, RTCPeerConnection& connection, RTCIceComponent component)
 {
-    auto result = adoptRef(*new RTCIceTransport(context, WTF::move(backend), connection));
+    auto result = adoptRef(*new RTCIceTransport(context, WTF::move(backend), connection, component));
     result->suspendIfNeeded();
     return result;
 }
 
-RTCIceTransport::RTCIceTransport(ScriptExecutionContext& context, UniqueRef<RTCIceTransportBackend>&& backend, RTCPeerConnection& connection)
+RTCIceTransport::RTCIceTransport(ScriptExecutionContext& context, UniqueRef<RTCIceTransportBackend>&& backend, RTCPeerConnection& connection, RTCIceComponent component)
     : ActiveDOMObject(&context)
+    , m_component(component)
     , m_backend(WTF::move(backend))
     , m_connection(connection)
 {
     m_backend->registerClient(*this);
+    updateDescriptions(connection.localDescription().get(), connection.remoteDescription());
 }
 
 RTCIceTransport::~RTCIceTransport()
@@ -68,11 +71,26 @@ void RTCIceTransport::stop()
 {
     m_isStopped = true;
     m_transportState = RTCIceTransportState::Closed;
+    m_selectedCandidatePair = nullptr;
 }
 
 bool RTCIceTransport::virtualHasPendingActivity() const
 {
     return m_transportState != RTCIceTransportState::Closed && hasEventListeners();
+}
+
+void RTCIceTransport::didApplyAnswer()
+{
+    if (m_hasAppliedAnswer || m_isStopped)
+        return;
+    m_hasAppliedAnswer = true;
+    m_role = m_backend->startObservingRole();
+}
+
+void RTCIceTransport::onRoleChanged(RTCIceRole role)
+{
+    if (!m_isStopped)
+        m_role = role;
 }
 
 void RTCIceTransport::onStateChanged(RTCIceTransportState state)
@@ -85,8 +103,10 @@ void RTCIceTransport::onStateChanged(RTCIceTransportState state)
             return;
 
         transport.m_transportState = state;
-        if (transport.m_transportState == RTCIceTransportState::Failed)
-            transport.m_selectedCandidatePair = { };
+        if (state == RTCIceTransportState::Closed)
+            transport.m_isStopped = true;
+        if (state == RTCIceTransportState::Failed || state == RTCIceTransportState::Closed)
+            transport.m_selectedCandidatePair = nullptr;
 
         if (RefPtr connection = transport.connection())
             connection->processIceTransportStateChange(transport);
@@ -107,24 +127,45 @@ void RTCIceTransport::onGatheringStateChanged(RTCIceGatheringState state)
     });
 }
 
-void RTCIceTransport::onSelectedCandidatePairChanged(RefPtr<RTCIceCandidate>&& local, RefPtr<RTCIceCandidate>&& remote)
+void RTCIceTransport::Description::update(RTCSessionDescription* description)
 {
-    queueTaskKeepingObjectAlive(*this, TaskSource::Networking, [local = WTF::move(local), remote = WTF::move(remote)](auto& transport) mutable {
-        if (transport.m_isStopped)
+    if (session.get() == description)
+        return;
+    session = description;
+    cache.reset();
+}
+
+const RTCIceTransportDescription& RTCIceTransport::Description::info(RTCIceTransport& transport)
+{
+    if (!cache)
+        cache = session ? transport.m_backend->description(*session, transport.component()) : RTCIceTransportDescription { };
+    return *cache;
+}
+
+void RTCIceTransport::updateDescriptions(RTCSessionDescription* local, RTCSessionDescription* remote)
+{
+    if (m_isStopped)
+        return;
+    m_localDescription.update(local);
+    m_remoteDescription.update(remote);
+}
+
+void RTCIceTransport::onSelectedCandidatePairChanged(RefPtr<RTCIceCandidatePair>&& pair)
+{
+    queueTaskKeepingObjectAlive(*this, TaskSource::Networking, [pair = WTF::move(pair)](auto& transport) mutable {
+        if (transport.m_isStopped || transport.m_selectedCandidatePair == pair)
             return;
 
-        transport.m_selectedCandidatePair = CandidatePair { WTF::move(local), WTF::move(remote) };
+        transport.m_selectedCandidatePair = WTF::move(pair);
         transport.dispatchEvent(Event::create(eventNames().selectedcandidatepairchangeEvent, Event::CanBubble::Yes, Event::IsCancelable::No));
     });
 }
 
-std::optional<RTCIceTransport::CandidatePair> RTCIceTransport::getSelectedCandidatePair()
+RTCIceCandidatePair* RTCIceTransport::getSelectedCandidatePair() const
 {
-    if (m_transportState == RTCIceTransportState::Closed)
-        return { };
-
-    ASSERT(m_transportState != RTCIceTransportState::New || !m_selectedCandidatePair);
-    return m_selectedCandidatePair;
+    if (m_transportState == RTCIceTransportState::New || m_transportState == RTCIceTransportState::Closed)
+        return nullptr;
+    return m_selectedCandidatePair.get();
 }
 
 } // namespace WebCore

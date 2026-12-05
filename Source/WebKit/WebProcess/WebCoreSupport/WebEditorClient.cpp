@@ -640,6 +640,31 @@ void WebEditorClient::checkSpellingOfString(StringView text, int* misspellingLoc
     *misspellingLength = resultLength;
 }
 
+#if PLATFORM(HAIKU)
+static String spellingLanguageForNode(Node* node)
+{
+    if (!node)
+        return { };
+    RefPtr element = dynamicDowncast<Element>(*node);
+    if (!element)
+        element = node->parentOrShadowHostElement();
+    auto language = element ? element->effectiveLang() : node->document().effectiveDocumentElementLanguage();
+    return language.length() <= 128 ? String(language) : String();
+}
+
+void WebEditorClient::checkSpellingOfStringForNode(StringView text, Node* node, int* location, int* length)
+{
+    RefPtr page = m_page.get();
+    if (!page) {
+        *location = -1;
+        *length = 0;
+        return;
+    }
+    auto result = page->sendSync(Messages::WebPageProxy::CheckSpellingForLanguageHaiku(text.toStringWithoutCopying(), spellingLanguageForNode(node)));
+    std::tie(*location, *length) = result.takeReplyOr(-1, 0);
+}
+#endif
+
 void WebEditorClient::checkGrammarOfString(StringView text, Vector<WebCore::GrammarDetail>& grammarDetails, int* badGrammarLocation, int* badGrammarLength)
 {
     RefPtr page = m_page.get();
@@ -707,7 +732,11 @@ void WebEditorClient::getGuessesForWord(const String& word, const String& contex
     RefPtr page = m_page.get();
     if (!page)
         return;
+#if PLATFORM(HAIKU)
+    auto sendResult = page->sendSync(Messages::WebPageProxy::GetSpellingGuessesForLanguageHaiku(word, spellingLanguageForNode(currentSelection.start().containerNode())));
+#else
     auto sendResult = page->sendSync(Messages::WebPageProxy::GetGuessesForWord(word, context, insertionPointFromCurrentSelection(currentSelection)));
+#endif
     if (sendResult.succeeded())
         std::tie(guesses) = sendResult.takeReply();
 }

@@ -26,6 +26,8 @@
 #define AudioUtilities_h
 
 #include <cmath>
+#include <cstdint>
+#include <optional>
 #include <span>
 #include <wtf/Forward.h>
 #include <wtf/MathExtras.h>
@@ -66,6 +68,11 @@ inline float decibelsToLinear(float decibels)
 }
 
 void applyNoise(std::span<float> values, float standardDeviation);
+#if USE(SUMMIT)
+// The same noise, chosen by a salt (Summit #322): the same values get the
+// same multipliers for a salt, so a page reads the same result each time.
+void applyNoise(std::span<float> values, float standardDeviation, std::optional<uint64_t> salt);
+#endif
 
 WEBCORE_EXPORT Vector<uint8_t> extractAudioSpecificConfigFromESDescriptor(std::span<const uint8_t> esDescriptor);
 

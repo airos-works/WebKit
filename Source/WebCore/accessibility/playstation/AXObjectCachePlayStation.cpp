@@ -86,7 +86,7 @@ static AXNotification checkInteractableObjects(AXCoreObject* object)
 void AXObjectCache::postPlatformNotification(AccessibilityObject& object, AXNotification notification)
 {
     if (!document()
-        || !!object.document()
+        || !object.document()
         || !object.document()->view()
         || object.document()->view()->layoutContext().layoutState()
         || object.document()->childNeedsStyleRecalc())
@@ -149,8 +149,15 @@ void AXObjectCache::platformHandleFocusedUIElementChanged(AccessibilityObject*, 
         return;
 
     Page* page = newFocus->page();
+#if USE(SUMMIT)
+    // WebKit's pages have no platform page client; the WebChromeClient
+    // passes the focus on to air/OS's screen reader (summit#226).
+    if (!page)
+        return;
+#else
     if (!page || !page->chrome().platformPageClient())
         return;
+#endif
 
     if (RefPtr focusedObject = focusedObjectForPage(page))
         postPlatformNotification(*focusedObject, AXNotification::FocusedUIElementChanged);

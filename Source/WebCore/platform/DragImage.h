@@ -50,6 +50,8 @@ typedef struct HDC__* HDC;
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkImage.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+#elif PLATFORM(HAIKU)
+class BBitmap;
 #endif
 
 namespace WebCore {
@@ -68,6 +70,8 @@ using PlatformDragImage = HBITMAP;
 using PlatformDragImage = RefPtr<cairo_surface_t>;
 #elif USE(SKIA)
 using PlatformDragImage = sk_sp<SkImage>;
+#elif PLATFORM(HAIKU)
+using PlatformDragImage = BBitmap*;
 #else
 using PlatformDragImage = void*;
 #endif

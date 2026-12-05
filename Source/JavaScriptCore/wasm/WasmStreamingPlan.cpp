@@ -42,17 +42,19 @@ namespace WasmStreamingPlanInternal {
 static constexpr bool verbose = false;
 }
 
-StreamingPlan::StreamingPlan(VM& vm, Ref<ModuleInformation>&& info, Ref<EntryPlan>&& plan, FunctionCodeIndex functionIndex, CompletionTask&& task)
+StreamingPlan::StreamingPlan(VM& vm, Ref<ModuleInformation>&& info, Ref<EntryPlan>&& plan, FunctionCodeIndex functionIndex, CompletionTask&& task, unsigned functionCount)
     : Base(vm, WTF::move(info), WTF::move(task))
     , m_plan(WTF::move(plan))
     , m_functionIndex(functionIndex)
+    , m_functionCount(functionCount)
 {
     dataLogLnIf(WasmStreamingPlanInternal::verbose, "Starting Streaming plan for ", functionIndex, " of module info: ", RawPointer(&m_moduleInformation.get()));
 }
 
 void StreamingPlan::work()
 {
-    m_plan->compileFunction(m_functionIndex);
+    for (unsigned i = 0; i < m_functionCount; ++i)
+        m_plan->compileFunction(FunctionCodeIndex(m_functionIndex + i));
     dataLogLnIf(WasmStreamingPlanInternal::verbose, "Finished Streaming ", m_functionIndex);
     Locker locker { m_lock };
     complete();

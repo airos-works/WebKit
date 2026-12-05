@@ -43,12 +43,23 @@ struct WebExtensionWindowParameters {
 
     std::optional<Vector<WebExtensionTabParameters>> tabs;
 
-#if PLATFORM(COCOA)
+#if PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS)
     std::optional<WebCore::DoubleRect> frame;
 #endif
 
     std::optional<bool> focused;
     std::optional<bool> privateBrowsing;
+#if USE(SUMMIT_EXTENSIONS)
+    // Firefox's Window.title: the active tab's title after the window's
+    // titlePreface, for an extension that may see the tab's title.
+    std::optional<String> title;
+    // windows.create() and update(): Firefox's titlePreface, cookieStoreId
+    // and allowScriptsToClose, Chrome's drawAttention.
+    std::optional<String> titlePreface;
+    std::optional<String> cookieStoreIdentifier;
+    std::optional<bool> allowScriptsToClose;
+    std::optional<bool> drawAttention;
+#endif
 };
 
 } // namespace WebKit

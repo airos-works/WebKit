@@ -1133,7 +1133,6 @@ EXTENSION_INTERFACES = \
     WebExtensionAPINotifications \
     WebExtensionAPIOffscreen \
     WebExtensionAPIPermissions \
-    WebExtensionAPIPort \
     WebExtensionAPIScripting \
     WebExtensionAPISidePanel \
     WebExtensionAPISidebarAction \
@@ -1154,10 +1153,12 @@ WEBKITADDITIONS_PARTIAL_IDL_FILES := $(foreach T,$(WEBKITADDITIONS_PARTIAL_IDL_T
 SUPPLEMENTAL_DEPENDENCY_FILE = WebExtensionSupplementalDependencies.txt
 
 CPP_EXTENSION_INTERFACES = \
+    WebExtensionAPIEvent \
 	WebExtensionAPIAlarms \
     WebExtensionAPIEvent \
     WebExtensionAPIExtensionTypes \
 	WebExtensionAPINamespace \
+    WebExtensionAPIPort \
     WebExtensionAPIRuntime \
     WebExtensionAPIStorage \
     WebExtensionAPIStorageArea \

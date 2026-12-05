@@ -25,6 +25,14 @@
  */
 
 #include "config.h"
+#if defined(SUMMIT_PGO_GENERATE)
+#include <chrono>
+#include <string>
+#include <cstdio>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+#endif
 #include <wtf/Threading.h>
 
 #include <bmalloc/BPlatform.h>
@@ -489,10 +497,42 @@ void Thread::dump(PrintStream& out) const
 ThreadSpecificKey Thread::s_key = InvalidThreadSpecificKey;
 #endif
 
+#if defined(SUMMIT_PGO_GENERATE)
+// Summit's instrumented Android engine (profile-guided optimization): Android
+// ends app processes without exit(), when LLVM's runtime would write the
+// counters, so every process writes them itself every 10 seconds, to
+// $HOME/pgo/<pid>.profraw (HOME is the app's files directory), cumulatively.
+// LLVM's runtime appends a whole profile at each write, so each goes to a new
+// file that then replaces the last.
+extern "C" int __llvm_profile_write_file(void);
+extern "C" void __llvm_profile_set_filename(const char*);
+
+static void startWritingProfileCountersSummit()
+{
+    std::thread([] {
+        const char* home = getenv("HOME");
+        std::string directory = std::string(home ? home : "/data/local/tmp") + "/pgo";
+        mkdir(directory.c_str(), 0700);
+        std::string path = directory + "/" + std::to_string(getpid()) + ".profraw";
+        std::string writing = path + ".writing";
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(10));
+            unlink(writing.c_str());
+            __llvm_profile_set_filename(writing.c_str());
+            if (!__llvm_profile_write_file())
+                rename(writing.c_str(), path.c_str());
+        }
+    }).detach();
+}
+#endif
+
 void initialize()
 {
     static std::once_flag onceKey;
     std::call_once(onceKey, [] {
+#if defined(SUMMIT_PGO_GENERATE)
+        startWritingProfileCountersSummit();
+#endif
 #if ENABLE(CONJECTURE_ASSERT)
         wtfConjectureAssertIsEnabled = !!getenv("ENABLE_WEBKIT_CONJECTURE_ASSERT");
 #endif

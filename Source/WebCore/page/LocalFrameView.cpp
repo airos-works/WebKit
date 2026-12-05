@@ -170,7 +170,19 @@
 #define FRAME_ID m_frame->frameID().toUInt64()
 #define FRAMEVIEW_RELEASE_LOG(channel, fmt, ...) RELEASE_LOG_FORWARDABLE(channel, fmt, PAGE_ID, FRAME_ID, m_frame->isMainFrame(), ##__VA_ARGS__)
 
+#if USE(SUMMIT)
+#include <wtf/HashSet.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/Scope.h>
+#endif
+
 namespace WebCore {
+
+#if USE(SUMMIT)
+// Off-screen animations (KeyframeEffect.cpp): restyles the targets near the
+// view, or all of them without a rect.
+void resumeThrottledAnimationsHaiku(Document&, const IntRect* visibleRect, bool onlyMoving = false);
+#endif
 
 using namespace HTMLNames;
 
@@ -1965,6 +1977,31 @@ void LocalFrameView::setBaseLayoutViewportOrigin(LayoutPoint origin, TriggerLayo
         return;
 
     m_layoutViewportOrigin = origin;
+#if USE(SUMMIT)
+    // The layout viewport moved, not changed its size: a fixed box keeps its
+    // size and only moves with it. A full layout of each such box made its
+    // layer be painted again whole at every scroll step the page made from
+    // script (Lenis, GSAP's ScrollSmoother: each animation frame), while a
+    // movement-only layout leaves a composited layer as it is painted
+    // (RenderLayer::shouldRepaintAfterLayout()). rockstargames.com/VI repainted
+    // its fixed 1682x1682 glow, 12 tiles of radial gradient at 175 %, on every
+    // frame of a scroll. Sticky boxes are in flow and still get a layout.
+    // SUMMIT_FIXED_MOVEMENT_LAYOUT=0 lays them all out again as before.
+    static const bool fixedMovementLayout = [] {
+        const char* value = getenv("SUMMIT_FIXED_MOVEMENT_LAYOUT");
+        return !value || value[0] != '0' || value[1];
+    }();
+    if (layoutTriggering == TriggerLayoutOrNot::Yes && fixedMovementLayout && hasViewportConstrainedObjects()) {
+        for (CheckedRef renderer : *m_viewportConstrainedObjects) {
+            if (renderer->isFixedPositioned())
+                renderer->setNeedsOutOfFlowMovementLayout(nullptr);
+            else
+                renderer->setNeedsLayout();
+            if (renderer->hasLayer())
+                downcast<RenderBoxModelObject>(renderer).layer()->setNeedsCompositingGeometryUpdate();
+        }
+    } else
+#endif
     if (layoutTriggering == TriggerLayoutOrNot::Yes)
         setViewportConstrainedObjectsNeedLayout();
     
@@ -3093,6 +3130,10 @@ void LocalFrameView::viewportContentsChanged()
 
         if (CheckedPtr renderView = frameView.m_frame->contentRenderer())
             renderView->updateVisibleViewportRect(visibleRect);
+#if USE(SUMMIT)
+        if (RefPtr document = frameView.m_frame->document())
+            resumeThrottledAnimationsHaiku(*document, &visibleRect);
+#endif
     });
 }
 
@@ -3467,8 +3508,13 @@ void LocalFrameView::maintainScrollPositionAtAnchor(ContainerNode* anchorNode)
     LOG(Scrolling, "LocalFrameView::maintainScrollPositionAtAnchor at %p", anchorNode);
 
     m_maintainScrollPositionAnchor = anchorNode;
-    if (!m_maintainScrollPositionAnchor)
+    if (!m_maintainScrollPositionAnchor) {
+#if USE(SUMMIT)
+        // A queued post-layout scroll must also forget the superseded fragment.
+        m_scheduledMaintainScrollPositionAnchor = nullptr;
+#endif
         return;
+    }
 
     cancelScheduledScrolls();
 
@@ -5120,10 +5166,30 @@ void LocalFrameView::flushAnyPendingPostLayoutTasks()
 void LocalFrameView::performPostLayoutTasks()
 {
     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
+#if USE(SUMMIT)
+    static bool summitPostLayoutDirtyTrace = [] {
+        const char* value = std::getenv("SUMMIT_PAGE_UPDATE_TRACE");
+        return value && value[0] == '2' && !value[1];
+    }();
+    bool wasDirty = summitPostLayoutDirtyTrace && layoutContext().needsLayout(LayoutOptions::CanDeferUpdateLayerPositions);
+    if (wasDirty)
+        WTFLogAlways("Summit post-layout dirtied: view=%p step=entry\n", this);
+    auto traceDirty = [&](const char* step) {
+        if (!summitPostLayoutDirtyTrace)
+            return;
+        bool isDirty = layoutContext().needsLayout(LayoutOptions::CanDeferUpdateLayerPositions);
+        if (isDirty && !wasDirty)
+            WTFLogAlways("Summit post-layout dirtied: view=%p step=%s\n", this, step);
+        wasDirty = isDirty;
+    };
+#endif
 
     // FIXME: We should not run any JavaScript code in this function.
     LOG(Layout, "LocalFrameView %p performPostLayoutTasks", this);
     updateHasReachedSignificantRenderedTextThreshold();
+#if USE(SUMMIT)
+    traceDirty("significant-text");
+#endif
 
     if (!layoutContext().isLayoutNested() && m_frame->document()->documentElement())
         fireLayoutRelatedMilestonesIfNeeded();
@@ -5131,6 +5197,10 @@ void LocalFrameView::performPostLayoutTasks()
 #if ENABLE(ADAPTIVE_DARK_MODE)
     if (CheckedPtr renderView = this->renderView())
         renderView->adjustAXCustomColorModeAfterLayout();
+#endif
+
+#if USE(SUMMIT)
+    traceDirty("layout-milestones");
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -5146,32 +5216,56 @@ void LocalFrameView::performPostLayoutTasks()
     // FIXME: We should consider adding DidLayout as a LayoutMilestone. That would let us merge this
     // with didLayout(LayoutMilestones).
     m_frame->loader().client().dispatchDidLayout();
+#if USE(SUMMIT)
+    traceDirty("dispatch-did-layout");
+#endif
 
     updateWidgetPositions();
+#if USE(SUMMIT)
+    traceDirty("widget-positions");
+#endif
 
     updateSnapOffsets();
+#if USE(SUMMIT)
+    traceDirty("snap-offsets");
+#endif
 
     m_updateEmbeddedObjectsTimer.startOneShot(0_s);
 
     if (RefPtr scrollingCoordinator = this->scrollingCoordinator())
         scrollingCoordinator->frameViewLayoutUpdated(*this);
+#if USE(SUMMIT)
+    traceDirty("scrolling-coordinator");
+#endif
 
     if (CheckedPtr renderView = this->renderView()) {
         if (renderView->usesCompositing())
             protect(renderView->compositor())->frameViewDidLayout();
     }
+#if USE(SUMMIT)
+    traceDirty("compositor");
+#endif
 
     scheduleScrollToAnchorAndTextFragment();
 
     scheduleResizeEventIfNeeded();
 
     updateLayoutViewport();
+#if USE(SUMMIT)
+    traceDirty("layout-viewport");
+#endif
     viewportContentsChanged();
+#if USE(SUMMIT)
+    traceDirty("viewport-contents");
+#endif
 
     if (!layoutContext().isLayoutNested())
         adjustScrollAnchoringPositionForScrollableAreas();
 
     resnapAfterLayout();
+#if USE(SUMMIT)
+    traceDirty("scroll-anchor-and-resnap");
+#endif
 
     protect(m_frame->document())->scheduleDeferredAXObjectCacheUpdate();
 
@@ -6306,8 +6400,31 @@ void LocalFrameView::paintOverhangAreas(GraphicsContext& context, const IntRect&
     ScrollView::paintOverhangAreas(context, horizontalOverhangArea, verticalOverhangArea, dirtyRect);
 }
 
+#if USE(SUMMIT)
+// Document::resolveStyle() leaves the compositing update of a style change
+// that happens outside this to the next pass through it.
+static thread_local unsigned s_renderingLayoutDepthHaiku;
+
+bool summitInRenderingLayoutHaiku()
+{
+    return s_renderingLayoutDepthHaiku;
+}
+
+HashSet<const Document*>& summitDeferredStyleCompositingHaiku()
+{
+    static NeverDestroyed<HashSet<const Document*>> documents;
+    return documents;
+}
+#endif
+
 void LocalFrameView::updateLayoutAndStyleIfNeededRecursive(OptionSet<LayoutOptions> layoutOptions)
 {
+#if USE(SUMMIT)
+    ++s_renderingLayoutDepthHaiku;
+    auto leaveRenderingLayout = makeScopeExit([] {
+        --s_renderingLayoutDepthHaiku;
+    });
+#endif
     // Style updating, render tree creation, and layout needs to be done multiple times
     // for more than one reason. But one reason is that when an <object> element determines
     // what it needs to load a subframe, a second pass is needed. That requires update
@@ -6353,6 +6470,23 @@ void LocalFrameView::updateLayoutAndStyleIfNeededRecursive(OptionSet<LayoutOptio
         if (!didWork)
             break;
     }
+
+#if USE(SUMMIT)
+    // Style changes that scripts forced since the last pass: their documents
+    // are clean now, so nothing above updated their compositing.
+    if (!summitDeferredStyleCompositingHaiku().isEmpty()) {
+        DescendantsDeque deque;
+        while (auto view = nextRenderedDescendant(deque)) {
+            RefPtr document = view->m_frame->document();
+            if (!document || !summitDeferredStyleCompositingHaiku().remove(document.get()))
+                continue;
+            if (view->needsLayout())
+                continue;
+            if (view->layoutContext().updateCompositingLayersAfterStyleChange())
+                view->viewportContentsChanged();
+        }
+    }
+#endif
 
 #if ASSERT_ENABLED
     auto needsStyleRecalc = [&] {
@@ -6428,6 +6562,11 @@ bool LocalFrameView::qualifiesAsSignificantRenderedText() const
         return false;
     return m_hasReachedSignificantRenderedTextThreshold;
 }
+
+#if USE(SUMMIT)
+// RenderTreeBuilder.cpp: text that waited for a web font, for SUMMIT_FIRST_SHOWN_TRACE.
+void summitFallbackTextCounts(const LocalFrameView&, unsigned& counted, unsigned& hidden);
+#endif
 
 void LocalFrameView::checkAndDispatchDidReachVisuallyNonEmptyState()
 {
@@ -6511,6 +6650,34 @@ void LocalFrameView::checkAndDispatchDidReachVisuallyNonEmptyState()
         return;
 
     m_contentQualifiesAsVisuallyNonEmpty = true;
+#if USE(SUMMIT)
+    // SUMMIT_FIRST_SHOWN_TRACE=1: when a page had enough to be shown in place of the one before it.
+    static bool traceFirstShown = [] {
+        const char* value = std::getenv("SUMMIT_FIRST_SHOWN_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    if (traceFirstShown && m_frame->isRootFrame()) {
+        Ref document = *m_frame->document();
+        RefPtr documentLoader = m_frame->loader().documentLoader();
+        auto sinceStart = documentLoader ? MonotonicTime::now() - documentLoader->timing().startTime() : 0_s;
+        unsigned fallbackCounted = 0;
+        unsigned fallbackHidden = 0;
+        summitFallbackTextCounts(*this, fallbackCounted, fallbackHidden);
+        const char* reason = "parsed, nothing pending";
+        if (document->hasVisuallyNonEmptyCustomContent())
+            reason = "custom content";
+        else if (m_visuallyNonEmptyCharacterCount > visualCharacterThreshold)
+            reason = "text";
+        else if (m_visuallyNonEmptyPixelCount > visualPixelThreshold)
+            reason = "pictures";
+        else if (m_frame->loader().isComplete())
+            reason = "load complete";
+        WTFLogAlways("Summit first shown: %.0f ms after the navigation began (%s), %u characters, %u pixels, "
+            "%u characters in a visible fallback font, %u hidden in a loading font, url=%s\n",
+            sinceStart.milliseconds(), reason, m_visuallyNonEmptyCharacterCount, m_visuallyNonEmptyPixelCount,
+            fallbackCounted, fallbackHidden, makeUTF8CString(document->url().string()).legacyCStringPointer());
+    }
+#endif
     if (m_frame->isRootFrame()) {
 #if ENABLE(ADAPTIVE_DARK_MODE)
         if (RefPtr page = m_frame->page())

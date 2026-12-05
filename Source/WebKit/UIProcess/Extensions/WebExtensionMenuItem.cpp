@@ -90,6 +90,12 @@ bool WebExtensionMenuItem::matches(const WebExtensionMenuItemContextParameters& 
     if (!contexts().containsAny(contextParameters.types))
         return false;
 
+#if USE(SUMMIT_EXTENSIONS)
+    // viewTypes, for the menus of the pages they name (the browser's menus have none).
+    if (!m_viewTypes.isEmpty() && !contextParameters.viewType.isEmpty() && !m_viewTypes.contains(contextParameters.viewType))
+        return false;
+#endif
+
     using ContextType = WebExtensionMenuItemContextType;
 
     auto matchesType = [&](const OptionSet<ContextType>& types) {

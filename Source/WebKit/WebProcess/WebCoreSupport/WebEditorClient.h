@@ -170,6 +170,9 @@ private:
     void ignoreWordInSpellDocument(const String&) final;
     void learnWord(const String&) final;
     void checkSpellingOfString(StringView, int* misspellingLocation, int* misspellingLength) final;
+#if PLATFORM(HAIKU)
+    void checkSpellingOfStringForNode(StringView, WebCore::Node*, int*, int*) final;
+#endif
     void checkGrammarOfString(StringView, Vector<WebCore::GrammarDetail>&, int* badGrammarLocation, int* badGrammarLength) final;
 
 #if USE(UNIFIED_TEXT_CHECKING)

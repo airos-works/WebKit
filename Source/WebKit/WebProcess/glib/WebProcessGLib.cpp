@@ -32,6 +32,9 @@
 #include "WebKitWebProcessExtensionPrivate.h"
 #include "WebPage.h"
 #include "WebProcessCreationParameters.h"
+#if USE(SUMMIT) && OS(ANDROID)
+#include "WebProcessPerformanceHintAndroid.h"
+#endif
 #include "WebProcessExtensionManager.h"
 #include "WebSystemSoundDelegate.h"
 #include <WebCore/PlatformRenderTheme.h>
@@ -206,6 +209,9 @@ void WebProcess::initializeVulkanIfNeeded()
 
 void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& parameters)
 {
+#if USE(SUMMIT) && OS(ANDROID)
+    startPerformanceHintsForMainThreadAndroid();
+#endif
     if (!parameters.applicationID.isEmpty())
         WebCore::setApplicationID(parameters.applicationID);
 

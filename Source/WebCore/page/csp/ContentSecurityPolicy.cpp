@@ -257,6 +257,24 @@ void ContentSecurityPolicy::didReceiveHeader(const String& header, ContentSecuri
 
     m_cachedResponseHeaders = std::nullopt;
 
+#if USE(SUMMIT)
+    // An extension's sandboxed pages (manifest sandbox.pages, served with a
+    // sandbox directive) get a unique origin and no extension APIs, and run
+    // under their own policy: as in Chrome they may eval and run inline
+    // scripts, so the extension-mode restrictions do not apply to them.
+    if (m_contentSecurityPolicyModeForExtension != ContentSecurityPolicyModeForExtension::None && policyFrom == PolicyFrom::HTTPHeader) {
+        for (auto directive : StringView { header }.split(';')) {
+            auto name = directive.trim(isASCIIWhitespace<char16_t>);
+            if (auto space = name.find(isASCIIWhitespace<char16_t>); space != notFound)
+                name = name.left(space);
+            if (equalLettersIgnoringASCIICase(name, "sandbox"_s)) {
+                m_contentSecurityPolicyModeForExtension = ContentSecurityPolicyModeForExtension::None;
+                break;
+            }
+        }
+    }
+#endif
+
     // RFC2616, section 4.2 specifies that headers appearing multiple times can
     // be combined with a comma. Walk the header string, and parse each comma
     // separated chunk as a separate header.
@@ -573,6 +591,11 @@ bool ContentSecurityPolicy::allowFrameAncestors(const LocalFrame& frame, const U
 {
     if (m_policies.isEmpty() || overrideContentSecurityPolicy)
         return true;
+    // CSP's frame-ancestors navigation response check allows local URLs.
+    // A blob inherits its creator's policy container, not a new embedding
+    // restriction on itself (for example a PDF attachment in webmail).
+    if (url.protocolIsBlob() || url.protocolIsData() || url.protocolIsAbout())
+        return true;
     if (&frame == &frame.tree().top())
         return true;
     String sourceURL;
@@ -599,6 +622,9 @@ bool ContentSecurityPolicy::overridesXFrameOptions() const
 bool ContentSecurityPolicy::allowFrameAncestors(const Vector<Ref<SecurityOrigin>>& ancestorOrigins, const URL& url, bool overrideContentSecurityPolicy) const
 {
     if (m_policies.isEmpty() || overrideContentSecurityPolicy)
+        return true;
+    // Keep the network-process check consistent with the frame-local check.
+    if (url.protocolIsBlob() || url.protocolIsData() || url.protocolIsAbout())
         return true;
     bool isTopLevelFrame = ancestorOrigins.isEmpty();
     if (isTopLevelFrame)

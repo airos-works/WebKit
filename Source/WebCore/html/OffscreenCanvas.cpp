@@ -70,7 +70,7 @@
 #include "WebGL2RenderingContext.h"
 #endif // ENABLE(WEBGL)
 
-#if HAVE(WEBGPU_IMPLEMENTATION)
+#if HAVE(WEBGPU_IMPLEMENTATION) || USE(DAWN)
 #include "LocalDOMWindow.h"
 #include "Navigator.h"
 #endif
@@ -301,7 +301,7 @@ ExceptionOr<std::optional<OffscreenRenderingContext>> OffscreenCanvas::getContex
     case RenderingContextType::Webgpu: {
         if (m_detached)
             return Exception { ExceptionCode::InvalidStateError };
-#if HAVE(WEBGPU_IMPLEMENTATION)
+#if HAVE(WEBGPU_IMPLEMENTATION) || USE(DAWN)
         if (!m_context) {
             auto scope = DECLARE_THROW_SCOPE(state.vm());
             RETURN_IF_EXCEPTION(scope, Exception { ExceptionCode::ExistingExceptionError });

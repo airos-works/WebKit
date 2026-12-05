@@ -54,6 +54,9 @@ public:
 
         copy.certificateInfo = certificateInfo.isolatedCopy();
         copy.networkLoadMetrics = networkLoadMetrics.isolatedCopy();
+#if PLATFORM(HAIKU)
+        copy.primaryIPHaiku = primaryIPHaiku.isolatedCopy();
+#endif
 
         return copy;
     }
@@ -71,6 +74,10 @@ public:
 
     CertificateInfo certificateInfo;
     NetworkLoadMetrics networkLoadMetrics;
+#if PLATFORM(HAIKU)
+    // The server's address (webRequest details.ip, #371).
+    String primaryIPHaiku;
+#endif
 };
 
 } // namespace WebCore

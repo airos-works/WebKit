@@ -44,6 +44,7 @@
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/Forward.h>
 #include <wtf/HashFunctions.h>
+#include <wtf/HashMap.h>
 #include <wtf/HashTraits.h>
 #include <wtf/OrderedHashSet.h>
 #include <wtf/Platform.h>
@@ -125,6 +126,11 @@ enum class FontLookupOptions : uint8_t {
 struct SkiaTypefaceCacheKey {
     FontFamilyName family;
     SkFontStyle style;
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #323): matches restricted to the
+    // families every Summit has are cached apart from the unrestricted ones.
+    bool sharedFamiliesOnly { false };
+#endif
 
     friend bool operator==(const SkiaTypefaceCacheKey&, const SkiaTypefaceCacheKey&) = default;
 };
@@ -132,6 +138,9 @@ struct SkiaTypefaceCacheKey {
 inline void add(Hasher& hasher, const SkiaTypefaceCacheKey& key)
 {
     add(hasher, key.family, key.style.weight(), key.style.width(), key.style.slant());
+#if USE(SUMMIT)
+    add(hasher, key.sharedFamiliesOnly);
+#endif
 }
 
 struct SkiaTypefaceCacheKeyHashTraits : SimpleClassHashTraits<SkiaTypefaceCacheKey> {
@@ -245,7 +254,11 @@ public:
 
 #if USE(SKIA)
     static Vector<hb_feature_t> computeFeatures(const FontDescription&, const FontCreationContext&);
+#if USE(SUMMIT)
+    sk_sp<SkTypeface> matchFamilyStyle(const AtomString&, const SkFontStyle&, bool sharedFamiliesOnly = false);
+#else
     sk_sp<SkTypeface> matchFamilyStyle(const AtomString&, const SkFontStyle&);
+#endif
 
     WEBCORE_EXPORT SkFontMgr& fontManager() const;
     SkiaHarfBuzzFontCache& harfBuzzFontCache() LIFETIME_BOUND { return m_harfBuzzFontCache; }

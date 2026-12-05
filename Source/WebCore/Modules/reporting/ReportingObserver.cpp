@@ -36,6 +36,7 @@
 #include "InspectorInstrumentation.h"
 #include "IntegrityPolicyViolationReportBody.h"
 #include "LocalDOMWindow.h"
+#include "PermissionsPolicyViolationReportBody.h"
 #include "Report.h"
 #include "ReportBody.h"
 #include "ReportDictionary.h"
@@ -60,6 +61,7 @@ static bool isVisibleToReportingObservers(const String& type)
         "deprecation"_s,
         "dip"_s,
         "integrity-violation"_s,
+        "permissions-policy-violation"_s,
         "test"_s,
     }) };
     return visibleTypes.contains(type);
@@ -181,6 +183,17 @@ static std::optional<ReportDictionary::Body> dictionaryForReportBody(const Repor
     if (auto* testBody = dynamicDowncast<TestReportBody>(*body)) {
         return Report::TestReportBody {
             testBody->message(),
+        };
+    }
+
+    if (auto* permissionsPolicyBody = dynamicDowncast<PermissionsPolicyViolationReportBody>(*body)) {
+        return Report::PermissionsPolicyViolationReportBody {
+            permissionsPolicyBody->featureId(),
+            permissionsPolicyBody->sourceFile(),
+            permissionsPolicyBody->lineNumber(),
+            permissionsPolicyBody->columnNumber(),
+            permissionsPolicyBody->disposition(),
+            permissionsPolicyBody->message(),
         };
     }
 

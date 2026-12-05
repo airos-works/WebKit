@@ -418,7 +418,8 @@ ExceptionOr<void> MediaSource::clearLiveSeekableRange()
 
 bool MediaSource::contentTypeShouldGenerateTimestamps(const ContentType& contentType)
 {
-    return contentType.containerType() == "audio/aac"_s || contentType.containerType() == "audio/mpeg"_s;
+    auto container = contentType.containerType().convertToASCIILowercase();
+    return container == "audio/aac"_s || container == "audio/mpeg"_s;
 }
 
 void MediaSource::monitorSourceBuffers()
@@ -579,6 +580,10 @@ void MediaSource::setReadyState(ReadyState state)
     if (oldState == state)
         return;
 
+    if (state != ReadyState::Ended) {
+        ++m_endOfStreamGeneration;
+        m_finalizingParsers = false;
+    }
     if (RefPtr msp = m_private)
         msp->setReadyState(state);
 
@@ -618,15 +623,57 @@ void MediaSource::streamEndedWithError(std::optional<EndOfStreamError> error)
     if (isClosed())
         return;
 
+    // Containers with an undelimited final access unit need explicit EOF.
+    // readyState changes immediately, while playback remains open until their
+    // final samples, buffered ranges and duration have reached the main thread.
+    bool needsFlush = !error && std::ranges::any_of(m_sourceBuffers.get(), [](auto& buffer) { return buffer->requiresParserFlush(); });
+    if (needsFlush) {
+        uint64_t generation = ++m_endOfStreamGeneration;
+        m_finalizingParsers = true;
+        setReadyState(ReadyState::Ended);
+        // Preserve the synchronous duration change for already buffered
+        // frames. Finalization can extend it when delayed frames arrive.
+        MediaTime bufferedEnd;
+        for (Ref buffer : m_sourceBuffers.get()) {
+            if (auto span = buffer->bufferedInternal().span(); !span.empty())
+                bufferedEnd = std::max(bufferedEnd, span.back().end);
+        }
+        setDurationInternal(bufferedEnd);
+        Vector<Ref<MediaPromise>> promises;
+        for (Ref buffer : m_sourceBuffers.get()) {
+            if (buffer->requiresParserFlush())
+                promises.append(buffer->finishParsing());
+        }
+        MediaPromise::all(promises)->whenSettled(RunLoop::mainSingleton(), [client = m_client.copyRef(), generation](auto&& result) mutable {
+            client->ensureWeakOnDispatcher([generation, succeeded = !!result](MediaSource& source) {
+                if (source.m_endOfStreamGeneration != generation || !source.isEnded())
+                    return;
+                source.m_finalizingParsers = false;
+                for (Ref buffer : source.m_sourceBuffers.get())
+                    buffer->setMediaSourceEnded(true);
+                std::optional<EndOfStreamError> error;
+                if (!succeeded)
+                    error = EndOfStreamError::Decode;
+                source.completeEndOfStream(error);
+            });
+        });
+        return;
+    }
+    if (m_finalizingParsers) {
+        ++m_endOfStreamGeneration;
+        m_finalizingParsers = false;
+        for (Ref buffer : m_sourceBuffers.get())
+            buffer->setMediaSourceEnded(true);
+    }
+    setReadyState(ReadyState::Ended);
+    completeEndOfStream(error);
+}
+
+void MediaSource::completeEndOfStream(std::optional<EndOfStreamError> error)
+{
     Ref msp = *m_private;
 
-    // 2.4.7 https://dvcs.w3.org/hg/html-media/raw-file/tip/media-source/media-source.html#end-of-stream-algorithm
-
-    // 1. Change the readyState attribute value to "ended".
-    // 2. Queue a task to fire a simple event named sourceended at the MediaSource.
-    setReadyState(ReadyState::Ended);
-
-    // 3.
+    // 3. Complete the end-of-stream algorithm after any container finalization.
     if (!error) {
         // ↳ If error is not set, is null, or is an empty string
         // 1. Run the duration change algorithm with new duration set to the highest end time reported by
@@ -785,6 +832,13 @@ ExceptionOr<void> MediaSource::removeSourceBuffer(SourceBuffer& buffer)
     // 12. Destroy all resources for sourceBuffer.
     buffer.removedFromMediaSource();
 
+    if (m_finalizingParsers) {
+        // A removed buffer cannot make the remaining resource fail to end.
+        // Its old completion is ignored and remaining operations stay ordered.
+        ++m_endOfStreamGeneration;
+        m_finalizingParsers = false;
+        streamEndedWithError(std::nullopt);
+    }
     return { };
 }
 
@@ -1041,6 +1095,11 @@ bool MediaSource::isEnded() const
     return readyState() == ReadyState::Ended;
 }
 
+bool MediaSource::isPlaybackEnded() const
+{
+    return isEnded() && m_private && m_private->isEnded();
+}
+
 void MediaSource::elementIsShuttingDown()
 {
     ALWAYS_LOG(LOGIDENTIFIER);
@@ -1231,8 +1290,10 @@ void MediaSource::onReadyStateChange(ReadyState oldState, ReadyState newState)
         // We need to force the recalculation of the buffered range as its value depends
         // on the readyState.
         // https://w3c.github.io/media-source/#htmlmediaelement-extensions-buffered
-        for (auto& sourceBuffer : m_sourceBuffers.get())
-            sourceBuffer->setMediaSourceEnded(true);
+        if (!m_finalizingParsers) {
+            for (auto& sourceBuffer : m_sourceBuffers.get())
+                sourceBuffer->setMediaSourceEnded(true);
+        }
     }
     if (newState == ReadyState::Ended || (newState == ReadyState::Open && oldState == ReadyState::Ended))
         updateBufferedIfNeeded(true /* force */);

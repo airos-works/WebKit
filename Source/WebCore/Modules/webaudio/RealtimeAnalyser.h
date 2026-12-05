@@ -42,6 +42,9 @@ class RealtimeAnalyser {
     WTF_MAKE_NONCOPYABLE(RealtimeAnalyser);
 public:
     explicit RealtimeAnalyser(OptionSet<NoiseInjectionPolicy>);
+#if USE(SUMMIT)
+    RealtimeAnalyser(OptionSet<NoiseInjectionPolicy>, std::optional<uint64_t> noiseInjectionSalt);
+#endif
     virtual ~RealtimeAnalyser();
 
     size_t fftSize() const { return m_fftSize; }
@@ -107,6 +110,9 @@ private:
     // We should only do the FFT analysis once per render quantum.
     bool m_shouldDoFFTAnalysis { true };
     OptionSet<NoiseInjectionPolicy> m_noiseInjectionPolicies;
+#if USE(SUMMIT)
+    std::optional<uint64_t> m_noiseInjectionSalt;
+#endif
 };
 
 } // namespace WebCore

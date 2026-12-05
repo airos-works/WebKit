@@ -29,9 +29,14 @@
     UseCPPAPI
 ] interface WebExtensionAPIStorage {
 
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumAccessLevel] readonly attribute any AccessLevel;
+
     [Dynamic] readonly attribute WebExtensionAPIStorageArea local;
     [Dynamic] readonly attribute WebExtensionAPIStorageArea session;
     [Dynamic] readonly attribute WebExtensionAPIStorageArea sync;
+    // No enterprise policy source: an empty, read-only area, as in a browser without policies.
+    [Dynamic] readonly attribute WebExtensionAPIStorageArea managed;
 
     readonly attribute WebExtensionAPIEvent onChanged;
 };

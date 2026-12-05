@@ -118,6 +118,19 @@ template<typename IDLType> struct InspectorCanvasArgumentProcessor {
     }
 };
 
+#if ENABLE(CANVAS_HIT_REGIONS)
+struct CanvasHitRegionOptions;
+
+template<> struct InspectorCanvasArgumentProcessor<IDLDictionary<CanvasHitRegionOptions>> {
+    std::optional<InspectorCanvasProcessedArgument> operator()(InspectorCanvas&, const CanvasHitRegionOptions&)
+    {
+        // Hit regions do not draw pixels and may refer to DOM controls or paths
+        // that cannot be reconstructed from a canvas recording's JSON arguments.
+        return std::nullopt;
+    }
+};
+#endif
+
 // MARK: - Adaptors
 
 template<typename IDLType> struct InspectorCanvasArgumentProcessor<IDLNullable<IDLInterface<IDLType>>> {

@@ -5781,7 +5781,11 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationFModOnInts, double, (int32_t a, int32_t b))
 {
+#if USE(SUMMIT)
+    return Math::fmodDouble(a, b);
+#else
     return fmod(a, b);
+#endif
 }
 
 JSC_DEFINE_JIT_OPERATION(operationStringFromCharCode, JSCell*, (JSGlobalObject* globalObject, int32_t op1))

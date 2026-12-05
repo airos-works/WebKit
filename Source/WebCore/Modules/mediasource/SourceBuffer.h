@@ -133,6 +133,8 @@ public:
     NODELETE size_t memoryCost() const;
 
     void setMediaSourceEnded(bool isEnded);
+    bool requiresParserFlush() const { return m_private->requiresParserFlush(); }
+    Ref<MediaPromise> finishParsing() { return m_private->finishParsing(); }
     bool receivedFirstInitializationSegment() const { return m_receivedFirstInitializationSegment; }
 
 #if !RELEASE_LOG_DISABLED

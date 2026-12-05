@@ -32,15 +32,22 @@
 #include <wtf/Ref.h>
 #include <wtf/RefCounted.h>
 #include <wtf/RefPtr.h>
+#include <optional>
 
 namespace WebCore::ContentExtensions {
 
 class CompiledContentExtension;
+#if USE(SUMMIT)
+class SummitLibrary;
+#endif
 
 class ContentExtension : public RefCounted<ContentExtension> {
 public:
     enum class ShouldCompileCSS : bool { No, Yes };
     static Ref<ContentExtension> create(const String& identifier, Ref<CompiledContentExtension>&&, URL&&, ShouldCompileCSS);
+#if USE(SUMMIT)
+    ~ContentExtension();
+#endif
 
     const String& identifier() const LIFETIME_BOUND { return m_identifier; }
     const URL& extensionBaseURL() const LIFETIME_BOUND { return m_extensionBaseURL; }
@@ -63,15 +70,20 @@ private:
     void compileGlobalDisplayNoneStyleSheet();
 
     void populateTopURLActionCacheIfNeeded(const URL& topURL) const;
-    mutable URL m_cachedTopURL;
+    mutable std::optional<URL> m_cachedTopURL;
     mutable DFABytecodeInterpreter::Actions m_cachedTopURLActions;
 
     void populateFrameURLActionCacheIfNeeded(const URL& frameURL) const;
-    mutable URL m_cachedFrameURL;
+    mutable std::optional<URL> m_cachedFrameURL;
     mutable DFABytecodeInterpreter::Actions m_cachedFrameURLActions;
 
     Vector<uint64_t> m_universalActions;
     mutable DFABytecodeInterpreter m_urlFiltersInterpreter;
+#if USE(SUMMIT)
+    // Summit's lists: the library of their first rule (SummitContentBlocker.h), read once.
+    friend RefPtr<SummitLibrary> summitLibrary(const ContentExtension&);
+    mutable std::optional<RefPtr<SummitLibrary>> m_summitLibrary;
+#endif
 };
 
 } // namespace WebCore::ContentExtensions

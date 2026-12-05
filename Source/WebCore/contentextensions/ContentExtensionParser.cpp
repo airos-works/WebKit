@@ -128,6 +128,15 @@ static std::expected<Trigger, std::error_code> loadTrigger(const JSON::Object& r
 
     Trigger trigger;
     trigger.urlFilter = urlFilter;
+    if (auto alternativesValue = triggerObject->getValue("url-filter-alternatives"_s)) {
+        auto alternatives = alternativesValue->asArray();
+        if (!alternatives || !alternatives->length())
+            return makeUnexpected(ContentExtensionError::JSONInvalidConditionList);
+        auto patterns = getStringList(*alternatives);
+        if (!patterns)
+            return makeUnexpected(patterns.error());
+        trigger.urlFilterAlternatives = WTF::move(*patterns);
+    }
 
     if (std::optional<bool> urlFilterCaseSensitiveValue = triggerObject->getBoolean("url-filter-is-case-sensitive"_s))
         trigger.urlFilterIsCaseSensitive = *urlFilterCaseSensitiveValue;
@@ -207,6 +216,16 @@ static std::expected<Trigger, std::error_code> loadTrigger(const JSON::Object& r
     if (auto error = checkCondition("unless-frame-url"_s, getStringList, ActionCondition::UnlessFrameURL))
         return makeUnexpected(error);
 
+    if (auto groupsValue = triggerObject->getValue("url-conditions"_s)) {
+        if ((trigger.flags & ActionConditionMask) || trigger.topURLFilterIsCaseSensitive || trigger.frameURLFilterIsCaseSensitive)
+            return makeUnexpected(ContentExtensionError::JSONMultipleConditions);
+        auto groups = parseURLConditionGroups(*groupsValue);
+        if (!groups)
+            return makeUnexpected(ContentExtensionError::JSONInvalidConditionList);
+        trigger.flags |= static_cast<ResourceFlags>(ActionCondition::Conjunction) | urlConditionRequirements(*groups);
+        trigger.urlConditionGroups = WTF::move(*groups);
+    }
+
     trigger.checkValidity();
     return trigger;
 }
@@ -229,7 +248,7 @@ WebCore::CSSParserContext contentExtensionCSSParserContext()
     return context;
 }
 
-static std::optional<std::expected<Action, std::error_code>> loadAction(const JSON::Object& ruleObject, const String& urlFilter, CSSSelectorsAllowed selectorsAllowed)
+static std::optional<std::expected<Action, std::error_code>> loadAction(const JSON::Object& ruleObject, const String& urlFilter, CSSSelectorsAllowed selectorsAllowed, const HashSet<String>* invalidSelectors = nullptr)
 {
     auto actionObject = ruleObject.getObject("action"_s);
     if (!actionObject)
@@ -255,8 +274,15 @@ static std::optional<std::expected<Action, std::error_code>> loadAction(const JS
         String selectorString = actionObject->getString("selector"_s);
         if (!selectorString)
             return makeUnexpected(ContentExtensionError::JSONInvalidCSSDisplayNoneActionType);
+#if USE(SUMMIT)
+        // Checked ahead, on the main thread, when the list is parsed elsewhere (parseRuleList(const JSON::Array&, ...)).
+        if (invalidSelectors ? invalidSelectors->contains(selectorString) : !isValidCSSSelector(selectorString))
+            return std::nullopt; // Skip rules with invalid selectors to be backwards-compatible.
+#else
+        UNUSED_PARAM(invalidSelectors);
         if (!isValidCSSSelector(selectorString))
             return std::nullopt; // Skip rules with invalid selectors to be backwards-compatible.
+#endif
         return Action { CSSDisplayNoneSelectorAction { { WTF::move(selectorString) } } };
     }
     if (actionType == "make-https"_s)
@@ -282,13 +308,13 @@ static std::optional<std::expected<Action, std::error_code>> loadAction(const JS
     return makeUnexpected(ContentExtensionError::JSONInvalidActionType);
 }
 
-static std::optional<std::expected<ContentExtensionRule, std::error_code>> loadRule(const JSON::Object& ruleObject, CSSSelectorsAllowed selectorsAllowed)
+static std::optional<std::expected<ContentExtensionRule, std::error_code>> loadRule(const JSON::Object& ruleObject, CSSSelectorsAllowed selectorsAllowed, const HashSet<String>* invalidSelectors = nullptr)
 {
     auto trigger = loadTrigger(ruleObject);
     if (!trigger.has_value())
         return makeUnexpected(trigger.error());
 
-    auto action = loadAction(ruleObject, trigger->urlFilter, selectorsAllowed);
+    auto action = loadAction(ruleObject, trigger->urlFilter, selectorsAllowed, invalidSelectors);
     if (!action)
         return std::nullopt;
     if (!action->has_value())
@@ -316,6 +342,10 @@ static std::optional<std::expected<ContentExtensionRule, std::error_code>> loadR
     return { { { WTF::move(trigger.value()), Action { ReportIdentifierAction { WTF::move(rulesetIdentifier), identifier.value() } } } } };
 }
 
+#if USE(SUMMIT)
+static std::expected<Vector<ContentExtensionRule>, std::error_code> loadRules(const JSON::Array&, CSSSelectorsAllowed, const HashSet<String>* invalidSelectors);
+#endif
+
 static std::expected<Vector<ContentExtensionRule>, std::error_code> loadEncodedRules(const String& ruleJSON, CSSSelectorsAllowed selectorsAllowed)
 {
     auto decodedRules = JSON::Value::parseJSON(ruleJSON);
@@ -327,6 +357,14 @@ static std::expected<Vector<ContentExtensionRule>, std::error_code> loadEncodedR
     if (!topLevelArray)
         return makeUnexpected(ContentExtensionError::JSONTopLevelStructureNotAnArray);
 
+#if USE(SUMMIT)
+    return loadRules(*topLevelArray, selectorsAllowed, nullptr);
+}
+
+static std::expected<Vector<ContentExtensionRule>, std::error_code> loadRules(const JSON::Array& rules, CSSSelectorsAllowed selectorsAllowed, const HashSet<String>* invalidSelectors)
+{
+    const auto* topLevelArray = &rules;
+#endif
     constexpr size_t maxRuleCount = 150000;
     if (topLevelArray->length() > maxRuleCount)
         return makeUnexpected(ContentExtensionError::JSONTooManyRules);
@@ -336,19 +374,31 @@ static std::expected<Vector<ContentExtensionRule>, std::error_code> loadEncodedR
         if (!ruleObject)
             return makeUnexpected(ContentExtensionError::JSONInvalidRule);
 
+#if USE(SUMMIT)
+        auto rule = loadRule(*ruleObject, selectorsAllowed, invalidSelectors);
+#else
         auto rule = loadRule(*ruleObject, selectorsAllowed);
+#endif
         if (!rule)
             continue;
         if (!rule->has_value())
             return makeUnexpected(rule->error());
-        ruleList.append(WTF::move(rule->value()));
 
         auto ruleIdentifier = loadRuleIdentifier(*ruleObject);
-        if (!ruleIdentifier)
-            continue;
-        if (!ruleIdentifier->has_value())
+        if (ruleIdentifier && !ruleIdentifier->has_value())
             return makeUnexpected(ruleIdentifier->error());
-        ruleList.append(WTF::move(ruleIdentifier->value()));
+#if PLATFORM(HAIKU)
+        // A rule that stops the ones after it (a declarativeNetRequest allow
+        // rule) is reported before it, or it would stop its own report too.
+        if (ruleIdentifier && std::holds_alternative<IgnoreFollowingRulesAction>(rule->value().action().data())) {
+            ruleList.append(WTF::move(ruleIdentifier->value()));
+            ruleList.append(WTF::move(rule->value()));
+            continue;
+        }
+#endif
+        ruleList.append(WTF::move(rule->value()));
+        if (ruleIdentifier)
+            ruleList.append(WTF::move(ruleIdentifier->value()));
     }
 
     return ruleList;
@@ -375,6 +425,49 @@ std::expected<Vector<ContentExtensionRule>, std::error_code> parseRuleList(const
 
     return ruleList;
 }
+
+#if USE(SUMMIT)
+std::expected<Ref<JSON::Array>, std::error_code> parseRuleListJSON(const String& ruleJSON)
+{
+    auto decodedRules = JSON::Value::parseJSON(ruleJSON);
+    if (!decodedRules)
+        return makeUnexpected(ContentExtensionError::JSONInvalid);
+    RefPtr topLevelArray = decodedRules->asArray();
+    if (!topLevelArray)
+        return makeUnexpected(ContentExtensionError::JSONTopLevelStructureNotAnArray);
+    return topLevelArray.releaseNonNull();
+}
+
+Vector<String> cssDisplayNoneSelectors(const JSON::Array& rules)
+{
+    HashSet<String> seen;
+    Vector<String> selectors;
+    for (auto& value : rules) {
+        auto ruleObject = value->asObject();
+        if (!ruleObject)
+            continue;
+        auto actionObject = ruleObject->getObject("action"_s);
+        if (!actionObject || actionObject->getString("type"_s) != "css-display-none"_s)
+            continue;
+        auto selector = actionObject->getString("selector"_s);
+        if (!selector || !seen.add(selector).isNewEntry)
+            continue;
+        // Copied: the strings go to the main thread, and the list's stay here.
+        selectors.append(selector.isolatedCopy());
+    }
+    return selectors;
+}
+
+std::expected<Vector<ContentExtensionRule>, std::error_code> parseRuleList(const JSON::Array& rules, const HashSet<String>& invalidSelectors)
+{
+    auto ruleList = loadRules(rules, CSSSelectorsAllowed::Yes, &invalidSelectors);
+    if (!ruleList.has_value())
+        return makeUnexpected(ruleList.error());
+    if (ruleList->isEmpty())
+        return makeUnexpected(ContentExtensionError::JSONContainsNoRules);
+    return ruleList;
+}
+#endif
 
 } // namespace WebCore::ContentExtensions
 

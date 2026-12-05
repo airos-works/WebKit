@@ -73,15 +73,22 @@ public:
     bool isRegistered() const { return m_registered; }
     PerformanceObserverCallback& callback() LIFETIME_BOUND { return m_callback.get(); }
     Seconds durationThreshold() const { return m_durationThreshold; }
+    bool shouldReceiveHeldEventEntry(uint32_t heldDurationUpdate, bool isInEntryBuffer) const;
 
 private:
     PerformanceObserver(ScriptExecutionContext&, Ref<PerformanceObserverCallback>&&);
+    void noteEventObservation(EnumSet<PerformanceEntry::Type> newTypes, bool isBuffered);
 
     RefPtr<Performance> m_performance;
     Vector<Ref<PerformanceEntry>> m_entriesToDeliver;
     const Ref<PerformanceObserverCallback> m_callback;
     EnumSet<PerformanceEntry::Type> m_typeFilter;
     Seconds m_durationThreshold;
+    // Performance::heldEventDurationUpdate() when this observer started to
+    // observe event timing entries, and when it last asked for the buffered
+    // ones.
+    uint32_t m_eventObservationUpdate { 0 };
+    std::optional<uint32_t> m_bufferedEventObservationUpdate;
     bool m_registered { false };
     bool m_isTypeObserver { false };
     bool m_hasNavigationTiming { false };

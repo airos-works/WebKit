@@ -35,6 +35,10 @@
 
 #include "CDMKeySystemConfiguration.h"
 #include "CDMRestrictions.h"
+#if OS(HAIKU)
+#include "ContentType.h"
+#include "MediaPlayer.h"
+#endif
 #include "CDMSessionType.h"
 #include "CDMUtilities.h"
 #include "InitDataRegistry.h"
@@ -59,6 +63,11 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(CDMInstanceClearKey);
 
 static std::optional<Vector<Ref<KeyHandle>>> parseLicenseFormat(const JSON::Object& root)
 {
+#if OS(HAIKU)
+    auto type = root.find("type"_s);
+    if (type != root.end() && type->value->asString() != "temporary"_s)
+        return std::nullopt;
+#endif
     // If the 'keys' key is present in the root object, parse the JSON further
     // according to the specified 'license' format.
     auto it = root.find("keys"_s);
@@ -78,7 +87,7 @@ static std::optional<Vector<Ref<KeyHandle>>> parseLicenseFormat(const JSON::Obje
                 return false;
 
             auto keyType = keyObject->getString("kty"_s);
-            if (!keyType || !equalLettersIgnoringASCIICase(keyType, "oct"_s))
+            if (keyType != "oct"_s)
                 return false;
 
             auto keyID = keyObject->getString("kid"_s);
@@ -96,6 +105,10 @@ static std::optional<Vector<Ref<KeyHandle>>> parseLicenseFormat(const JSON::Obje
             auto keyHandleValueData = base64URLDecode(keyValue);
             if (!keyHandleValueData)
                 return false;
+#if OS(HAIKU)
+            if (keyIDData->isEmpty() || keyIDData->size() > 512 || keyHandleValueData->size() != 16 || decodedKeys.size() >= 512)
+                return false;
+#endif
 
             decodedKeys.append(KeyHandle::create(CDMInstanceSession::KeyStatus::Usable, WTF::move(*keyIDData), WTF::move(*keyHandleValueData)));
             return true;
@@ -142,59 +155,48 @@ static bool parseLicenseReleaseAcknowledgementFormat(const JSON::Object& root)
 // This function extracts the KeyIds count and the location of the first KeyId in initData buffer.
 static std::pair<unsigned, unsigned> extractKeyidsLocationFromCencInitData(const SharedBuffer& initData)
 {
-    std::pair<unsigned, unsigned> keyIdsMap(0, 0);
-
-    // Check the initData size.
-    if (initData.isEmpty() || initData.size() > std::numeric_limits<unsigned>::max())
-        return keyIdsMap;
-
     auto data = initData.span();
-    unsigned initDataSize = data.size();
-    unsigned index = 0;
-    unsigned psshSize = 0;
-
-    // Search in the concatenated or the simple InitData, the ClearKey PSSH.
-    bool foundPssh = false;
-    while (true) {
-
-        // Check the overflow InitData.
-        if (index + 12 + ClearKey::cencSystemId.size() >= initDataSize)
-            return keyIdsMap;
-
-        psshSize = data[index + 2] * 256 + data[index + 3];
-
-        // Check the pssh size
-        if (!psshSize)
-            return keyIdsMap;
-
-        // 12 = BMFF box header + Full box header.
-        if (spanHasPrefix(data.subspan(index + 12), std::span { ClearKey::cencSystemId })) {
-            foundPssh = true;
-            break;
+    if (data.size() > 1024 * 1024)
+        return { 0, 0 };
+    auto read32 = [&](size_t at) -> uint32_t {
+        return uint32_t(data[at]) << 24 | uint32_t(data[at + 1]) << 16 | uint32_t(data[at + 2]) << 8 | data[at + 3];
+    };
+    size_t at = 0;
+    std::pair<unsigned, unsigned> result { 0, 0 };
+    while (at < data.size()) {
+        if (data.size() - at < 8 || read32(at + 4) != 0x70737368)
+            return { 0, 0 };
+        uint64_t size = read32(at);
+        size_t header = 8;
+        if (size == 1) {
+            if (data.size() - at < 16) return { 0, 0 };
+            size = uint64_t(read32(at + 8)) << 32 | read32(at + 12);
+            header = 16;
+        } else if (!size)
+            size = data.size() - at;
+        if (size < header + 24 || size > data.size() - at)
+            return { 0, 0 };
+        size_t boxEnd = at + size;
+        size_t payload = at + header;
+        unsigned version = data[payload];
+        if (version > 1 || (read32(payload) & 0xffffff)) return { 0, 0 };
+        bool common = spanHasPrefix(data.subspan(payload + 4), std::span { ClearKey::cencSystemId });
+        size_t cursor = payload + 20;
+        unsigned count = 0;
+        size_t firstKey = 0;
+        if (version == 1) {
+            count = read32(cursor);
+            cursor += 4;
+            if (count > (boxEnd - cursor) / ClearKey::KeyIDSizeInBytes) return { 0, 0 };
+            firstKey = cursor;
+            cursor += size_t(count) * ClearKey::KeyIDSizeInBytes;
         }
-        index += psshSize;
+        if (boxEnd - cursor < 4 || read32(cursor) != boxEnd - cursor - 4) return { 0, 0 };
+        if (!result.first && common && version == 1 && count && count <= 512)
+            result = { count, unsigned(firstKey) };
+        at = boxEnd;
     }
-
-    // Check if the InitData contains the ClearKey PSSH.
-    if (!foundPssh)
-        return keyIdsMap;
-
-    index += (12 + ClearKey::cencSystemId.size()); // 12 (BMFF box header + Full box header) + SystemID size.
-
-    // Check the overflow.
-    if (index + 3 >= initDataSize)
-        return keyIdsMap;
-
-    keyIdsMap.first = data[index + 3]; // Read the KeyIdsCount.
-    index += 4; // KeyIdsCount size.
-
-    // Check the overflow.
-    if ((index + (keyIdsMap.first * ClearKey::KeyIDSizeInBytes)) >= initDataSize)
-        return keyIdsMap;
-
-    keyIdsMap.second = index; // The location of the first KeyId in initData.
-
-    return keyIdsMap;
+    return result;
 }
 
 // This function checks if the initData sharedBuffer is a valid CENC initData.
@@ -273,7 +275,7 @@ std::unique_ptr<CDMPrivate> CDMFactoryClearKey::createCDM(const String& keySyste
 bool CDMFactoryClearKey::supportsKeySystem(const String& keySystem)
 {
     // `org.w3.clearkey` is the only supported key system.
-    return equalLettersIgnoringASCIICase(keySystem, "org.w3.clearkey"_s);
+    return keySystem == "org.w3.clearkey"_s;
 }
 
 CDMPrivateClearKey::CDMPrivateClearKey() = default;
@@ -295,6 +297,36 @@ NODELETE static bool containsPersistentLicenseType(const Vector<CDMSessionType>&
 
 bool CDMPrivateClearKey::supportsConfiguration(const CDMKeySystemConfiguration& configuration) const
 {
+#if OS(HAIKU)
+    if (configuration.persistentState == CDMRequirement::Required || containsPersistentLicenseType(configuration.sessionTypes))
+        return false;
+    // The native decrypter handles 'cenc', 'cbc1', 'cens' and 'cbcs' MP4
+    // (H.264, HEVC, VP9, AV1, AAC, Opus) and WebM encryption; the Media
+    // Source player then decides whether it can decode the codecs.
+    auto supported = [](const CDMMediaCapability& capability) {
+        ContentType type { capability.contentType };
+        auto container = type.containerType().convertToASCIILowercase();
+        bool webm = container == "video/webm"_s || container == "audio/webm"_s;
+        if (container != "video/mp4"_s && container != "audio/mp4"_s && !webm)
+            return false;
+        // WebM encryption is AES-CTR, as 'cenc'.
+        if (webm && capability.encryptionScheme && *capability.encryptionScheme != CDMEncryptionScheme::cenc)
+            return false;
+        for (const auto& codec : type.codecs()) {
+            if (!webm && !codec.startsWith("avc1."_s) && !codec.startsWith("avc3."_s) && !codec.startsWith("hvc1."_s) && !codec.startsWith("hev1."_s)
+                && !codec.startsWith("vp09."_s) && !codec.startsWith("av01."_s) && !codec.startsWith("mp4a.40."_s) && codec != "opus"_s)
+                return false;
+        }
+#if ENABLE(MEDIA_SOURCE)
+        MediaEngineSupportParameters parameters { .platformType = PlatformMediaDecodingType::MediaSource, .type = type };
+        if (MediaPlayer::supportsType(parameters) == MediaPlayer::SupportsType::IsNotSupported)
+            return false;
+#endif
+        return capability.robustness.isEmpty();
+    };
+    if (!std::ranges::all_of(configuration.audioCapabilities, supported) || !std::ranges::all_of(configuration.videoCapabilities, supported))
+        return false;
+#endif
     // Reject any configuration that marks distinctive identifier as required.
     if (configuration.distinctiveIdentifier == CDMRequirement::Required)
         return false;
@@ -309,6 +341,10 @@ bool CDMPrivateClearKey::supportsConfiguration(const CDMKeySystemConfiguration& 
 
 bool CDMPrivateClearKey::supportsConfigurationWithRestrictions(const CDMKeySystemConfiguration& configuration, const CDMRestrictions& restrictions) const
 {
+#if OS(HAIKU)
+    if (!supportsConfiguration(configuration))
+        return false;
+#endif
     // Reject any configuration that marks distincitive identifier as required, or that marks
     // distinctive identifier as optional even when restrictions mark it as denied.
     if ((configuration.distinctiveIdentifier == CDMRequirement::Optional && restrictions.distinctiveIdentifierDenied)
@@ -330,6 +366,10 @@ bool CDMPrivateClearKey::supportsConfigurationWithRestrictions(const CDMKeySyste
 
 bool CDMPrivateClearKey::supportsSessionTypeWithConfiguration(const CDMSessionType& sessionType, const CDMKeySystemConfiguration& configuration) const
 {
+#if OS(HAIKU)
+    if (sessionType != CDMSessionType::Temporary)
+        return false;
+#endif
     // Only support the 'temporary' and 'persistent-license' session types.
     if (sessionType != CDMSessionType::Temporary && sessionType != CDMSessionType::PersistentLicense)
         return false;
@@ -344,6 +384,10 @@ Vector<String> CDMPrivateClearKey::supportedRobustnesses() const
 
 CDMRequirement CDMPrivateClearKey::distinctiveIdentifiersRequirement(const CDMKeySystemConfiguration&, const CDMRestrictions& restrictions) const
 {
+#if OS(HAIKU)
+    UNUSED_PARAM(restrictions);
+    return CDMRequirement::NotAllowed;
+#endif
     // Distinctive identifier is not allowed if it's been denied, otherwise it's optional.
     if (restrictions.distinctiveIdentifierDenied)
         return CDMRequirement::NotAllowed;
@@ -352,6 +396,10 @@ CDMRequirement CDMPrivateClearKey::distinctiveIdentifiersRequirement(const CDMKe
 
 CDMRequirement CDMPrivateClearKey::persistentStateRequirement(const CDMKeySystemConfiguration&, const CDMRestrictions& restrictions) const
 {
+#if OS(HAIKU)
+    UNUSED_PARAM(restrictions);
+    return CDMRequirement::NotAllowed;
+#endif
     // Persistent state is not allowed if it's been denied, otherwise it's optional.
     if (restrictions.persistentStateDenied)
         return CDMRequirement::NotAllowed;
@@ -395,7 +443,8 @@ bool CDMPrivateClearKey::supportsInitData(const String& initDataType, const Shar
     if (equalLettersIgnoringASCIICase(initDataType, "cenc"_s) && isCencInitData(initData))
         return true;
 
-    // Validate the initData buffer as WebM initData.
+    // Validate the initData buffer as WebM initData. Haiku's WebM parser
+    // reads encrypted WebM now, and its `encrypted` events carry this type.
     if (equalLettersIgnoringASCIICase(initDataType, "webm"_s) && !initData.isEmpty())
         return true;
 
@@ -405,7 +454,7 @@ bool CDMPrivateClearKey::supportsInitData(const String& initDataType, const Shar
 RefPtr<SharedBuffer> CDMPrivateClearKey::sanitizeResponse(const SharedBuffer& response) const
 {
     // Validate the response buffer as an JSON object.
-    if (!CDMUtilities::parseJSONObject(response))
+    if (response.size() > 1024 * 1024 || !CDMUtilities::parseJSONObject(response))
         return nullptr;
 
     return response.makeContiguous();
@@ -450,6 +499,13 @@ RefPtr<CDMInstanceSession> CDMInstanceClearKey::createSession()
     return adoptRef(new CDMInstanceSessionClearKey(*this));
 }
 
+CDMInstanceSessionClearKey::~CDMInstanceSessionClearKey()
+{
+#if OS(HAIKU)
+    if (RefPtr parent = parentInstance()) parent->unrefAllKeysFrom(m_keyStore);
+#endif
+}
+
 void CDMInstanceSessionClearKey::requestLicense(LicenseType, KeyGroupingStrategy, const String& initDataType, Ref<SharedBuffer>&& initData, LicenseCallback&& callback)
 {
     if (RefPtr parentInstance = this->parentInstance())
@@ -462,6 +518,21 @@ void CDMInstanceSessionClearKey::requestLicense(LicenseType, KeyGroupingStrategy
 
     if (equalLettersIgnoringASCIICase(initDataType, "webm"_s))
         initData = extractKeyIdFromWebMInitData(initData.get());
+
+#if OS(HAIKU)
+    // Always construct the license request ourselves, including its required
+    // session type, instead of echoing arbitrary fields in keyids input.
+    auto request = CDMUtilities::parseJSONObject(initData.get());
+    auto kids = request ? request->getArray("kids"_s) : nullptr;
+    if (!kids || !kids->length() || kids->length() > 512) {
+        callback(SharedBuffer::create(), emptyString(), false, Failed);
+        return;
+    }
+    auto message = JSON::Object::create();
+    message->setArray("kids"_s, kids.releaseNonNull());
+    message->setString("type"_s, "temporary"_s);
+    initData = SharedBuffer::create(makeUTF8CString(message->toJSONString()).span());
+#endif
 
     callOnMainThread(
         [sessionID = m_sessionID, callback = WTF::move(callback), initData = WTF::move(initData)]() mutable {
@@ -520,7 +591,11 @@ void CDMInstanceSessionClearKey::updateLicense(const String& sessionId, LicenseT
         return;
     }
 
-    if (parseLicenseReleaseAcknowledgementFormat(*root)) {
+    if (
+#if OS(HAIKU)
+        false &&
+#endif
+        parseLicenseReleaseAcknowledgementFormat(*root)) {
         LOG_WITH_STREAM(EME, stream << "EME - ClearKey - session "_s << sessionId << " release acknowledged, clearing all known keys"_s);
         parentInstance->unrefAllKeysFrom(m_keyStore);
         m_keyStore.clear();
@@ -546,6 +621,10 @@ void CDMInstanceSessionClearKey::loadSession(LicenseType, const String& sessionI
 
 void CDMInstanceSessionClearKey::closeSession(const String&, CloseSessionCallback&& callback)
 {
+#if OS(HAIKU)
+    if (RefPtr parent = parentInstance()) parent->unrefAllKeysFrom(m_keyStore);
+    m_keyStore.clear();
+#endif
     callOnMainThread(
         [weakThis = WeakPtr { *this }, callback = WTF::move(callback)] () mutable {
             if (!weakThis)
@@ -557,6 +636,16 @@ void CDMInstanceSessionClearKey::closeSession(const String&, CloseSessionCallbac
 
 void CDMInstanceSessionClearKey::removeSessionData(const String& sessionId, LicenseType, RemoveSessionDataCallback&& callback)
 {
+#if OS(HAIKU)
+    ASSERT_UNUSED(sessionId, sessionId == m_sessionID);
+    auto statuses = m_keyStore.allKeysAs(CDMInstanceSession::KeyStatus::Released);
+    if (RefPtr parent = parentInstance()) parent->unrefAllKeysFrom(m_keyStore);
+    m_keyStore.clear();
+    callOnMainThread([callback = WTF::move(callback), statuses = WTF::move(statuses)]() mutable {
+        callback(WTF::move(statuses), nullptr, SuccessValue::Succeeded);
+    });
+    return;
+#endif
     ASSERT_UNUSED(sessionId, sessionId == m_sessionID);
 
     auto dispatchCallback =
@@ -592,6 +681,9 @@ void CDMInstanceSessionClearKey::removeSessionData(const String& sessionId, Lice
         message = SharedBuffer::create(utf8Bytes(messageString));
     }
 
+#if OS(HAIKU)
+    if (RefPtr parent = parentInstance()) parent->unrefAllKeysFrom(m_keyStore);
+#endif
     m_keyStore.clear();
     dispatchCallback(WTF::move(keyStatusVector), Ref<SharedBuffer>(*message), SuccessValue::Succeeded);
 }

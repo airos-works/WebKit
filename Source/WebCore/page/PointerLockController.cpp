@@ -40,6 +40,7 @@
 #include "Page.h"
 #include "PlatformMouseEvent.h"
 #include "PointerCaptureController.h"
+#include "PointerEvent.h"
 #include "TaskSource.h"
 #include "UserGestureIndicator.h"
 #include "VoidCallback.h"
@@ -277,7 +278,16 @@ void PointerLockController::dispatchLockedMouseEvent(const PlatformMouseEvent& e
         return;
 
     Ref protectedElement { *m_element };
-    protectedElement->dispatchMouseEvent(m_options.unadjustedMovement ? UnadjustedMovementPlatformMouseEvent(event) : event, eventType, event.clickCount());
+    const auto& adjustedEvent = m_options.unadjustedMovement ? UnadjustedMovementPlatformMouseEvent(event) : event;
+#if ENABLE(POINTER_RAW_UPDATE)
+    auto& controller = m_page->pointerCaptureController();
+    if (RefPtr rawEvent = controller.rawUpdateForMouseEvent(protectedElement.get(), adjustedEvent, eventType)) {
+        controller.dispatchEvent(*rawEvent, protectedElement.ptr());
+        if (m_element != protectedElement.ptr() || !protectedElement->document().frame())
+            return;
+    }
+#endif
+    protectedElement->dispatchMouseEvent(adjustedEvent, eventType, event.clickCount());
 
     // Create click events
     if (eventType == eventNames().mouseupEvent)

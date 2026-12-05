@@ -1,0 +1,24 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// declarativeContent.onPageChanged: a declarative event, with rules instead of
+// listeners (addRules, removeRules, getRules).
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIDeclarativeContentEvent {
+
+    [NeedsScriptContext, RaisesStringException] void addRules([ValuesAllowed] any rules, [Optional, CallbackHandler] function callback);
+    [NeedsScriptContext, RaisesStringException] void removeRules([Optional, ValuesAllowed] any ruleIdentifiers, [Optional, CallbackHandler] function callback);
+    [NeedsScriptContext, RaisesStringException] void getRules([Optional, ValuesAllowed] any ruleIdentifiers, [Optional, CallbackHandler] function callback);
+
+    // As in Chrome, the event takes no listeners.
+    [NeedsScriptContext, RaisesStringException] void addListener([ValuesAllowed] any listener);
+    [NeedsScriptContext] void removeListener([ValuesAllowed] any listener);
+    [NeedsScriptContext] boolean hasListener([ValuesAllowed] any listener);
+
+};

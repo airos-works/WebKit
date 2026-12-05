@@ -20,7 +20,8 @@
 #include "config.h"
 #include "WebExtensionURLSchemeHandler.h"
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+// Summit WebExtensions (WPE) has its own, in haiku/WebExtensionURLSchemeHandlerHaiku.cpp.
+#if ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)
 
 #include "WebExtensionController.h"
 #include "WebURLSchemeTask.h"
@@ -52,4 +53,4 @@ void WebExtensionURLSchemeHandler::platformTaskCompleted(WebURLSchemeTask&)
 
 } // namespace WebKit
 
-#endif // ENABLE(WK_WEB_EXTENSIONS)
+#endif // ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)

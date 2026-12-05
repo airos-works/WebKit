@@ -26,10 +26,15 @@
 [
     Conditional=WK_WEB_EXTENSIONS,
     MainWorldOnly,
+    UseCPPAPI,
 ] interface WebExtensionAPIWindowsEvent {
 
-    [NeedsFrameIdentifier, RaisesException] void addListener([CallbackHandler] function listener, [Optional, NSDictionary] any filter);
+    [NeedsFrameIdentifier, RaisesStringException] void addListener([CallbackHandler] function listener, [Optional, JSONValue] any filter);
     [NeedsFrameIdentifier] void removeListener([CallbackHandler] function listener);
     boolean hasListener([CallbackHandler] function listener);
+    [Platform=SUMMIT] boolean hasListeners();
+    [Platform=SUMMIT, RaisesStringException] void addRules([Optional, ValuesAllowed] any rules, [Optional, ValuesAllowed] any callback);
+    [Platform=SUMMIT, RaisesStringException] void getRules([Optional, ValuesAllowed] any ruleIdentifiers, [Optional, ValuesAllowed] any callback);
+    [Platform=SUMMIT, RaisesStringException] void removeRules([Optional, ValuesAllowed] any ruleIdentifiers, [Optional, ValuesAllowed] any callback);
 
 };

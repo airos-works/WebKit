@@ -132,6 +132,12 @@ void MHTMLParser::addResourceToArchive(ArchiveResource* resource, MHTMLArchive* 
         return;
     }
 
+    // An SVG document is also an image: an <img> or a CSS background looks
+    // it up among the subresources by URL, which a frame alone is not part
+    // of, so it would never finish loading from the archive (Summit #161).
+    if (MIMETypeRegistry::isSupportedImageMIMEType(mimeType) || mimeType == "image/svg+xml"_s)
+        m_resources.append(resource);
+
     auto subframe = MHTMLArchive::create();
     subframe->setMainResource(*resource);
     m_frames.append(WTF::move(subframe));

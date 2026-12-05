@@ -41,18 +41,63 @@
 #include <wtf/RuntimeApplicationChecks.h>
 #include <wtf/TZoneMallocInlines.h>
 
+#if PLATFORM(HAIKU)
+#include <wtf/Lock.h>
+#include <wtf/NeverDestroyed.h>
+#endif
+
 namespace WebKit {
 using namespace WebCore;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(NetworkStorageSession);
 
-#if !PLATFORM(COCOA) && !USE(SOUP)
+#if PLATFORM(HAIKU)
+// Sites where the user allows cross-site cookies (Summit #141): third parties
+// embedded in their pages keep their cookies, as if tracking prevention were
+// off there. They are the data store's persisted sites
+// (WebsiteDataStore::setPersistedSiteURLs, which also keeps their data from
+// tracking prevention's website data removal), given per session by
+// NetworkSession. Read on the network process's main thread and on the
+// statistics queue (ResourceLoadStatisticsStore), hence the lock.
+static Lock crossSiteCookieExceptionsLock;
+
+static HashMap<PAL::SessionID, HashSet<RegistrableDomain>>& crossSiteCookieExceptions()
+{
+    static NeverDestroyed<HashMap<PAL::SessionID, HashSet<RegistrableDomain>>> exceptions;
+    return exceptions;
+}
+
+void setCrossSiteCookieExceptionsHaiku(PAL::SessionID sessionID, const HashSet<RegistrableDomain>& domains)
+{
+    HashSet<RegistrableDomain> copy;
+    for (auto& domain : domains) {
+        if (!domain.isEmpty())
+            copy.add(domain.isolatedCopy());
+    }
+    Locker locker { crossSiteCookieExceptionsLock };
+    if (copy.isEmpty())
+        crossSiteCookieExceptions().remove(sessionID);
+    else
+        crossSiteCookieExceptions().set(sessionID, WTF::move(copy));
+}
+
+bool hasCrossSiteCookieExceptionHaiku(PAL::SessionID sessionID, const RegistrableDomain& topFrameDomain)
+{
+    if (topFrameDomain.isEmpty())
+        return false;
+    Locker locker { crossSiteCookieExceptionsLock };
+    auto exceptions = crossSiteCookieExceptions().find(sessionID);
+    return exceptions != crossSiteCookieExceptions().end() && exceptions->value.contains(topFrameDomain);
+}
+#endif
+
+#if !PLATFORM(COCOA) && !USE(SOUP) && !USE(CURL)
 Vector<Cookie> NetworkStorageSession::domCookiesForHost(const URL&)
 {
     ASSERT_NOT_IMPLEMENTED_YET();
     return { };
 }
-#endif // !PLATFORM(COCOA) && !USE(SOUP)
+#endif // !PLATFORM(COCOA) && !USE(SOUP) && !USE(CURL)
 
 #if !USE(SOUP)
 void NetworkStorageSession::setTrackingPreventionEnabled(bool enabled)
@@ -156,6 +201,11 @@ ThirdPartyCookieBlockingDecision NetworkStorageSession::thirdPartyCookieBlocking
     std::optional<FrameIdentifier> grantFrameID = navigationLosesFrameSpecificStorageAccess ? std::nullopt : frameID;
     if (hasStorageAccess(resourceDomain, firstPartyDomain, grantFrameID, webPageProxyID) && !isInitiatedByWorker)
         return ThirdPartyCookieBlockingDecision::None;
+
+#if PLATFORM(HAIKU)
+    if (hasCrossSiteCookieExceptionHaiku(sessionID(), firstPartyDomain))
+        return ThirdPartyCookieBlockingDecision::None;
+#endif
 
 #if ENABLE(OPT_IN_PARTITIONED_COOKIES)
     const auto decideThirdPartyCookieBlocking = [isOptInCookiePartitioningEnabled = isOptInCookiePartitioningEnabled()] (bool shouldAllowUnpartitionedCookies) {

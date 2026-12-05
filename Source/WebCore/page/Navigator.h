@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <WebCore/ExceptionOr.h>
 #include <WebCore/LocalDOMWindowProperty.h>
 #include <WebCore/NavigatorBase.h>
 #include <WebCore/ScriptWrappable.h>
@@ -36,6 +37,13 @@ class DOMPluginArray;
 class Page;
 class ShareDataReader;
 class NavigatorUAData;
+#if ENABLE(WEBUSB)
+class USB;
+class HID;
+#endif
+#if ENABLE(WEB_BLUETOOTH)
+class Bluetooth;
+#endif
 
 class Navigator final
     : public NavigatorBase
@@ -59,9 +67,20 @@ public:
     String platform() const final;
     void userAgentChanged();
     bool onLine() const final;
+#if ENABLE(CUSTOM_PROTOCOL_HANDLERS)
+    ExceptionOr<void> registerProtocolHandler(const String&, const String&);
+    ExceptionOr<void> unregisterProtocolHandler(const String&, const String&);
+#endif
     bool canShare(Document&, const ShareData&);
     void share(Document&, const ShareData&, Ref<DeferredPromise>&&);
     NavigatorUAData& userAgentData() const;
+#if ENABLE(WEBUSB)
+    USB& usb();
+    HID& hid();
+#endif
+#if ENABLE(WEB_BLUETOOTH)
+    Bluetooth& bluetooth();
+#endif
     
 #if ENABLE(NAVIGATOR_STANDALONE)
     NODELETE bool standalone() const;
@@ -94,5 +113,12 @@ private:
     mutable String m_platform;
     mutable RefPtr<NavigatorUAData> m_navigatorUAData;
     const RefPtr<GPU> m_gpuForWebGPU;
+#if ENABLE(WEBUSB)
+    RefPtr<USB> m_usb;
+    RefPtr<HID> m_hid;
+#endif
+#if ENABLE(WEB_BLUETOOTH)
+    RefPtr<Bluetooth> m_bluetooth;
+#endif
 };
 }

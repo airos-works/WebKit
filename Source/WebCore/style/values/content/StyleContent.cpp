@@ -37,9 +37,15 @@ namespace WebCore::Style {
 
 WTF::String Content::altText() const
 {
-    if (auto* contentData = tryData())
-        return contentData->alt.value_or(String { nullString() }).value;
-    return { };
+    return altText([](const Counter&) { return emptyString(); });
+}
+
+bool Content::altTextHasCounters() const
+{
+    auto* data = tryData();
+    if (!data || !data->alt)
+        return false;
+    return std::ranges::any_of(*data->alt, [](auto& item) { return WTF::holdsAlternative<Counter>(item); });
 }
 
 // MARK: - Conversion
@@ -49,6 +55,24 @@ template<> struct ToStyle<CSS::Content::Data> { auto operator()(const CSS::Conte
 
 auto ToCSS<Content::Data>::operator()(const Content::Data& value, const Style::ComputedStyle& style) -> CSS::Content::Data
 {
+    auto counterToCSS = [&](const Content::Counter& counter) -> Variant<CSS::Content::CounterFunction, CSS::Content::CountersFunction> {
+        if (counter.separator.value.isEmpty()) {
+            return CSS::Content::CounterFunction {
+                .parameters = {
+                    toCSS(counter.identifier, style),
+                    toCSS(counter.style, style),
+                }
+            };
+        }
+        return CSS::Content::CountersFunction {
+            .parameters = {
+                toCSS(counter.identifier, style),
+                toCSS(counter.separator, style),
+                toCSS(counter.style, style),
+            }
+        };
+    };
+
     auto computeVisibleContentList = [&] -> CSS::Content::VisibleContentList {
         return CSS::Content::VisibleContentList::map(value.visible, [&](const auto& item) -> CSS::Content::VisibleContentListItem {
             return WTF::switchOn(item,
@@ -59,22 +83,7 @@ auto ToCSS<Content::Data>::operator()(const Content::Data& value, const Style::C
                     return CSS::Content::Image { toCSS(image.image, style) };
                 },
                 [&](const Content::Counter& counter) -> CSS::Content::VisibleContentListItem {
-                    if (counter.separator.value.isEmpty()) {
-                        return CSS::Content::CounterFunction {
-                            .parameters = {
-                                toCSS(counter.identifier, style),
-                                toCSS(counter.style, style),
-                            }
-                        };
-                    } else {
-                        return CSS::Content::CountersFunction {
-                            .parameters = {
-                                toCSS(counter.identifier, style),
-                                toCSS(counter.separator, style),
-                                toCSS(counter.style, style),
-                            }
-                        };
-                    }
+                    return WTF::switchOn(counterToCSS(counter), [](auto&& function) -> CSS::Content::VisibleContentListItem { return function; });
                 },
                 [&](const Content::Quote& quote) -> CSS::Content::VisibleContentListItem {
                     switch (quote.quote) {
@@ -106,9 +115,18 @@ auto ToCSS<Content::Data>::operator()(const Content::Data& value, const Style::C
         if (!value.alt)
             return { };
 
-        return CSS::Content::AltContentList {
-            CSS::Content::Text { toCSS(*value.alt, style) }
-        };
+        CSS::Content::AltContentList result;
+        for (auto& item : *value.alt) {
+            WTF::switchOn(item,
+                [&](const Content::Text& text) {
+                    result.value.append(CSS::Content::Text { toCSS(text.text, style) });
+                },
+                [&](const Content::Counter& counter) {
+                    result.value.append(WTF::switchOn(counterToCSS(counter), [](auto&& function) -> CSS::Content::AltContentListItem { return function; }));
+                }
+            );
+        }
+        return result;
     };
 
     return {
@@ -160,19 +178,46 @@ auto ToStyle<CSS::Content::Data>::operator()(const CSS::Content::Data& value, co
         });
     };
 
-    auto computeAltText = [&] -> std::optional<String> {
+    auto computeAltText = [&] -> std::optional<Content::AltContentList> {
         if (!value.alt)
             return { };
 
-        StringBuilder altTextBuilder;
+        // Strings and attr() values are joined; each counter is its own item.
+        Vector<Content::AltContentListItem> items;
+        StringBuilder text;
+        bool hasText = false;
+        auto flushText = [&] {
+            if (hasText)
+                items.append(Content::Text { String { text.toString() } });
+            text.clear();
+            hasText = false;
+        };
         for (auto& item : *value.alt) {
             WTF::switchOn(item,
-                [&](const CSS::Content::Text& text) {
-                    altTextBuilder.append(toStyle(text.text, state).value);
+                [&](const CSS::Content::Text& textItem) {
+                    text.append(toStyle(textItem.text, state).value);
+                    hasText = true;
+                },
+                [&](const CSS::Content::CounterFunction& counterFunction) {
+                    flushText();
+                    items.append(Content::Counter {
+                        toStyle(counterFunction->identifier, state),
+                        String { nullString() },
+                        toStyle(counterFunction->style, state),
+                    });
+                },
+                [&](const CSS::Content::CountersFunction& countersFunction) {
+                    flushText();
+                    items.append(Content::Counter {
+                        toStyle(countersFunction->identifier, state),
+                        toStyle(countersFunction->separator, state),
+                        toStyle(countersFunction->style, state),
+                    });
                 }
             );
         }
-        return String { altTextBuilder.toString() };
+        flushText();
+        return Content::AltContentList { FixedVector<Content::AltContentListItem> { WTF::move(items) } };
     };
 
     return {

@@ -425,7 +425,11 @@ void JPEGXLImageDecoder::imageOut(size_t x, size_t y, size_t numPixelsInRow, con
 
 void JPEGXLImageDecoder::clearColorTransform()
 {
+#if PLATFORM(HAIKU)
+    m_iccTransform = nullptr;
+#else
     m_iccTransform.reset();
+#endif
 }
 
 void JPEGXLImageDecoder::prepareColorTransform()
@@ -433,6 +437,14 @@ void JPEGXLImageDecoder::prepareColorTransform()
     if (m_iccTransform)
         return;
 
+#if PLATFORM(HAIKU)
+    // libjxl describes even a plain sRGB image as an ICC profile; such a
+    // profile needs no transform, and others are shared between decoders
+    // (#211).
+    auto bytes = iccProfileBytesHaiku();
+    if (!bytes.isEmpty())
+        m_iccTransform = sharedICCTransformHaiku(bytes.span());
+#else
     auto profile = tryDecodeICCColorProfile();
     if (!profile || cmsGetColorSpace(profile.get()) != cmsSigRgbData)
         return; // TODO(bugs.webkit.org/show_bug.cgi?id=234222): We should try to use encoded color profile if ICC profile is not available.
@@ -441,7 +453,29 @@ void JPEGXLImageDecoder::prepareColorTransform()
     // and libjxl has yet to support it.
     auto srgbProfile = LCMSProfilePtr(cmsCreate_sRGBProfile());
     m_iccTransform = LCMSTransformPtr(cmsCreateTransform(profile.get(), TYPE_BGRA_8, srgbProfile.get(), TYPE_BGRA_8, INTENT_RELATIVE_COLORIMETRIC, 0));
+#endif
 }
+
+#if PLATFORM(HAIKU)
+Vector<uint8_t> JPEGXLImageDecoder::iccProfileBytesHaiku()
+{
+    size_t profileSize = 0;
+#if JPEGXL_NUMERIC_VERSION < JPEGXL_COMPUTE_NUMERIC_VERSION(0, 9, 0)
+    if (JxlDecoderGetICCProfileSize(m_decoder.get(), &s_pixelFormat, JXL_COLOR_PROFILE_TARGET_DATA, &profileSize) != JXL_DEC_SUCCESS)
+        return { };
+    Vector<uint8_t> profileData(profileSize);
+    if (JxlDecoderGetColorAsICCProfile(m_decoder.get(), &s_pixelFormat, JXL_COLOR_PROFILE_TARGET_DATA, profileData.mutableSpan().data(), profileData.size()) != JXL_DEC_SUCCESS)
+        return { };
+#else
+    if (JxlDecoderGetICCProfileSize(m_decoder.get(), JXL_COLOR_PROFILE_TARGET_DATA, &profileSize) != JXL_DEC_SUCCESS)
+        return { };
+    Vector<uint8_t> profileData(profileSize);
+    if (JxlDecoderGetColorAsICCProfile(m_decoder.get(), JXL_COLOR_PROFILE_TARGET_DATA, profileData.mutableSpan().data(), profileData.size()) != JXL_DEC_SUCCESS)
+        return { };
+#endif
+    return profileData;
+}
+#endif
 
 LCMSProfilePtr JPEGXLImageDecoder::tryDecodeICCColorProfile()
 {
@@ -470,7 +504,11 @@ void JPEGXLImageDecoder::maybePerformColorSpaceConversion(std::span<uint8_t> inp
     if (!m_iccTransform)
         return;
 
+#if PLATFORM(HAIKU)
+    cmsDoTransform(m_iccTransform->get(), inputBuffer.data(), outputBuffer.data(), numberOfPixels);
+#else
     cmsDoTransform(m_iccTransform.get(), inputBuffer.data(), outputBuffer.data(), numberOfPixels);
+#endif
 }
 
 #elif USE(CG)

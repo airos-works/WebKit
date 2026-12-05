@@ -28,6 +28,9 @@ struct WebKit::WebExtensionCookieParameters {
 };
 
 [CustomHeader] struct WebKit::WebExtensionCookieFilterParameters {
+#if USE(SUMMIT_EXTENSIONS)
+    std::optional<String> partitionKey;
+#endif
     std::optional<String> name;
     std::optional<String> domain;
     std::optional<String> path;

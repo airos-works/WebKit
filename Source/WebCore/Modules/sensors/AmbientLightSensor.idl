@@ -1,0 +1,13 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// https://w3c.github.io/ambient-light/#ambient-light-sensor-interface
+[
+    ActiveDOMObject,
+    Conditional=GENERIC_SENSORS,
+    EnabledBySetting=GenericSensorAPIEnabled,
+    Exposed=Window,
+    SecureContext
+] interface AmbientLightSensor : Sensor {
+    [CallWith=CurrentScriptExecutionContext] constructor(optional SensorOptions sensorOptions = {});
+    readonly attribute double? illuminance;
+};

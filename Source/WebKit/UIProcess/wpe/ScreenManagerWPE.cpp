@@ -29,6 +29,7 @@
 #if PLATFORM(WPE) && ENABLE(WPE_PLATFORM)
 #include <WebCore/AnimationFrameRate.h>
 #include <wpe/wpe-platform.h>
+#include <wtf/RunLoop.h>
 
 namespace WebKit {
 using namespace WebCore;
@@ -76,17 +77,44 @@ unsigned Screen::refreshRate() const
 ScreenManager::ScreenManager()
 {
     auto* display = wpe_display_get_primary();
+
+    // A screen can change after it was added: a foldable's display gets the
+    // other panel's size when it folds or unfolds, a display its new scale.
+    // The web processes get the new properties once the changes of one main
+    // loop iteration are in (pages kept the previous screen's size).
+    auto watchScreen = [this](WPEScreen* platformScreen) {
+        g_signal_connect(platformScreen, "notify", G_CALLBACK(+[](WPEScreen*, GParamSpec*, ScreenManager* manager) {
+            static bool updatePending = false;
+            if (updatePending)
+                return;
+            updatePending = true;
+            RunLoop::mainSingleton().dispatch([manager] {
+                updatePending = false;
+                manager->propertiesDidChange();
+            });
+        }), this);
+    };
+
     auto screensCount = wpe_display_get_n_screens(display);
     for (unsigned i = 0; i < screensCount; ++i) {
-        if (auto* platformScreen = wpe_display_get_screen(display, i))
+        if (auto* platformScreen = wpe_display_get_screen(display, i)) {
             addScreen(platformScreen);
+            watchScreen(platformScreen);
+        }
     }
 
-    g_signal_connect(display, "screen-added", G_CALLBACK(+[](WPEDisplay*, WPEScreen* platformScreen, ScreenManager* manager) {
-        manager->addScreen(platformScreen);
-        manager->propertiesDidChange();
-    }), this);
+    struct Handlers {
+        ScreenManager* manager;
+        Function<void(WPEScreen*)> watchScreen;
+    };
+    auto* handlers = new Handlers { this, WTF::move(watchScreen) }; // As long as the ScreenManager singleton.
+    g_signal_connect(display, "screen-added", G_CALLBACK(+[](WPEDisplay*, WPEScreen* platformScreen, Handlers* handlers) {
+        handlers->manager->addScreen(platformScreen);
+        handlers->watchScreen(platformScreen);
+        handlers->manager->propertiesDidChange();
+    }), handlers);
     g_signal_connect(display, "screen-removed", G_CALLBACK(+[](WPEDisplay*, WPEScreen* platformScreen, ScreenManager* manager) {
+        g_signal_handlers_disconnect_by_data(platformScreen, manager);
         manager->removeScreen(platformScreen);
         manager->propertiesDidChange();
     }), this);

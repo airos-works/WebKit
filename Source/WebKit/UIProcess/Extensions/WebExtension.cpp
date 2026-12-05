@@ -34,6 +34,12 @@
 #include "WebExtensionConstants.h"
 #include "WebExtensionMessage.h"
 #include "WebExtensionPermission.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include "WebExtensionPackageFamily.h"
+#endif
+#if PLATFORM(HAIKU)
+#include <InterfaceDefs.h>
+#endif
 #include "WebExtensionUtilities.h"
 #include <WebCore/LocalizedStrings.h>
 #include <WebCore/MIMETypeRegistry.h>
@@ -49,6 +55,10 @@
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/StringToIntegerConversion.h>
 #include <wtf/text/WTFString.h>
+
+#if USE(SUMMIT_EXTENSIONS)
+#include "haiku/WebExtensionResourcePathsHaiku.h"
+#endif
 
 namespace WebKit {
 
@@ -193,6 +203,9 @@ WebExtension::WebExtension(const JSON::Value& manifest, Resources&& resources)
     RELEASE_ASSERT(manifestString);
 
     m_stringResources.set("manifest.json"_s, manifestString);
+#if USE(SUMMIT_EXTENSIONS)
+    initializeNativeResourceSnapshot();
+#endif
 }
 
 WebExtension::WebExtension(Resources&& resources)
@@ -200,12 +213,23 @@ WebExtension::WebExtension(Resources&& resources)
     , m_dataResources(toDataResources(resources))
     , m_stringResources(toStringResources(resources))
 {
+#if USE(SUMMIT_EXTENSIONS)
+    initializeNativeResourceSnapshot();
+#endif
 }
 
 WebExtension::~WebExtension()
 {
-    if (m_resourcesAreTemporary && !m_resourceBaseURL.isEmpty())
-        FileSystem::deleteNonEmptyDirectory(m_resourceBaseURL.fileSystemPath());
+    if (m_resourcesAreTemporary && !m_resourceBaseURL.isEmpty()) {
+        auto path = m_resourceBaseURL.fileSystemPath();
+#if USE(SUMMIT_EXTENSIONS)
+        // A resource base URL needs a final slash for relative URL resolution.
+        // Haiku's std::filesystem::remove_all removes its children but rejects
+        // the directory itself when that slash is passed through to removal.
+        FileSystem::removeTrailingSlash(path);
+#endif
+        FileSystem::deleteNonEmptyDirectory(path);
+    }
 }
 
 static String convertChromeExtensionToTemporaryZipFile(const String& inputFilePath)
@@ -319,6 +343,16 @@ bool WebExtension::parseManifest(StringView manifestString)
         } else
             recordError(createError(Error::InvalidDefaultLocale));
     }
+#if USE(SUMMIT_EXTENSIONS)
+    // Safari packages built for Xcode's converter can ship _locales without
+    // default_locale (Obsidian Web Clipper); without one no message resolves
+    // and every __MSG__ and i18n.getMessage() string is empty. Use the best
+    // match for the system language, else English, else the first locale.
+    else if (auto& locales = supportedLocales(); !locales.isEmpty()) {
+        auto best = bestMatchLocale();
+        m_defaultLocale = !best.isEmpty() ? best : locales.contains("en"_s) ? "en"_s : locales.first();
+    }
+#endif
 
     Ref localization = WebExtensionLocalization::create(*this);
     m_localization = localization.copyRef();
@@ -403,7 +437,11 @@ bool WebExtension::hasRequestedPermission(const String& permission)
     return m_permissions.contains(permission);
 }
 
+#if USE(SUMMIT_EXTENSIONS)
+bool WebExtension::isWebAccessibleResource(const URL& resourceURL, const URL& pageURL, const String& requestingExtensionIdentifier)
+#else
 bool WebExtension::isWebAccessibleResource(const URL& resourceURL, const URL& pageURL)
+#endif
 {
     populateWebAccessibleResourcesIfNeeded();
 
@@ -416,6 +454,13 @@ bool WebExtension::isWebAccessibleResource(const URL& resourceURL, const URL& pa
     for (auto& data : borrow(m_webAccessibleResources)) {
         // If matchPatterns is empty, these resources are allowed on any page.
         bool allowed = data.matchPatterns.isEmpty();
+#if USE(SUMMIT_EXTENSIONS)
+        // Listed extensions' pages (#379); with no matches, only theirs.
+        if (!data.extensionIdentifiers.isEmpty()) {
+            allowed = !requestingExtensionIdentifier.isEmpty()
+                && (data.extensionIdentifiers.contains("*"_s) || data.extensionIdentifiers.contains(requestingExtensionIdentifier));
+        }
+#endif
         for (Ref matchPattern : data.matchPatterns) {
             if (matchPattern->matchesURL(pageURL)) {
                 allowed = true;
@@ -460,6 +505,18 @@ void WebExtension::parseWebAccessibleResourcesVersion3()
                 }
 
                 RefPtr matchesArray = resourceObject->getArray(webAccessibleResourcesMatchesManifestKey);
+#if USE(SUMMIT_EXTENSIONS)
+                // Chrome: extension_ids, with or without matches.
+                Vector<String> extensionIdentifiers;
+                if (RefPtr identifiers = resourceObject->getArray("extension_ids"_s)) {
+                    for (Ref identifier : *identifiers) {
+                        if (auto text = identifier->asString(); !text.isEmpty())
+                            extensionIdentifiers.append(text);
+                    }
+                }
+                if (!matchesArray && !extensionIdentifiers.isEmpty())
+                    matchesArray = JSON::Array::create();
+#endif
                 if (matchesArray) {
                     matchesArray = filterObjects(*matchesArray, [](auto& value) {
                         return !value.asString().isEmpty();
@@ -469,6 +526,13 @@ void WebExtension::parseWebAccessibleResourcesVersion3()
                     continue;
                 }
 
+#if USE(SUMMIT_EXTENSIONS)
+                if (!matchesArray->length() && !extensionIdentifiers.isEmpty()) {
+                    if (pathsArray->length())
+                        m_webAccessibleResources.append({ { }, makeStringVector(*pathsArray), WTF::move(extensionIdentifiers) });
+                    continue;
+                }
+#endif
                 if (!pathsArray->length() || !matchesArray->length())
                     continue;
 
@@ -487,7 +551,11 @@ void WebExtension::parseWebAccessibleResourcesVersion3()
                     continue;
                 }
 
+#if USE(SUMMIT_EXTENSIONS)
+                m_webAccessibleResources.append({ WTF::move(matchPatterns), makeStringVector(*pathsArray), WTF::move(extensionIdentifiers) });
+#else
                 m_webAccessibleResources.append({ WTF::move(matchPatterns), makeStringVector(*pathsArray) });
+#endif
             }
         }
 
@@ -531,6 +599,9 @@ URL WebExtension::resourceFileURLForPath(const String& originalPath)
 {
     ASSERT(originalPath);
 
+#if USE(SUMMIT_EXTENSIONS)
+    return resolveWebExtensionResourceURLHaiku(m_resourceBaseURL, originalPath);
+#else
     String path = originalPath;
     if (path.startsWith('/'))
         path = path.substring(1);
@@ -545,12 +616,13 @@ URL WebExtension::resourceFileURLForPath(const String& originalPath)
     // Don't allow escaping the base URL with "../".
     auto basePath = FileSystem::realPath(m_resourceBaseURL.fileSystemPath());
     auto resourcePath = FileSystem::realPath(result.fileSystemPath());
-    if (!resourcePath.startsWith(basePath)) {
+    if (!FileSystem::isAncestor(basePath, resourcePath)) {
         RELEASE_LOG_ERROR(Extensions, "Resource URL path escape attempt: %s", makeUTF8CString(resourcePath));
         return { };
     }
 
     return result;
+#endif
 }
 
 String WebExtension::resourceKeyForPath(const String& originalPath)
@@ -590,7 +662,7 @@ String WebExtension::resourceMIMETypeForPath(const String& path)
 {
     auto dataPrefix = "data:"_s;
     if (path.startsWith(dataPrefix)) {
-        auto mimeTypePosition = path.find(';');
+        auto mimeTypePosition = std::min(path.find(';'), path.find(','));
         if (mimeTypePosition != notFound)
             return path.substring(dataPrefix.length(), mimeTypePosition - dataPrefix.length());
         return defaultMIMEType();
@@ -1266,6 +1338,15 @@ void WebExtension::populateBackgroundPropertiesIfNeeded()
         }
     }
 
+#if USE(SUMMIT_EXTENSIONS)
+    // A cross-browser package with both a service worker and scripts runs
+    // the way its family's browser runs it (#379): a Chrome package (a key,
+    // the Web Store's update URL) as a worker, others as Firefox does.
+    if (!preferredEnvironments.size() && !m_backgroundServiceWorkerPath.isEmpty() && !m_backgroundScriptPaths.isEmpty() && m_backgroundPagePath.isEmpty()
+        && webExtensionPackageFamily(nullString(), this->manifestObject().get()) == WebExtensionPackageFamily::Chrome)
+        m_backgroundScriptPaths = { };
+#endif
+
     if (!preferredEnvironments.size()) {
         // Page takes precedence over scripts and service worker.
         if (!m_backgroundPagePath.isEmpty()) {
@@ -1583,7 +1664,7 @@ void WebExtension::populateContentScriptPropertiesIfNeeded()
             includeGlobPatternStrings = JSON::Array::create();
 
         includeGlobPatternStrings = filterObjects(*includeGlobPatternStrings, [](auto& value) {
-            return !!value.asString().isEmpty();
+            return !value.asString().isEmpty();
         });
 
         // Optional. Applied after matches to exclude URLs that match this glob.
@@ -1592,7 +1673,7 @@ void WebExtension::populateContentScriptPropertiesIfNeeded()
             excludeGlobPatternStrings = JSON::Array::create();
 
         excludeGlobPatternStrings = filterObjects(*excludeGlobPatternStrings, [](auto& value) -> bool {
-            return !!value.asString().isEmpty();
+            return !value.asString().isEmpty();
         });
 
         // Optional. The "all_frames" field allows the extension to specify if JavaScript and CSS files should be injected into all frames matching the specified URL requirements or only into the
@@ -1641,6 +1722,22 @@ void WebExtension::populateContentScriptPropertiesIfNeeded()
         injectedContentData.styleSheetPaths = makeStringVector(*styleSheetPaths);
         injectedContentData.includeGlobPatternStrings = makeStringVector(*includeGlobPatternStrings);
         injectedContentData.excludeGlobPatternStrings = makeStringVector(*excludeGlobPatternStrings);
+#if USE(SUMMIT_EXTENSIONS)
+        // Firefox: cookieStoreId, one store or a list, limits the script to
+        // tabs of those stores (containers, "firefox-private").
+        if (RefPtr value = injectedContentObject->getValue("cookieStoreId"_s)) {
+            Vector<String> stores;
+            if (auto single = value->asString(); !single.isNull())
+                stores.append(single);
+            else if (RefPtr list = value->asArray()) {
+                for (Ref item : *list) {
+                    if (auto identifier = item->asString(); !identifier.isEmpty() && !identifier.contains('\n'))
+                        stores.append(identifier);
+                }
+            }
+            injectedContentData.cookieStoreIdentifiers = makeStringByJoining(stores, "\n"_s);
+        }
+#endif
 
         m_staticInjectedContents.append(WTF::move(injectedContentData));
     };
@@ -1742,6 +1839,73 @@ const WebExtension::PermissionsSet& WebExtension::supportedPermissions()
         WebExtensionPermission::contextMenus(), WebExtensionPermission::cookies(), WebExtensionPermission::declarativeNetRequest(), WebExtensionPermission::declarativeNetRequestFeedback(),
         WebExtensionPermission::declarativeNetRequestWithHostAccess(), WebExtensionPermission::menus(), WebExtensionPermission::nativeMessaging(), WebExtensionPermission::notifications(), WebExtensionPermission::scripting(),
         WebExtensionPermission::storage(), WebExtensionPermission::tabs(), WebExtensionPermission::unlimitedStorage(), WebExtensionPermission::webNavigation(), WebExtensionPermission::webRequest(),
+#if USE(SUMMIT_EXTENSIONS)
+        WebExtensionPermission::privacy(), WebExtensionPermission::downloads(), "idle"_s, "management"_s, "webRequestBlocking"_s,
+        // chrome.proxy.settings (Summit #329; PAC scripts and proxy.onRequest are not supported).
+        "proxy"_s,
+        // MV3's permission for answering onAuthRequired (Bitwarden, LastPass).
+        "webRequestAuthProvider"_s,
+        // Firefox's webRequest.filterResponseData() (#383).
+        "webRequestFilterResponse"_s, "webRequestFilterResponse.serviceWorkerScript"_s,
+        // chrome.userScripts (Tampermonkey, Violentmonkey).
+        "userScripts"_s,
+        // chrome.history, answered by the browser's own history.
+        "history"_s,
+        // chrome.bookmarks, answered by the browser's own bookmarks.
+        "bookmarks"_s,
+        // chrome.search, with the browser's search engines.
+        "search"_s,
+        // chrome.browsingData, cleared as the browser clears its own data.
+        "browsingData"_s,
+        // chrome.sessions, with the browser's recently closed tabs and windows.
+        "sessions"_s,
+        // Firefox's contextualIdentities: the browser's containers.
+        "contextualIdentities"_s,
+        // chrome.tabGroups, with the browser's tab groups.
+        "tabGroups"_s,
+        // chrome.debugger: the Chrome DevTools Protocol for tabs, translated (WebExtensionContextAPIDebuggerHaiku.cpp).
+        "debugger"_s,
+        // Chrome's favicon: chrome-extension://ID/_favicon/?pageUrl= (WebExtensionURLSchemeHandlerHaiku.cpp).
+        "favicon"_s,
+        // identity.launchWebAuthFlow and getRedirectURL.
+        "identity"_s,
+        // downloads.open, as in Chrome and Firefox; downloads.ui for setUiOptions.
+        "downloads.open"_s,
+        "downloads.ui"_s,
+        // chrome.sidePanel, on the browser's sidebar (sidebarAction's).
+        "sidePanel"_s,
+        // Extension pages may read the clipboard: paste and navigator.clipboard.read*() (#362).
+        "clipboardRead"_s,
+        // Recognised and granted, with nothing more to do (#361): Chrome's
+        // geolocation (no prompt for extension pages: the browser's site
+        // prompt still asks), background (keeps Chrome running after its
+        // windows close), and Firefox's devtools (the devtools_page loads anyway).
+        "geolocation"_s, "background"_s, "devtools"_s,
+        // Firefox 140's data collection permissions, from
+        // browser_specific_settings.gecko.data_collection_permissions and
+        // permissions.request({data_collection}) (#361).
+        "data_collection:none"_s, "data_collection:authenticationInfo"_s, "data_collection:bookmarksInfo"_s, "data_collection:browsingActivity"_s,
+        "data_collection:financialAndPaymentInfo"_s, "data_collection:healthInfo"_s, "data_collection:locationInfo"_s, "data_collection:personalCommunications"_s,
+        "data_collection:personallyIdentifyingInfo"_s, "data_collection:searchTerms"_s, "data_collection:websiteActivity"_s, "data_collection:websiteContent"_s,
+        "data_collection:technicalAndInteraction"_s,
+        // Firefox's tabs.hide() and tabs.show(), and its find namespace.
+        "tabHide"_s,
+        "find"_s,
+        // Firefox's theme (WebExtensionContextUIHaiku.cpp), and
+        // menus.overrideContext for an extension's own context menu.
+        "theme"_s,
+        "menus.overrideContext"_s,
+        // #393-#395 (WebExtensionContextAPINamespacesHaiku.cpp): tts on the
+        // engine's speech synthesizer, declarativeContent rules, topSites from
+        // the history, the browser's reading list, power, system.*, fonts,
+        // MHTML pages, dns.resolve, Firefox's browserSettings and
+        // captivePortal, contentSettings, the public suffix list; tabCapture
+        // and desktopCapture answer that capturing is not supported yet.
+        "tts"_s, "declarativeContent"_s, "topSites"_s, "readingList"_s, "power"_s,
+        "system.cpu"_s, "system.memory"_s, "system.storage"_s, "system.display"_s,
+        "fontSettings"_s, "pageCapture"_s, "dns"_s, "browserSettings"_s, "captivePortal"_s,
+        "contentSettings"_s, "publicSuffix"_s, "tabCapture"_s, "desktopCapture"_s,
+#endif
 #if ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
         WebExtensionPermission::sidePanel(),
 #endif
@@ -1781,6 +1945,16 @@ const WebExtension::MatchPatternSet& WebExtension::optionalPermissionMatchPatter
     populatePermissionsPropertiesIfNeeded();
     return m_optionalPermissionMatchPatterns;
 }
+
+#if USE(SUMMIT_EXTENSIONS)
+bool WebExtension::acceptsExternalMessagesFrom(const String& extensionIdentifier)
+{
+    populateExternallyConnectableIfNeeded();
+    if (!m_externallyConnectableIdentifiers)
+        return true;
+    return m_externallyConnectableIdentifiers->contains("*"_s) || m_externallyConnectableIdentifiers->contains(extensionIdentifier);
+}
+#endif
 
 const WebExtension::MatchPatternSet& WebExtension::externallyConnectableMatchPatterns() LIFETIME_BOUND
 {
@@ -1826,6 +2000,9 @@ void WebExtension::populateExternallyConnectableIfNeeded()
     RefPtr externallyConnectableObject = manifestObject->getObject(externallyConnectableManifestKey);
     if (!externallyConnectableObject)
         return;
+#if USE(SUMMIT_EXTENSIONS)
+    m_externallyConnectableIdentifiers = Vector<String> { };
+#endif
 
     if (!externallyConnectableObject->size()) {
         recordError(createError(Error::InvalidExternallyConnectable));
@@ -1859,6 +2036,10 @@ void WebExtension::populateExternallyConnectableIfNeeded()
         extensionIDs = filterObjects(*extensionIDs, [](auto& value) {
             return !value.asString().isEmpty();
         });
+#if USE(SUMMIT_EXTENSIONS)
+        for (auto& value : *extensionIDs)
+            m_externallyConnectableIdentifiers->append(value->asString());
+#endif
     }
 
     if (shouldReportError || (m_externallyConnectableMatchPatterns.isEmpty() && (!extensionIDs || (extensionIDs && !extensionIDs->length()))))
@@ -1935,6 +2116,29 @@ void WebExtension::populatePermissionsPropertiesIfNeeded()
                 m_optionalPermissions.add(permission);
         }
     }
+
+#if USE(SUMMIT_EXTENSIONS)
+    // Firefox 140: browser_specific_settings.gecko.data_collection_permissions
+    // {required, optional}, kept as "data_collection:NAME" permissions.
+    if (RefPtr settings = manifestObject->getObject("browser_specific_settings"_s)) {
+        RefPtr gecko = settings->getObject("gecko"_s);
+        RefPtr dataCollection = gecko ? gecko->getObject("data_collection_permissions"_s) : nullptr;
+        for (bool required : { true, false }) {
+            RefPtr list = dataCollection ? dataCollection->getArray(required ? "required"_s : "optional"_s) : nullptr;
+            if (!list)
+                continue;
+            for (Ref item : *list) {
+                auto name = makeString("data_collection:"_s, item->asString());
+                if (item->asString().isEmpty() || !supportedPermissions().contains(name))
+                    continue;
+                if (required)
+                    m_permissions.add(name);
+                else if (!m_permissions.contains(name))
+                    m_optionalPermissions.add(name);
+            }
+        }
+    }
+#endif
 
     // Documentation: https://github.com/w3c/webextensions/issues/119
 
@@ -2094,6 +2298,31 @@ RefPtr<WebCore::Icon> WebExtension::actionIcon(WebCore::FloatSize size)
         else
             localizedErrorDescription = WEB_UI_STRING("Failed to load images in `default_icon` for the `browser_action` or `page_action` manifest entry.", "WKWebExtensionErrorInvalidActionIcon description for failing to load images for browser_action or page_action");
 
+#if USE(SUMMIT_EXTENSIONS)
+        // Firefox's theme_icons (#379): "dark" icons are for light toolbars,
+        // "light" ones for dark toolbars; they come before default_icon.
+        if (RefPtr themeIcons = actionObject->getArray("theme_icons"_s)) {
+            bool darkToolbar = false;
+#if PLATFORM(HAIKU)
+            auto panel = ui_color(B_PANEL_BACKGROUND_COLOR);
+            darkToolbar = panel.red * 299 + panel.green * 587 + panel.blue * 114 < 128000;
+#endif
+            Ref icons = JSON::Object::create();
+            for (Ref entry : *themeIcons) {
+                RefPtr object = entry->asObject();
+                auto pixels = object ? object->getDouble("size"_s) : std::nullopt;
+                auto path = object ? object->getString(darkToolbar ? "light"_s : "dark"_s) : String { };
+                if (pixels && *pixels > 0 && *pixels < 4096 && !path.isEmpty())
+                    icons->setString(String::number(static_cast<unsigned>(*pixels)), path);
+            }
+            if (icons->size()) {
+                Ref holder = JSON::Object::create();
+                holder->setObject(defaultIconManifestKey, WTF::move(icons));
+                if (RefPtr result = bestIconForManifestKey(holder, defaultIconManifestKey, size, m_actionIconsCache, Error::InvalidActionIcon, localizedErrorDescription))
+                    return result;
+            }
+        }
+#endif
         if (RefPtr result = bestIconForManifestKey(*actionObject, defaultIconManifestKey, size, m_actionIconsCache, Error::InvalidActionIcon, localizedErrorDescription))
             return result;
     }
@@ -2345,6 +2574,12 @@ using ModifierFlags = WebExtension::ModifierFlags;
 
 static bool parseCommandShortcut(const String& shortcut, OptionSet<ModifierFlags>& modifierFlags, String& key)
 {
+#if USE(SUMMIT_EXTENSIONS)
+    auto parsed = parseWebExtensionCommandShortcut(shortcut);
+    modifierFlags = parsed ? parsed->modifiers : OptionSet<ModifierFlags> { };
+    key = parsed ? parsed->activationKey : emptyString();
+    return parsed.has_value();
+#else
     modifierFlags = { };
     key = emptyString();
 
@@ -2429,6 +2664,7 @@ static bool parseCommandShortcut(const String& shortcut, OptionSet<ModifierFlags
         return false;
 
     return true;
+#endif
 }
 
 void WebExtension::populateCommandsIfNeeded()
@@ -2484,6 +2720,13 @@ void WebExtension::populateCommandsIfNeeded()
 
             // Descriptions are required for standard commands, but are optional for action commands.
             auto description = commandObject->getString(commandsDescriptionKeyManifestKey);
+#if USE(SUMMIT_EXTENSIONS)
+            // Firefox keeps a command without a description (Multi-Account
+            // Containers names messages its locales lack); dropping it breaks
+            // the extension's commands.update() calls.
+            if (description.isEmpty() && !isActionCommand)
+                description = commandIdentifier;
+#endif
             if (description.isEmpty() && !isActionCommand) {
                 error = WEB_UI_STRING("Empty or invalid `description` in the `commands` manifest entry.", "WKWebExtensionErrorInvalidManifestEntry description for invalid command description");
                 continue;
@@ -2497,11 +2740,30 @@ void WebExtension::populateCommandsIfNeeded()
 
             commandData.description = description;
 
+#if USE(SUMMIT_EXTENSIONS)
+            RefPtr suggestedKeyValue = commandObject->getValue(commandsSuggestedKeyManifestKey);
+            RefPtr suggestedKeyObject = commandObject->getObject(commandsSuggestedKeyManifestKey);
+            if (suggestedKeyValue && !suggestedKeyObject) {
+                if (suggestedKeyValue->type() != JSON::Value::Type::String) {
+                    error = WEB_UI_STRING("Invalid `suggested_key` in the `commands` manifest entry.", "WKWebExtensionErrorInvalidManifestEntry description for invalid command shortcut");
+                    continue;
+                }
+                suggestedKeyObject = JSON::Object::create();
+                suggestedKeyObject->setString("default"_s, suggestedKeyValue->asString());
+            }
+            if (suggestedKeyObject) {
+                if (RefPtr value = suggestedKeyObject->getValue("default"_s); value && value->type() != JSON::Value::Type::String) {
+                    error = WEB_UI_STRING("Invalid `suggested_key` in the `commands` manifest entry.", "WKWebExtensionErrorInvalidManifestEntry description for invalid command shortcut");
+                    continue;
+                }
+#else
             if (RefPtr suggestedKeyObject = commandObject->getObject(commandsSuggestedKeyManifestKey)) {
+#endif
 #if PLATFORM(MAC) || PLATFORM(IOS_FAMILY)
                 const auto macPlatform = "mac"_s;
                 const auto iosPlatform = "ios"_s;
-#elif PLATFORM(GTK) || PLATFORM(WPE)
+#elif PLATFORM(GTK) || PLATFORM(WPE) || USE(SUMMIT_EXTENSIONS)
+                // Haiku's keyboards are PC keyboards: the Linux key, as Chrome there.
                 const auto linuxPlatform = "linux"_s;
 #endif
                 const auto defaultPlatform = "default"_s;
@@ -2511,7 +2773,7 @@ void WebExtension::populateCommandsIfNeeded()
                 platformShortcut = !suggestedKeyObject->getString(macPlatform).isEmpty() ? suggestedKeyObject->getString(macPlatform) : suggestedKeyObject->getString(iosPlatform);
 #elif PLATFORM(IOS_FAMILY)
                 platformShortcut = !suggestedKeyObject->getString(iosPlatform).isEmpty() ? suggestedKeyObject->getString(iosPlatform) : suggestedKeyObject->getString(macPlatform);
-#elif PLATFORM(GTK) || PLATFORM(WPE)
+#elif PLATFORM(GTK) || PLATFORM(WPE) || USE(SUMMIT_EXTENSIONS)
                 platformShortcut = suggestedKeyObject->getString(linuxPlatform);
 #endif
                 if (platformShortcut.isEmpty())
@@ -2522,7 +2784,13 @@ void WebExtension::populateCommandsIfNeeded()
                     continue;
                 }
 
-                if (!commandData.activationKey.isEmpty() && ++commandsWithShortcuts > maximumNumberOfShortcutCommands) {
+#if USE(SUMMIT_EXTENSIONS)
+                // Chrome's limit; Firefox has none (#379).
+                bool limitShortcuts = webExtensionPackageFamily(nullString(), this->manifestObject().get()) != WebExtensionPackageFamily::Firefox;
+#else
+                constexpr bool limitShortcuts = true;
+#endif
+                if (limitShortcuts && !commandData.activationKey.isEmpty() && ++commandsWithShortcuts > maximumNumberOfShortcutCommands) {
                     error = WEB_UI_STRING("Too many shortcuts specified for `commands`, only 4 shortcuts are allowed.", "WKWebExtensionErrorInvalidManifestEntry description for too many command shortcuts");
                     commandData.activationKey = emptyString();
                     commandData.modifierFlags = { };

@@ -297,6 +297,11 @@ messages -> WebPage WantsAsyncDispatchMessage {
 #endif
 
     RunJavaScriptInFrameInScriptWorld(struct WebKit::RunJavaScriptParameters parameters, std::optional<WebCore::FrameIdentifier> frameID, struct WebKit::ContentWorldData world, bool wantsResult) -> (std::expected<WebKit::JavaScriptEvaluationResult, std::optional<WebCore::ExceptionDetails>> result)
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    WaitForExtensionTabScript(WebKit::WebExtensionContextIdentifier contextIdentifier, WebKit::ContentWorldIdentifier worldIdentifier, struct WebKit::WebExtensionTabScriptTarget target, enum:uint8_t WebKit::WebExtensionTabScriptRunAt runAt) -> (std::expected<WebKit::WebExtensionTabScriptTarget, String> result)
+    ExecuteExtensionTabScript(WebKit::WebExtensionContextIdentifier contextIdentifier, struct WebKit::ContentWorldData world, struct WebKit::WebExtensionTabScriptTarget target, URL authorizedURL, bool matchAboutBlank, String source, URL sourceURL, bool userGesture) -> (std::expected<RefPtr<WebCore::SerializedScriptValue>, String> result)
+    ChangeExtensionTabStyleSheets(WebKit::WebExtensionContextIdentifier contextIdentifier, struct WebKit::WebExtensionTabScriptTarget target, URL authorizedURL, Vector<std::pair<String, URL>> styleSheets, bool authorLevel, bool remove) -> (std::optional<String> error)
+#endif
 
     ClearContentWorld(WebKit::ContentWorldIdentifier worldIdentifier) -> ()
 
@@ -563,6 +568,19 @@ messages -> WebPage WantsAsyncDispatchMessage {
 #endif
     DrawToPDF(std::optional<WebCore::FloatRect> rect, bool allowTransparentBackground) -> (RefPtr<WebCore::SharedBuffer> data)
 #endif
+#if PLATFORM(HAIKU) || (USE(SUMMIT) && USE(ATSPI))
+    AccessibilityTreeHaiku(bool enabled) -> (String json)
+    AccessibilityActionHaiku(uint64_t node, uint32_t action)
+#endif
+#if PLATFORM(HAIKU)
+    RunBookmarkletHaiku(URL url, WebCore::ScriptExecutionContextIdentifier documentIdentifier) -> (String error)
+    EnterPictureInPictureHaiku(String token, String target, WebCore::IntSize size)
+    SetPictureInPictureSizeHaiku(WebCore::IntSize size)
+    PictureInPictureCommandHaiku(String command)
+    MediaRemoteCommandHaiku(String command)
+    ExitPictureInPictureHaiku()
+    DrawPagesForPrintingHaiku(WebCore::FrameIdentifier frameID, struct WebKit::PrintInfo printInfo, uint32_t first, uint32_t count, float rasterScale, bool printBackgrounds) -> (std::optional<WebCore::SharedMemory::Handle> data, uint32_t pageCount, WebCore::IntSize pageSize)
+#endif
 #if PLATFORM(GTK)
     DrawPagesForPrinting(WebCore::FrameIdentifier frameID, struct WebKit::PrintInfo printInfo) -> (std::optional<WebCore::SharedMemory::Handle> data, WebCore::ResourceError error)
     DrawPagesForPrintingDuringDOMPrintOperation(WebCore::FrameIdentifier frameID, struct WebKit::PrintInfo printInfo) -> (std::optional<WebCore::SharedMemory::Handle> data, WebCore::ResourceError error) AllowedWhenWaitingForSyncReplyDuringUnboundedIPC
@@ -647,6 +665,9 @@ messages -> WebPage WantsAsyncDispatchMessage {
     SetCompositionAsync(String text, Vector<WebCore::CompositionUnderline> underlines, Vector<WebCore::CompositionHighlight> highlights, HashMap<String, Vector<WebCore::CharacterRange>> annotations, struct WebKit::EditingRange selectionRange, struct WebKit::EditingRange replacementRange)
     SetWritingSuggestion(String text, struct WebKit::EditingRange selectionRange)
     ConfirmCompositionAsync()
+#endif
+#if PLATFORM(HAIKU)
+    SetWindowFrameHaiku(WebCore::FloatRect windowFrame)
 #endif
 #if PLATFORM(MAC)
     AttributedSubstringForCharacterRangeAsync(struct WebKit::EditingRange range) -> (struct WebCore::AttributedString string, struct WebKit::EditingRange range)

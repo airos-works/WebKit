@@ -28,6 +28,7 @@
 #if ENABLE(WK_WEB_EXTENSIONS)
 
 #include <WebCore/Cookie.h>
+#include <pal/SessionID.h>
 #include <wtf/URL.h>
 #include <wtf/text/WTFString.h>
 
@@ -39,6 +40,9 @@ struct WebExtensionCookieParameters {
 };
 
 struct WebExtensionCookieFilterParameters {
+#if USE(SUMMIT_EXTENSIONS)
+    std::optional<String> partitionKey { emptyString() };
+#endif
     std::optional<String> name;
     std::optional<String> domain;
     std::optional<String> path;

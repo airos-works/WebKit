@@ -37,11 +37,15 @@
 #include "webrtc/api/make_ref_counted.h"
 #include "webrtc/api/video_codecs/vp9_profile.h"
 #include "webrtc/modules/video_coding/codecs/vp9/include/vp9.h"
+#if USE(SUMMIT)
+#include "webrtc/media/engine/simulcast_encoder_adapter.h"
+#endif
 #include "webrtc/modules/video_coding/include/video_codec_interface.h"
 #include "webrtc/modules/video_coding/include/video_error_codes.h"
 
 #include <gst/video/video.h>
 #include <wtf/HashMap.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/Lock.h>
 #include <wtf/StdMap.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -283,11 +287,43 @@ private:
     HashMap<int64_t, uint32_t> m_rtpTimestamps;
 };
 
+#if USE(SUMMIT)
+// The GStreamer encoders themselves, one stream each, for the simulcast
+// adapter below.
+class GStreamerSingleStreamEncoderFactory final : public webrtc::VideoEncoderFactory {
+public:
+    std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const final { return { }; }
+    std::unique_ptr<webrtc::VideoEncoder> Create(const webrtc::Environment&, const webrtc::SdpVideoFormat& format) final
+    {
+        return makeUnique<LibWebRTCGStreamerVideoEncoder>(fromStdString(format.name), format);
+    }
+};
+#endif
+
 std::unique_ptr<webrtc::VideoEncoder> GStreamerVideoEncoderFactory::Create(const webrtc::Environment& environment, const webrtc::SdpVideoFormat& format)
 {
     // FIXME: vp9enc doesn't support simulcast nor SVC. These shortcomings trigger webrtc/vp9.html
     // and webrtc/simulcast-h264.html timeouts and most likely bad UX in WPE/GTK browsers. So for
     // now we prefer to use LibWebRTC's VP9 encoders.
+#if USE(SUMMIT)
+    // The negotiated format may carry scalability modes (GetSupportedFormats).
+    if (format.IsSameCodec(webrtc::SdpVideoFormat::VP9Profile0())) {
+        GST_INFO("Using VP9 P0 encoder from LibWebRTC.");
+        return webrtc::CreateVp9Encoder(environment, { webrtc::VP9Profile::kProfile0 });
+    }
+    if (format.IsSameCodec(webrtc::SdpVideoFormat::VP9Profile2())) {
+        GST_INFO("Using VP9 P2 encoder from LibWebRTC.");
+        return webrtc::CreateVp9Encoder(environment, { webrtc::VP9Profile::kProfile2 });
+    }
+    // Simulcast, as libwebrtc's own factories give it: one GStreamer encoder
+    // per stream (one for a single stream), for VP8 and H.264, which have no
+    // simulcast of their own.
+    auto name = fromStdString(format.name);
+    if (name == "VP8"_s || name == "H264"_s) {
+        static NeverDestroyed<GStreamerSingleStreamEncoderFactory> singleStreamFactory;
+        return std::make_unique<webrtc::SimulcastEncoderAdapter>(environment, &singleStreamFactory.get(), nullptr, format);
+    }
+#endif
     if (format == webrtc::SdpVideoFormat::VP9Profile0()) {
         GST_INFO("Using VP9 P0 encoder from LibWebRTC.");
         return webrtc::CreateVp9Encoder(environment, { webrtc::VP9Profile::kProfile0 });
@@ -330,10 +366,21 @@ std::vector<webrtc::SdpVideoFormat> GStreamerVideoEncoderFactory::GetSupportedFo
             supportedFormats.push_back(WTF::move(format));
     }
 
+#if USE(SUMMIT)
+    // VP9 is libwebrtc's own encoder (Create() below), listed with the
+    // scalability modes it supports, as air/OS's libwebrtc factory lists it:
+    // without them RtpParameters refused any (L1T2, simulcast).
+    for (auto& format : webrtc::SupportedVP9Codecs(true)) {
+        if ((m_isSupportingVP9Profile0 && format.IsSameCodec(webrtc::SdpVideoFormat::VP9Profile0()))
+            || (m_isSupportingVP9Profile2 && format.IsSameCodec(webrtc::SdpVideoFormat::VP9Profile2())))
+            supportedFormats.push_back(WTF::move(format));
+    }
+#else
     if (m_isSupportingVP9Profile0)
         supportedFormats.push_back(webrtc::SdpVideoFormat::VP9Profile0());
     if (m_isSupportingVP9Profile2)
         supportedFormats.push_back(webrtc::SdpVideoFormat::VP9Profile2());
+#endif
 
     return supportedFormats;
 }

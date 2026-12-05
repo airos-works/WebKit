@@ -54,6 +54,7 @@
 #include "StyleFilter.h"
 #include "Timer.h"
 #include "TypedArrayPixelBuffer.h"
+#include <wtf/RefCounted.h>
 #include <wtf/ScopedLambda.h>
 #include <wtf/Vector.h>
 #include <wtf/text/WTFString.h>
@@ -85,6 +86,27 @@ enum class CanvasFontKerning : uint8_t;
 enum class CanvasFontStretch : uint8_t;
 enum class CanvasFontVariantCaps : uint8_t;
 enum class CanvasTextRendering : uint8_t;
+
+#if ENABLE(CANVAS_HIT_REGIONS)
+// The drawing context applies clips immediately. Hit regions only need their
+// intersection when a region is added or cleared, so share deferred snapshots
+// across saved states instead of running path operations on every clip().
+class CanvasHitRegionClip final : public RefCounted<CanvasHitRegionClip> {
+    WTF_MAKE_TZONE_ALLOCATED(CanvasHitRegionClip);
+public:
+    static Ref<CanvasHitRegionClip> create(const Path&, const AffineTransform&, CanvasFillRule, RefPtr<CanvasHitRegionClip>&&, const IntSize&);
+    const Path& resolvedPath(const IntSize&);
+
+private:
+    CanvasHitRegionClip(const Path&, const AffineTransform&, CanvasFillRule, RefPtr<CanvasHitRegionClip>&&, const IntSize&);
+    Path m_path;
+    AffineTransform m_transform;
+    RefPtr<CanvasHitRegionClip> m_previous;
+    CanvasFillRule m_rule;
+    unsigned m_depth { 1 };
+    bool m_resolved { false };
+};
+#endif
 
 class CanvasRenderingContext2DBase : public CanvasRenderingContext, public CanvasPath {
     WTF_MAKE_TZONE_ALLOCATED(CanvasRenderingContext2DBase);
@@ -342,6 +364,9 @@ public:
         Color shadowColor;
         double globalAlpha;
         AffineTransform transform;
+#if ENABLE(CANVAS_HIT_REGIONS)
+        RefPtr<CanvasHitRegionClip> hitRegionClip;
+#endif
         std::optional<AffineTransform> transformInverse;
         Vector<double> lineDash;
         double lineDashOffset;
@@ -396,6 +421,12 @@ protected:
     static constexpr auto DefaultFontFamily = "sans-serif"_s;
 
     const State& state() const LIFETIME_BOUND { return m_stateStack.last(); }
+#if ENABLE(CANVAS_HIT_REGIONS)
+    std::optional<Path> clippedHitRegionPath(const Path&, CanvasFillRule = CanvasFillRule::Nonzero) const;
+    virtual bool hasHitRegions() const { return false; }
+    virtual void didResetHitRegions() { }
+    virtual void didClearHitRegionPixels(const Path&) { }
+#endif
     void realizeSaves();
     State& modifiableState() LIFETIME_BOUND { ASSERT(!m_unrealizedSaveCount || m_stateStack.size() >= MaxSaveCount); return m_stateStack.last(); }
 

@@ -29,6 +29,12 @@
 #include "BlobDataFileReferenceWithSandboxExtension.h"
 #include "LogInitialization.h"
 #include "Logging.h"
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+#include <WebCore/CurlNetworkSettingsHaiku.h>
+#endif
+#if USE(SOUP) && USE(SUMMIT)
+#include "NetworkSessionSoup.h"
+#endif
 #include "NetworkBroadcastChannelRegistry.h"
 #include "NetworkBroadcastChannelRegistryMessages.h"
 #include "NetworkCache.h"
@@ -42,6 +48,15 @@
 #include "NetworkProcessConnectionParameters.h"
 #include "NetworkProcessMessages.h"
 #include "NetworkProcessProxyMessages.h"
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+#include "FormDataReference.h"
+#include "ResourceLoadInfo.h"
+#include "NetworkStreamFilterHaiku.h"
+#include "SharedBufferReference.h"
+#include "WebExtensionWebRequestGateResultHaiku.h"
+#include "WebSocketChannelMessages.h"
+#include <WebCore/RegistrableDomain.h>
+#endif
 #include "NetworkRTCMonitorMessages.h"
 #include "NetworkRTCProviderMessages.h"
 #include "NetworkResourceLoadParameters.h"
@@ -93,6 +108,11 @@
 #include <WebCore/ResourceLoadStatistics.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/SameSiteInfo.h>
+#if PLATFORM(HAIKU) && USE(CURL)
+#include <WebCore/CookieUtil.h>
+#include <WebCore/PublicSuffixStore.h>
+#include <WebCore/Site.h>
+#endif
 #include <WebCore/SecurityOriginData.h>
 #include <WebCore/SecurityPolicy.h>
 #include <WebCore/SerializedScriptValue.h>
@@ -321,6 +341,10 @@ bool NetworkConnectionToWebProcess::dispatchMessage(IPC::Connection& connection,
         MESSAGE_CHECK_WITH_RETURN_VALUE(AtomicObjectIdentifier<WebSocketIdentifierType>::isValidIdentifier(decoder.destinationID()), false);
         if (RefPtr channel = m_networkSocketChannels.get(AtomicObjectIdentifier<WebSocketIdentifierType>(decoder.destinationID())))
             channel->didReceiveMessage(connection, decoder);
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+        else if (decoder.messageName() == IPC::MessageName::NetworkSocketChannel_Close)
+            m_pendingSocketChannelsHaiku.remove(AtomicObjectIdentifier<WebSocketIdentifierType>(decoder.destinationID()));
+#endif
         return true;
     }
 
@@ -489,6 +513,10 @@ void NetworkConnectionToWebProcess::closeAllEntangledMessagePorts()
 void NetworkConnectionToWebProcess::didClose(IPC::Connection& connection)
 {
     closeAllEntangledMessagePorts();
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // Its StreamFilters stop filtering: their responses pass through.
+    NetworkProcess::singleton().webProcessConnectionDidCloseForStreamFiltersHaiku(m_webProcessIdentifier);
+#endif
 
     if (RefPtr connection = std::exchange(m_swContextConnection, nullptr))
         connection->stop();
@@ -574,9 +602,98 @@ void NetworkConnectionToWebProcess::createSocketChannel(const ResourceRequest& r
     }
 
     ASSERT(!m_networkSocketChannels.contains(identifier));
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // webRequest sees the handshake (#103, #372): blocking onBeforeRequest
+    // (uBlock Origin's $websocket filters, Privacy Badger) and
+    // onBeforeSendHeaders decide before the connection is made; the
+    // NetworkSocketChannel reports the handshake to observers. A blocked
+    // connection fails for the page as one the server refused.
+    ResourceLoadInfo loadInfo { NetworkResourceLoadIdentifier::generate() };
+    loadInfo.frameID = frameID;
+    loadInfo.originalURL = request.url();
+    loadInfo.originalHTTPMethod = "GET"_s;
+    loadInfo.eventTimestamp = WallTime::now();
+    loadInfo.type = ResourceLoadInfo::Type::WebSocket;
+    loadInfo.initiatorOrigin = clientOrigin.clientOrigin.isOpaque() ? String { "null"_s } : clientOrigin.clientOrigin.toString();
+    loadInfo.originURL = URL { clientOrigin.clientOrigin.toString() };
+    loadInfo.documentURL = loadInfo.originURL;
+    loadInfo.thirdParty = !RegistrableDomain { request.url() }.matches(clientOrigin.topOrigin);
+    consultWebSocketWebRequestHaiku(webExtensionWebRequestBeforeRequestPhaseHaiku, WTF::move(loadInfo), ResourceRequest { request }, protocol, identifier, webPageProxyID, frameID, pageID, clientOrigin, hadMainFrameMainResourcePrivateRelayed, allowPrivacyProxy, advancedPrivacyProtections, storedCredentialsPolicy, isInitiatedByWorker);
+}
+
+void NetworkConnectionToWebProcess::consultWebSocketWebRequestHaiku(uint8_t phase, ResourceLoadInfo&& loadInfo, ResourceRequest&& request, const String& protocol, WebSocketIdentifier identifier, WebPageProxyIdentifier webPageProxyID, std::optional<FrameIdentifier> frameID, std::optional<PageIdentifier> pageID, const ClientOrigin& clientOrigin, bool hadMainFrameMainResourcePrivateRelayed, bool allowPrivacyProxy, OptionSet<AdvancedPrivacyProtections> advancedPrivacyProtections, WebCore::StoredCredentialsPolicy storedCredentialsPolicy, WebCore::IsInitiatedByWorker isInitiatedByWorker)
+{
+    if (phase > webExtensionWebRequestBeforeSendHeadersPhaseHaiku) {
+        addSocketChannelHaiku(WTF::move(loadInfo), request, protocol, identifier, webPageProxyID, frameID, pageID, clientOrigin, hadMainFrameMainResourcePrivateRelayed, allowPrivacyProxy, advancedPrivacyProtections, storedCredentialsPolicy, isInitiatedByWorker);
+        return;
+    }
+    RefPtr parent = NetworkProcess::singleton().parentProcessConnection();
+    if (!parent || !(NetworkProcess::singleton().webRequestBlockingPhasesHaiku() & webExtensionWebRequestPhaseBitHaiku(phase))) {
+        consultWebSocketWebRequestHaiku(phase + 1, WTF::move(loadInfo), WTF::move(request), protocol, identifier, webPageProxyID, frameID, pageID, clientOrigin, hadMainFrameMainResourcePrivateRelayed, allowPrivacyProxy, advancedPrivacyProtections, storedCredentialsPolicy, isInitiatedByWorker);
+        return;
+    }
+    loadInfo.originalURL = request.url();
+    m_pendingSocketChannelsHaiku.add(identifier);
+    auto decisionInfo = loadInfo;
+    parent->sendWithAsyncReply(Messages::NetworkProcessProxy::ResourceLoadWebRequestDecisionHaiku(webPageProxyID, phase, decisionInfo, request, std::nullopt, std::nullopt, std::nullopt),
+        [weakThis = WeakPtr { *this }, phase, loadInfo = WTF::move(loadInfo), request = WTF::move(request), protocol, identifier, webPageProxyID, frameID, pageID, clientOrigin, hadMainFrameMainResourcePrivateRelayed, allowPrivacyProxy, advancedPrivacyProtections, storedCredentialsPolicy, isInitiatedByWorker](WebExtensionWebRequestGateResultHaiku&& result) mutable {
+            RefPtr protectedThis = weakThis.get();
+            // The page may have closed the socket meanwhile.
+            if (!protectedThis || !protectedThis->m_pendingSocketChannelsHaiku.remove(identifier))
+                return;
+            if (result.cancel || result.surrogate) {
+                Ref connection = protectedThis->connection();
+                connection->send(Messages::WebSocketChannel::DidReceiveMessageError { "WebSocket connection blocked by an extension"_s }, identifier.toUInt64());
+                connection->send(Messages::WebSocketChannel::DidClose { 1006, String { } }, identifier.toUInt64());
+                if (RefPtr parent = NetworkProcess::singleton().parentProcessConnection())
+                    parent->send(Messages::NetworkProcessProxy::ResourceLoadDidCompleteWithError(webPageProxyID, loadInfo, { }, blockedByContentBlockerError(request)), 0);
+                return;
+            }
+            if (result.redirectURL && (result.redirectURL->protocolIs("ws"_s) || result.redirectURL->protocolIs("wss"_s)))
+                request.setURL(URL { *result.redirectURL });
+            if (phase == webExtensionWebRequestBeforeSendHeadersPhaseHaiku && result.headers) {
+                HTTPHeaderMap headers;
+                for (auto& header : *result.headers)
+                    headers.add(header.first, header.second);
+                request.setHTTPHeaderFields(WTF::move(headers));
+            }
+            protectedThis->consultWebSocketWebRequestHaiku(phase + 1, WTF::move(loadInfo), WTF::move(request), protocol, identifier, webPageProxyID, frameID, pageID, clientOrigin, hadMainFrameMainResourcePrivateRelayed, allowPrivacyProxy, advancedPrivacyProtections, storedCredentialsPolicy, isInitiatedByWorker);
+        });
+}
+
+void NetworkConnectionToWebProcess::addSocketChannelHaiku(ResourceLoadInfo&& loadInfo, const ResourceRequest& request, const String& protocol, WebSocketIdentifier identifier, WebPageProxyIdentifier webPageProxyID, std::optional<FrameIdentifier> frameID, std::optional<PageIdentifier> pageID, const ClientOrigin& clientOrigin, bool hadMainFrameMainResourcePrivateRelayed, bool allowPrivacyProxy, OptionSet<AdvancedPrivacyProtections> advancedPrivacyProtections, WebCore::StoredCredentialsPolicy storedCredentialsPolicy, WebCore::IsInitiatedByWorker isInitiatedByWorker)
+{
+    if (RefPtr channel = NetworkSocketChannel::create(*this, m_sessionID, request, protocol, identifier, webPageProxyID, frameID, pageID, clientOrigin, hadMainFrameMainResourcePrivateRelayed, allowPrivacyProxy, advancedPrivacyProtections, storedCredentialsPolicy, isInitiatedByWorker)) {
+        channel->setWebRequestLoadInfoHaiku(WTF::move(loadInfo));
+        m_networkSocketChannels.add(identifier, channel.releaseNonNull());
+    }
+}
+
+void NetworkConnectionToWebProcess::streamFilterWriteHaiku(uint64_t filterIdentifier, IPC::SharedBufferReference&& data)
+{
+    RefPtr loader = NetworkProcess::singleton().streamFilterLoaderHaiku(m_webProcessIdentifier, filterIdentifier);
+    RefPtr buffer = data.unsafeBuffer();
+    if (loader && buffer)
+        loader->streamFiltersHaiku()->write(m_webProcessIdentifier, filterIdentifier, buffer.releaseNonNull());
+}
+
+void NetworkConnectionToWebProcess::streamFilterCommandHaiku(uint64_t filterIdentifier, uint8_t command)
+{
+    MESSAGE_CHECK(command <= static_cast<uint8_t>(StreamFilterCommandHaiku::Resume));
+    if (RefPtr loader = NetworkProcess::singleton().streamFilterLoaderHaiku(m_webProcessIdentifier, filterIdentifier))
+        loader->streamFiltersHaiku()->command(m_webProcessIdentifier, filterIdentifier, static_cast<StreamFilterCommandHaiku>(command));
+}
+
+void NetworkConnectionToWebProcess::streamFilterAcknowledgeHaiku(uint64_t filterIdentifier, uint64_t bytes)
+{
+    if (RefPtr loader = NetworkProcess::singleton().streamFilterLoaderHaiku(m_webProcessIdentifier, filterIdentifier))
+        loader->streamFiltersHaiku()->acknowledge(m_webProcessIdentifier, filterIdentifier, bytes);
+}
+#else
     if (RefPtr channel = NetworkSocketChannel::create(*this, m_sessionID, request, protocol, identifier, webPageProxyID, frameID, pageID, clientOrigin, hadMainFrameMainResourcePrivateRelayed, allowPrivacyProxy, advancedPrivacyProtections, storedCredentialsPolicy, isInitiatedByWorker))
         m_networkSocketChannels.add(identifier, channel.releaseNonNull());
 }
+#endif
 
 void NetworkConnectionToWebProcess::removeSocketChannel(WebSocketIdentifier identifier)
 {
@@ -935,6 +1052,25 @@ auto NetworkConnectionToWebProcess::localNetworkAccessFrameRecord(FrameIdentifie
 
 void NetworkConnectionToWebProcess::prefetchDNS(const String& hostname)
 {
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // Prefetching looks names up as the profile's session does: only its
+    // pages prefetch. A Tor session's names go only to tor (#330); a private
+    // window's or a container's may go through a proxy or a provider of
+    // their own (#413).
+    if (RefPtr settings = NetworkProcess::singleton().networkSettingsHaiku(sessionID()); !settings || !settings->isProcessDefaultHaiku())
+        return;
+    if (WebCore::CurlNetworkSettingsHaiku::isOnionHost(hostname))
+        return;
+#endif
+#if USE(SOUP) && USE(SUMMIT)
+    // A Tor session's names go only to tor (#357).
+    if (CheckedPtr session = networkSession(); session && static_cast<NetworkSessionSoup&>(*session).isTorSummit())
+        return;
+    // Onion names are never looked up (RFC 7686, #357): this path no longer goes through
+    // NetworkProcess::prefetchDNS, which checks that too.
+    if (NetworkSessionSoup::isOnionHostSummit(hostname))
+        return;
+#endif
     if (CheckedPtr networkSession = this->networkSession(); networkSession && networkSession->canPrefetchDNS())
         WebCore::prefetchDNS(hostname);
 }
@@ -984,7 +1120,7 @@ void NetworkConnectionToWebProcess::preconnectTo(PreconnectRequest&& preconnectR
     }
 #endif
 
-#if ENABLE(SERVER_PRECONNECT)
+#if ENABLE(SERVER_PRECONNECT) || PLATFORM(HAIKU)
     CheckedPtr session = networkSession();
     if (session && session->allowsServerPreconnect()) {
         NetworkLoadParameters parameters;
@@ -1248,8 +1384,19 @@ void NetworkConnectionToWebProcess::setRawCookie(const URL& firstParty, const UR
 {
     auto access = validateCookieAccess("setRawCookie"_s, firstParty, url, nullptr, std::nullopt);
     MESSAGE_CHECK(access != CookieAccess::Terminate);
-    MESSAGE_CHECK(RegistrableDomain::uncheckedCreateFromHost(cookie.domain).matches(firstParty));
-    MESSAGE_CHECK(RegistrableDomain(url).matches(firstParty));
+#if PLATFORM(HAIKU) && USE(CURL)
+    if (!cookie.partitionKey.isEmpty()) {
+        MESSAGE_CHECK(cookie.secure && url.protocolIs("https"_s));
+        MESSAGE_CHECK(cookie.partitionKey == Site { firstParty }.toString());
+        MESSAGE_CHECK(CookieUtil::domainMatch(cookie.domain, url.host().toString()));
+        auto domain = cookie.domain.startsWith('.') ? cookie.domain.substring(1) : cookie.domain;
+        MESSAGE_CHECK(!PublicSuffixStore::singleton().isPublicSuffix(domain));
+    } else
+#endif
+    {
+        MESSAGE_CHECK(RegistrableDomain::uncheckedCreateFromHost(cookie.domain).matches(firstParty));
+        MESSAGE_CHECK(RegistrableDomain(url).matches(firstParty));
+    }
     if (access != CookieAccess::Allow)
         return;
 

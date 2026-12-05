@@ -47,6 +47,7 @@ public:
     DOMHighResTimeStamp processingEnd() const { return m_processingEnd.milliseconds(); }
     bool cancelable() const { return m_cancelable; }
     RefPtr<Node> target() const;
+    const String& targetSelector() const { return m_targetSelector; }
     NODELETE uint64_t interactionId() const;
 
     NODELETE Type performanceEntryType() const final;
@@ -66,6 +67,7 @@ private:
     ReducedResolutionSeconds m_processingEnd;
     EventTimingInteractionID m_interactionID;
     WeakPtr<EventTarget, EventTarget::WeakPtrImplType> m_target;
+    String m_targetSelector;
 };
 
 } // namespace WebCore

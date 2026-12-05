@@ -57,6 +57,11 @@
 #include <wtf/spi/darwin/ReasonSPI.h>
 #endif
 
+#if OS(HAIKU)
+#include <kernel/OS.h>
+#include <stdio.h>
+#endif
+
 #if USE(OS_LOG)
 #include <os/log.h>
 #endif
@@ -322,6 +327,17 @@ WTF_EXPORT_PRIVATE bool WTFIsDebuggerAttached(void);
     WTFBreakpointTrapUnderConstexprContext(); \
     __builtin_unreachable(); \
 } while (0)
+#elif PLATFORM(HAIKU)
+
+#ifdef __cplusplus
+// Some WebKit namespaces define their own debugger or abort function. We need
+// to clarify which one to call.
+#define CRASH() (::debugger(__PRETTY_FUNCTION__), std::abort())
+#else
+#define CRASH() (debugger(__PRETTY_FUNCTION__), abort())
+#endif
+
+#define CRASH_UNDER_CONSTEXPR_CONTEXT() WTFBreakpointTrapUnderConstexprContext()
 #elif !ENABLE(DEVELOPER_MODE) && !OS(DARWIN)
 #ifdef __cplusplus
 #define CRASH() std::abort()
@@ -1129,13 +1145,24 @@ NO_RETURN_DUE_TO_CRASH ALWAYS_INLINE void WTFCrashWithInfo(int line, const char*
 
 #else
 
-inline void WTFCrashWithInfo(int, const char*, const char*)
+inline void WTFCrashWithInfo(int line, const char* filename, const char* function)
 // optnone prevents inlining so a breakpoint here sees the crash site in its arguments; it costs ~3.6 MB, so GTK/WPE production builds skip it.
 #if COMPILER(CLANG) && (ENABLE(DEVELOPER_MODE) || !(PLATFORM(GTK) || PLATFORM(WPE)))
     __attribute__((optnone))
 #endif
 {
+#if PLATFORM(HAIKU)
+    char* str = NULL;
+    asprintf(&str, "%s:%d: %s", filename, line, function);
+    debugger(str);
+    free(str);
+    abort();
+#else
+    UNUSED_PARAM(line);
+    UNUSED_PARAM(filename);
+    UNUSED_PARAM(function);
     CRASH();
+#endif
 }
 
 #endif

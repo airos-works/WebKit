@@ -31,6 +31,12 @@
 #include "CoordinatedPlatformLayerBuffer.h"
 #include <wtf/threads/BinarySemaphore.h>
 
+#if USE(SUMMIT)
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#endif
+
 namespace WebCore {
 
 Ref<CoordinatedPlatformLayerBufferProxy> CoordinatedPlatformLayerBufferProxy::create(Ref<CoordinatedPlatformLayer>&& layer)
@@ -53,6 +59,19 @@ CoordinatedPlatformLayerBufferProxy::~CoordinatedPlatformLayerBufferProxy()
     ASSERT(!m_compositingRunLoop);
 #endif
 }
+
+#if USE(SUMMIT)
+void CoordinatedPlatformLayerBufferProxy::invalidateKeepingLayerHaiku()
+{
+    assertIsMainThread();
+    {
+        Locker locker { m_handoverLockHaiku };
+        m_invalidatedLayerHaiku = m_layer;
+        m_invalidatedAtHaiku = MonotonicTime::now();
+    }
+    invalidate();
+}
+#endif
 
 void CoordinatedPlatformLayerBufferProxy::invalidate()
 {
@@ -84,6 +103,138 @@ void CoordinatedPlatformLayerBufferProxy::setDisplayBuffer(std::unique_ptr<Coord
     if (RefPtr layer = m_layer)
         layer->setVideoContentsBuffer(WTF::move(buffer), CoordinatedPlatformLayer::RequireComposition::Yes);
 }
+
+#if USE(SUMMIT)
+bool CoordinatedPlatformLayerBufferProxy::setDisplayBufferHaiku(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer)
+{
+    RefPtr layer = m_layer;
+    if (!layer)
+        return false;
+
+    auto handover = layer->setVideoContentsBufferHaiku(WTF::move(buffer));
+    layer->requestComposition(CompositionReason::VideoFrame);
+    return handover.replacesUnshown;
+}
+
+static bool videoLayerTraceHaiku()
+{
+    static const bool traces = [] {
+        const char* value = getenv("SUMMIT_VIDEO_LAYER_TRACE");
+        return value && !strcmp(value, "1");
+    }();
+    return traces;
+}
+
+static bool handsOverLayersHaiku()
+{
+    static const bool handsOver = [] {
+        const char* value = getenv("SUMMIT_VIDEO_LAYER_HANDOVER");
+        return !value || strcmp(value, "0");
+    }();
+    return handsOver;
+}
+
+static constexpr Seconds handoverLimitHaiku = 2_s;
+
+bool CoordinatedPlatformLayerBufferProxy::acceptsDisplayBufferHaiku() const
+{
+    if (m_layer)
+        return true;
+    if (!handsOverLayersHaiku())
+        return false;
+    Locker locker { m_handoverLockHaiku };
+    return m_invalidatedLayerHaiku && MonotonicTime::now() - m_invalidatedAtHaiku < handoverLimitHaiku;
+}
+
+void CoordinatedPlatformLayerBufferProxy::takeOverFromHaiku(CoordinatedPlatformLayerBufferProxy& previous)
+{
+    assertIsMainThread();
+    if (!handsOverLayersHaiku() || &previous == this)
+        return;
+    Vector<Ref<CoordinatedPlatformLayer>, 2> layers;
+    {
+        Locker locker { previous.m_handoverLockHaiku };
+        // Layers the previous proxy still hands frames to: the compositor
+        // may show any of them until a rendering update brings in ours.
+        layers = previous.m_predecessorLayersHaiku;
+        if (RefPtr layer = previous.m_layer ? previous.m_layer : previous.m_invalidatedLayerHaiku)
+            layers.append(layer.releaseNonNull());
+    }
+    layers.removeAllMatching([&](auto& layer) {
+        return layer.ptr() == m_layer.get();
+    });
+    // The oldest go first when YouTube is quicker than the compositor.
+    static constexpr size_t maximumLayers = 4;
+    if (layers.size() > maximumLayers)
+        layers.removeAt(0, layers.size() - maximumLayers);
+    if (layers.isEmpty())
+        return;
+    Locker locker { m_handoverLockHaiku };
+    m_predecessorLayersHaiku = WTF::move(layers);
+    m_tookOverAtHaiku = MonotonicTime::now();
+    m_framesSinceTakeOverHaiku = 0;
+    if (videoLayerTraceHaiku())
+        fprintf(stderr, "Summit video layer: %p takes over from %zu layers (the newest %p)\n", m_layer.get(), m_predecessorLayersHaiku.size(), m_predecessorLayersHaiku.last().ptr());
+}
+
+// Hands the layer a buffer; true when the compositor had taken the one before.
+static bool handToLayerHaiku(CoordinatedPlatformLayer& layer, std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer, bool& replacesUnshown)
+{
+    auto handover = layer.setVideoContentsBufferHaiku(WTF::move(buffer));
+    replacesUnshown = handover.replacesUnshown;
+    layer.requestComposition(CompositionReason::VideoFrame);
+    return handover.tookPrevious;
+}
+
+bool CoordinatedPlatformLayerBufferProxy::setDisplayBufferHaiku(const Function<std::unique_ptr<CoordinatedPlatformLayerBuffer>()>& makeBuffer)
+{
+    RefPtr layer = m_layer;
+    Vector<Ref<CoordinatedPlatformLayer>, 2> predecessors;
+    unsigned frames = 0;
+    bool expired = false;
+    {
+        Locker locker { m_handoverLockHaiku };
+        if (!layer) {
+            // See acceptsDisplayBufferHaiku(): the old layer and those it
+            // was still taking over from.
+            if (!handsOverLayersHaiku() || !m_invalidatedLayerHaiku || MonotonicTime::now() - m_invalidatedAtHaiku >= handoverLimitHaiku)
+                return false;
+            predecessors = m_predecessorLayersHaiku;
+            predecessors.append(*m_invalidatedLayerHaiku);
+        } else if (!m_predecessorLayersHaiku.isEmpty()) {
+            predecessors = m_predecessorLayersHaiku;
+            frames = m_framesSinceTakeOverHaiku++;
+            expired = MonotonicTime::now() - m_tookOverAtHaiku > handoverLimitHaiku;
+        }
+    }
+    if (!layer) {
+        for (auto& predecessor : predecessors) {
+            bool ignored;
+            handToLayerHaiku(predecessor, makeBuffer(), ignored);
+        }
+        return false;
+    }
+    bool replacesUnshown;
+    // A first buffer is pending whether or not the layer is shown yet.
+    const bool newLayerShows = handToLayerHaiku(*layer, makeBuffer(), replacesUnshown) && frames;
+    if (predecessors.isEmpty())
+        return replacesUnshown;
+
+    if (!newLayerShows && !expired) {
+        bool anyShows = false;
+        for (auto& predecessor : predecessors) {
+            bool ignored;
+            anyShows |= handToLayerHaiku(predecessor, makeBuffer(), ignored);
+        }
+        return replacesUnshown && !anyShows;
+    }
+    if (videoLayerTraceHaiku())
+        fprintf(stderr, "Summit video layer: %p handed over after %u frames (%s)\n", layer.get(), frames, newLayerShows ? "the new layer is shown" : "2 s passed");
+    Locker locker { m_handoverLockHaiku };
+    m_predecessorLayersHaiku.clear();
+    return replacesUnshown;
+}
+#endif
 
 #if ENABLE(VIDEO) && USE(GSTREAMER_GL)
 void CoordinatedPlatformLayerBufferProxy::dropCurrentBufferWhilePreservingTexture(ShouldWait shouldWait)

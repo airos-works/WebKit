@@ -32,6 +32,11 @@
 #if USE(COORDINATED_GRAPHICS)
 
 #if USE(SKIA)
+#if USE(TEXTURE_MAPPER)
+#include "BitmapTexturePool.h"
+#include "GLContext.h"
+#include "GLFence.h"
+#endif
 #include "FontRenderOptions.h"
 #include "PlatformDisplay.h"
 #include "ProcessCapabilities.h"
@@ -198,6 +203,36 @@ Vector<unsigned char> CoordinatedUnacceleratedTileBuffer::takeData()
     return data;
 }
 
+#if USE(SUMMIT)
+void CoordinatedUnacceleratedTileBuffer::noteIfTransparent()
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_SKIP_EMPTY_TILES");
+        return !value || value[0] != '0' || value[1];
+    }();
+    m_isTransparent = false;
+    if (!enabled || !supportsAlpha() || m_data.isEmpty())
+        return;
+    // Painted content is found within the first rows as a rule; a tile
+    // without any is 260 KB to look through.
+    auto bytes = m_data.span();
+    size_t size = bytes.size();
+    const unsigned char* data = bytes.data();
+    size_t index = 0;
+    for (; index + sizeof(uint64_t) <= size; index += sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, data + index, sizeof(word));
+        if (word)
+            return;
+    }
+    for (; index < size; ++index) {
+        if (data[index])
+            return;
+    }
+    m_isTransparent = true;
+}
+#endif
+
 bool CoordinatedUnacceleratedTileBuffer::tryAllocateData()
 {
     const auto checkedArea = m_size.area<RecordOverflow>() * 4;
@@ -256,6 +291,20 @@ void CoordinatedUnacceleratedTileBuffer::finishPainting()
     m_surface = nullptr;
 }
 
+#if USE(TEXTURE_MAPPER)
+Ref<CoordinatedTileBuffer> CoordinatedAcceleratedTileBuffer::create(const IntSize& size, Flags flags, unsigned distance, IsInScrollDirection isInScrollDirection, std::optional<uint64_t> renderingUpdateID)
+{
+    return adoptRef(*new CoordinatedAcceleratedTileBuffer(size, flags, distance, isInScrollDirection, renderingUpdateID));
+}
+
+CoordinatedAcceleratedTileBuffer::CoordinatedAcceleratedTileBuffer(const IntSize& size, Flags flags, unsigned distance, IsInScrollDirection isInScrollDirection, std::optional<uint64_t> renderingUpdateID)
+    : CoordinatedTileBuffer(flags, distance, isInScrollDirection, renderingUpdateID)
+    , m_size(size)
+{
+}
+
+#else
+
 Ref<CoordinatedTileBuffer> CoordinatedAcceleratedTileBuffer::create(const sk_sp<GrContextThreadSafeProxy>& threadSafeGrContext, const IntSize& size, Flags flags, unsigned distance, IsInScrollDirection isInScrollDirection, std::optional<uint64_t> renderingUpdateID)
 {
     auto alphaType = (flags & SupportsAlpha) ? kPremul_SkAlphaType : kOpaque_SkAlphaType;
@@ -273,34 +322,92 @@ CoordinatedAcceleratedTileBuffer::CoordinatedAcceleratedTileBuffer(GrSurfaceChar
     , m_characterization(WTF::move(characterization))
 {
 }
+#endif
 
 CoordinatedAcceleratedTileBuffer::~CoordinatedAcceleratedTileBuffer() = default;
 
 IntSize CoordinatedAcceleratedTileBuffer::size() const
 {
+#if USE(TEXTURE_MAPPER)
+    return m_size;
+#else
     return { m_characterization.width(), m_characterization.height() };
+#endif
 }
 
 bool CoordinatedAcceleratedTileBuffer::prepareForPainting()
 {
+#if USE(TEXTURE_MAPPER)
+    if (!PlatformDisplay::sharedDisplay().skiaGLContext()->makeContextCurrent())
+        return false;
+
+    OptionSet<BitmapTexture::Flags> textureFlags;
+    if (supportsAlpha())
+        textureFlags.add(BitmapTexture::Flags::SupportsAlpha);
+    m_texture = BitmapTexturePool::singleton().acquireTexture(m_size, textureFlags);
+    m_surface = m_texture->createSkiaSurface(PlatformDisplay::sharedDisplay().skiaGrContext());
+    if (!m_surface) {
+        m_texture = nullptr;
+        return false;
+    }
+#else
     m_recorder.emplace(m_characterization);
+#endif
     return true;
 }
 
 SkCanvas* CoordinatedAcceleratedTileBuffer::canvas()
 {
+#if USE(TEXTURE_MAPPER)
+    ASSERT(m_surface);
+    return m_surface->getCanvas();
+#else
     ASSERT(m_recorder);
     return m_recorder->getCanvas();
+#endif
 }
 
 void CoordinatedAcceleratedTileBuffer::finishPainting()
 {
+#if USE(TEXTURE_MAPPER)
+    if (!m_surface)
+        return;
+
+    auto* recordingContext = m_surface->recordingContext();
+    if (auto* grContext = recordingContext ? recordingContext->asDirectContext() : nullptr) {
+        // What SkiaUtilities::flushAndSubmitSurfaceWithFence() did before the Skia compositor became the only one.
+        grContext->flush(m_surface.get());
+        auto& glDisplay = PlatformDisplay::sharedDisplay().glDisplay();
+        if (GLFence::isSupported(glDisplay)) {
+            grContext->submit(GrSyncCpu::kNo);
+            m_fence = GLFence::create(glDisplay);
+        }
+        if (!m_fence)
+            grContext->submit(GrSyncCpu::kYes);
+    }
+
+    // Surface is no longer needed, destroy it (in the same thread that created it).
+    m_surface = nullptr;
+#else
     if (!m_recorder)
         return;
 
     m_displayList = m_recorder->detach();
     m_recorder.reset();
+#endif
 }
+
+#if USE(TEXTURE_MAPPER)
+RefPtr<BitmapTexture> CoordinatedAcceleratedTileBuffer::takeTexture()
+{
+    if (m_fence) {
+        m_fence->serverWait();
+        m_fence = nullptr;
+    }
+
+    return std::exchange(m_texture, nullptr);
+}
+#endif
 
 #endif // USE(SKIA)
 

@@ -56,10 +56,198 @@
 #include <wtf/Ref.h>
 #include <wtf/SetForScope.h>
 #include <wtf/text/AtomString.h>
+#if USE(SUMMIT)
+#include "CSSFontFamilyNameValue.h"
+#include "CSSSerializationContext.h"
+#include <wtf/WeakHashMap.h>
+#endif
 
 namespace WebCore {
 
 using namespace WebKitFontFamilyNames;
+
+#if USE(SUMMIT)
+// Every web font that finishes loading bumps the font selector's version, and
+// the fonts of every FontCascade are cached under that version, so each load
+// gave every element new fonts: the whole document was laid out and painted
+// again for each face (The Guardian loads about ten while the page builds,
+// each time repainting the whole page, root layer and all). Chrome and Firefox
+// lay out again only the text whose font families include the face. Here a
+// load records the family it was for, and the fonts of a description whose
+// families cannot reach that family are cached under the version they had, so
+// those elements keep their fonts, compare equal and are left alone. Any other
+// change of the font selector (rules, palettes, feature values, the font cache,
+// a face's state changing without a load) is not recorded and so still renews
+// all fonts. SUMMIT_FONT_LOAD_FAMILY_VERSIONS=0 renews all fonts on any load;
+// SUMMIT_FONT_LOAD_TRACE=1 prints each load.
+static bool fontLoadFamilyVersionsEnabledHaiku()
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_FONT_LOAD_FAMILY_VERSIONS");
+        return !value || strcmp(value, "0");
+    }();
+    return enabled;
+}
+
+static const AtomString* s_modifiedFontFamilyHaiku;
+
+// The family a face is for, as descriptions name it. CSSFontFace::family() is
+// the name serialized as CSS, which quotes any name that is not all plain
+// identifiers ("Font Awesome 6 Free", with the quotes: "6" is not one), so it
+// never equalled a description's family and loads of such faces renewed no
+// fonts: Font Awesome icons stayed invisible (drawn while the face was in its
+// block period) until something else changed their style. Null when the face
+// has no single family name, which records nothing and so renews all fonts.
+AtomString summitFontFaceFamilyNameHaiku(const CSSFontFace& face)
+{
+    if (RefPtr value = dynamicDowncast<CSSFontFamilyNameValue>(face.familyCSSValue()))
+        return value->fontFamilyName().value;
+    return nullAtom();
+}
+
+void summitNoteModifiedFontFamilyHaiku(const AtomString* family)
+{
+    if (isMainThread())
+        s_modifiedFontFamilyHaiku = family;
+}
+
+struct FontLoadRecordHaiku {
+    unsigned version;
+    AtomString family;
+};
+
+// By font selector, on the main thread: the versions that only a load of one family made.
+static HashMap<unsigned, Vector<FontLoadRecordHaiku>>& fontLoadRecordsHaiku()
+{
+    static NeverDestroyed<HashMap<unsigned, Vector<FontLoadRecordHaiku>>> records;
+    return records;
+}
+
+static bool descriptionMayUseFamilyHaiku(const CSSFontSelector& selector, const FontCascadeDescription& description, const AtomString& family)
+{
+    for (unsigned i = 0; i < description.familyCount(); ++i) {
+        auto& candidate = description.familyAt(i);
+        if (equalIgnoringASCIICase(candidate.name, family))
+            return true;
+        if (!candidate.isGeneric())
+            continue;
+        // A generic family is looked up among the faces under its own name
+        // (compared above), the standard family also under the family it
+        // resolves to, and the math family under a list of families.
+        if (candidate.name == mathFamily.get())
+            return true;
+        if (candidate.name == standardFamily.get()) {
+            auto resolved = FontDescription::platformResolveGenericFamily(description.script(), description.usedLocale(), candidate.name);
+            if (resolved.isNull()) {
+                RefPtr context = selector.scriptExecutionContext();
+                if (!context)
+                    return true;
+                if (equalIgnoringASCIICase(context->settingsValues().fontGenericFamilies.standardFontFamily(description.script()), family))
+                    return true;
+            } else if (equalIgnoringASCIICase(resolved, family))
+                return true;
+        }
+    }
+    return false;
+}
+
+// A style sheet change rebuilds the style resolver, and with it every
+// @font-face: buildStarted() dropped the faces no script holds, and each rule
+// then made a new CSSFontFace, which "loaded" again from the memory cache and
+// bumped the version once more; the build itself bumped it too. So every
+// rebuild renewed the fonts of every element, and all text was laid out and
+// painted again (The Guardian rebuilds its style sheets several times while
+// its islands hydrate, each time with the same @font-face rules). Here the
+// faces are kept through the build, a rule whose properties are what they were
+// keeps its face and its loaded state, and a build that changed no face (none
+// added, replaced or removed) makes a version that renews no fonts.
+// SUMMIT_FONT_FACE_REUSE=0 rebuilds every face as before.
+static bool fontFaceReuseEnabledHaiku()
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_FONT_FACE_REUSE");
+        return !value || strcmp(value, "0");
+    }();
+    return enabled && fontLoadFamilyVersionsEnabledHaiku();
+}
+
+static bool fontLoadTraceHaiku()
+{
+    static const bool trace = [] {
+        const char* value = getenv("SUMMIT_FONT_LOAD_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    return trace;
+}
+
+// The properties each rule's face was made from, on the main thread.
+static WeakHashMap<CSSFontFace, String>& fontFaceRulePropertiesHaiku()
+{
+    static NeverDestroyed<WeakHashMap<CSSFontFace, String>> properties;
+    return properties;
+}
+
+struct FontFaceBuildHaiku {
+    unsigned startVersion { 0 };
+    bool changedFaces { false };
+    unsigned kept { 0 };
+    unsigned made { 0 };
+    unsigned removed { 0 };
+    // Faces made for a rule whose text a removed face had (a new rule object
+    // for the same @font-face): those still load and renew all fonts.
+    HashSet<String> removedTexts;
+    unsigned sameTextAsRemoved { 0 };
+};
+
+// By font selector, on the main thread, while a build of a document's selector runs.
+static HashMap<unsigned, FontFaceBuildHaiku>& fontFaceBuildsHaiku()
+{
+    static NeverDestroyed<HashMap<unsigned, FontFaceBuildHaiku>> builds;
+    return builds;
+}
+
+// A version that changed no face at all: no description's fonts depend on it.
+static void recordVersionWithoutFaceChangesHaiku(unsigned selectorID, unsigned version)
+{
+    auto& records = fontLoadRecordsHaiku().add(selectorID, Vector<FontLoadRecordHaiku> { }).iterator->value;
+    size_t index = records.size();
+    while (index && records[index - 1].version > version)
+        --index;
+    if (index && records[index - 1].version == version)
+        return;
+    records.insert(index, { version, nullAtom() });
+    constexpr size_t maximumRecords = 256;
+    if (records.size() > maximumRecords)
+        records.removeAt(0);
+}
+
+// The version under which the fonts for this description are cached: the
+// newest version made by anything but a load of a family it cannot use.
+unsigned summitFontSelectorVersionForDescriptionHaiku(FontSelector& selector, const FontCascadeDescription& description)
+{
+    unsigned version = selector.version();
+    if (!fontLoadFamilyVersionsEnabledHaiku() || !isMainThread())
+        return version;
+    auto* cssSelector = dynamicDowncast<CSSFontSelector>(selector);
+    if (!cssSelector)
+        return version;
+    auto iterator = fontLoadRecordsHaiku().find(cssSelector->uniqueId());
+    if (iterator == fontLoadRecordsHaiku().end())
+        return version;
+    auto& records = iterator->value;
+    size_t index = records.size();
+    for (; version; --version) {
+        while (index && records[index - 1].version > version)
+            --index;
+        if (!index || records[index - 1].version != version)
+            return version;
+        // A null family: a version that changed no face.
+        if (!records[index - 1].family.isNull() && descriptionMayUseFamilyHaiku(*cssSelector, description, records[index - 1].family))
+            return version;
+    }
+    return version;
+}
+#endif
 
 static unsigned fontSelectorId;
 
@@ -102,6 +290,13 @@ CSSFontSelector::~CSSFontSelector()
 
     clearFonts();
 
+#if USE(SUMMIT)
+    if (isMainThread()) {
+        fontLoadRecordsHaiku().remove(m_uniqueId);
+        fontFaceBuildsHaiku().remove(m_uniqueId);
+    }
+#endif
+
     if (CheckedPtr fontCache = FontCache::forCurrentThreadIfNotDestroyed())
         fontCache->removeClient(*this);
 }
@@ -134,8 +329,17 @@ void CSSFontSelector::emptyCaches()
 void CSSFontSelector::buildStarted()
 {
     m_buildIsUnderway = true;
+#if USE(SUMMIT)
+    bool reusesFaces = fontFaceReuseEnabledHaiku() && isMainThread() && is<Document>(m_context.get());
+    if (!reusesFaces)
+        m_cssFontFaceSet->purge();
+    ++m_version;
+    if (reusesFaces)
+        fontFaceBuildsHaiku().set(m_uniqueId, FontFaceBuildHaiku { m_version });
+#else
     m_cssFontFaceSet->purge();
     ++m_version;
+#endif
 
     ASSERT(m_cssConnectionsPossiblyToRemove.isEmpty());
     ASSERT(m_cssConnectionsEncounteredDuringBuild.isEmpty());
@@ -156,12 +360,32 @@ void CSSFontSelector::buildCompleted()
 
     m_buildIsUnderway = false;
 
+#if USE(SUMMIT)
+    FontFaceBuildHaiku* build = nullptr;
+    if (isMainThread()) {
+        auto iterator = fontFaceBuildsHaiku().find(m_uniqueId);
+        if (iterator != fontFaceBuildsHaiku().end())
+            build = &iterator->value;
+    }
+#endif
     // Some font faces weren't re-added during the build process.
     for (auto& face : m_cssConnectionsPossiblyToRemove) {
         RefPtr connection = face->cssConnection();
         ASSERT(connection);
-        if (!m_cssConnectionsEncounteredDuringBuild.contains(*connection))
+        if (!m_cssConnectionsEncounteredDuringBuild.contains(*connection)) {
+#if USE(SUMMIT)
+            if (build) {
+                build->changedFaces = true;
+                build->removed++;
+                if (fontLoadTraceHaiku()) {
+                    auto iterator = fontFaceRulePropertiesHaiku().find(face.get());
+                    if (iterator != fontFaceRulePropertiesHaiku().end())
+                        build->removedTexts.add(iterator->value);
+                }
+            }
+#endif
             m_cssFontFaceSet->remove(face);
+        }
     }
 
     for (auto& item : m_stagingArea)
@@ -169,6 +393,18 @@ void CSSFontSelector::buildCompleted()
     m_cssConnectionsEncounteredDuringBuild.clear();
     m_stagingArea.clear();
     m_cssConnectionsPossiblyToRemove.clear();
+#if USE(SUMMIT)
+    if (isMainThread()) {
+        auto finished = fontFaceBuildsHaiku().take(m_uniqueId);
+        if (finished.startVersion) {
+            if (!finished.changedFaces)
+                recordVersionWithoutFaceChangesHaiku(m_uniqueId, finished.startVersion);
+            if (fontLoadTraceHaiku())
+                fprintf(stderr, "Summit font faces rebuilt: %u kept, %u made (%u as a removed one), %u removed (version %u %s)\n", finished.kept, finished.made,
+                    finished.sameTextAsRemoved, finished.removed, finished.startVersion, finished.changedFaces ? "renews fonts" : "renews none");
+        }
+    }
+#endif
 }
 
 void CSSFontSelector::addFontFaceRule(StyleRuleFontFace& fontFaceRule, bool isInitiatingElementInUserAgentShadowTree)
@@ -199,8 +435,36 @@ void CSSFontSelector::addFontFaceRule(StyleRuleFontFace& fontFaceRule, bool isIn
     if (!srcList->length())
         return;
 
+#if USE(SUMMIT)
+    bool tracksFaces = fontFaceReuseEnabledHaiku() && isMainThread() && is<Document>(m_context.get());
+    String propertiesText = tracksFaces ? style->asText(CSS::defaultSerializationContext()) : String();
+    auto buildIterator = tracksFaces ? fontFaceBuildsHaiku().find(m_uniqueId) : fontFaceBuildsHaiku().end();
+    auto* build = tracksFaces && buildIterator != fontFaceBuildsHaiku().end() ? &buildIterator->value : nullptr;
+    if (tracksFaces) {
+        // The same rule, unchanged: its face (and what it loaded) stays.
+        if (RefPtr existingFace = m_cssFontFaceSet->lookUpByCSSConnection(fontFaceRule)) {
+            auto iterator = fontFaceRulePropertiesHaiku().find(*existingFace);
+            if (iterator != fontFaceRulePropertiesHaiku().end() && iterator->value == propertiesText) {
+                if (build)
+                    build->kept++;
+                return;
+            }
+        }
+        if (build) {
+            build->changedFaces = true;
+            build->made++;
+            if (build->removedTexts.contains(propertiesText))
+                build->sameTextAsRemoved++;
+        }
+    }
+#endif
+
     SetForScope creatingFont(m_creatingFont, true);
     auto fontFace = CSSFontFace::create(*this, &fontFaceRule);
+#if USE(SUMMIT)
+    if (tracksFaces)
+        fontFaceRulePropertiesHaiku().set(fontFace.get(), WTF::move(propertiesText));
+#endif
 
     fontFace->setFamily(*fontFamily);
     if (fontStyle)
@@ -314,15 +578,48 @@ void CSSFontSelector::opportunisticallyStartFontDataURLLoading(const FontCascade
         face->opportunisticallyStartFontDataURLLoading(trustedType);
 }
 
-void CSSFontSelector::fontLoaded(CSSFontFace&)
+#if USE(SUMMIT)
+// The next version (dispatchInvalidationCallbacks() makes it) changes only the faces of this family.
+static void recordFamilyVersionHaiku(const ScriptExecutionContext* context, unsigned selectorID, unsigned version, const AtomString& family, ASCIILiteral what)
 {
+    if (!fontLoadFamilyVersionsEnabledHaiku() || !isMainThread() || !is<Document>(context))
+        return;
+    static const bool trace = [] {
+        const char* value = getenv("SUMMIT_FONT_LOAD_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    if (trace)
+        fprintf(stderr, "Summit font %s: '%s' (version %u)\n", what.characters(), makeUTF8CString(family.string()).data(), version);
+    if (family.isEmpty())
+        return;
+    auto& records = fontLoadRecordsHaiku().add(selectorID, Vector<FontLoadRecordHaiku> { }).iterator->value;
+    constexpr size_t maximumRecords = 256;
+    if (records.size() >= maximumRecords)
+        records.removeAt(0);
+    records.append({ version, family });
+}
+#endif
+
+void CSSFontSelector::fontLoaded(CSSFontFace& face)
+{
+#if USE(SUMMIT)
+    recordFamilyVersionHaiku(m_context.get(), m_uniqueId, m_version + 1, summitFontFaceFamilyNameHaiku(face), "load"_s);
+#else
+    UNUSED_PARAM(face);
+#endif
     dispatchInvalidationCallbacks();
 }
 
 void CSSFontSelector::fontModified()
 {
-    if (!m_creatingFont && !m_buildIsUnderway)
+    if (!m_creatingFont && !m_buildIsUnderway) {
+#if USE(SUMMIT)
+        // A face was added or removed (FontFaceSet.add(), delete()).
+        if (s_modifiedFontFamilyHaiku)
+            recordFamilyVersionHaiku(m_context.get(), m_uniqueId, m_version + 1, *s_modifiedFontFamilyHaiku, "face added or removed"_s);
+#endif
         dispatchInvalidationCallbacks();
+    }
 }
 
 void CSSFontSelector::updateStyleIfNeeded()

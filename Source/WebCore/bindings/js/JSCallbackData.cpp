@@ -76,6 +76,23 @@ JSC::JSValue JSCallbackData::invokeCallback(JSC::JSValue thisValue, JSC::MarkedA
     return JSCallbackData::invokeCallback(*globalObject, callback(), thisValue, args, callbackType, functionName, returnedException);
 }
 
+JSC::JSValue JSCallbackData::invokeCallback(JSC::JSValue thisValue, JSC::MarkedArgumentBuffer& args, CallbackType callbackType, ASCIILiteral functionName, NakedPtr<JSC::Exception>& returnedException)
+{
+    auto* globalObject = this->globalObject();
+    if (!globalObject)
+        return { };
+
+    return invokeCallbackInternal(*globalObject, callback(), thisValue, args, callbackType, [&]() -> JSC::PropertyName {
+        // One literal per operation, so a pointer compare; an interface with
+        // several operations just makes the identifier again on a switch.
+        if (m_functionName.isNull() || m_functionNameLiteral.characters() != functionName.characters()) {
+            m_functionName = JSC::Identifier::fromString(globalObject->vm(), functionName);
+            m_functionNameLiteral = functionName;
+        }
+        return m_functionName;
+    }, returnedException);
+}
+
 bool JSCallbackData::WeakOwner::isReachableFromOpaqueRoots(JSC::Handle<JSC::Unknown>, void* owner, JSC::AbstractSlotVisitor& visitor, ASCIILiteral* reason)
 {
     if (reason) [[unlikely]]
@@ -87,6 +104,12 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(JSCallbackData);
 
 // https://webidl.spec.whatwg.org/#call-a-user-objects-operation
 JSValue JSCallbackData::invokeCallback(JSDOMGlobalObject& globalObject, JSObject* callback, JSValue thisValue, MarkedArgumentBuffer& args, CallbackType method, PropertyName functionName, NakedPtr<JSC::Exception>& returnedException)
+{
+    return invokeCallbackInternal(globalObject, callback, thisValue, args, method, [functionName] { return functionName; }, returnedException);
+}
+
+template<typename FunctionName>
+JSValue JSCallbackData::invokeCallbackInternal(JSDOMGlobalObject& globalObject, JSObject* callback, JSValue thisValue, MarkedArgumentBuffer& args, CallbackType method, const FunctionName& lazyFunctionName, NakedPtr<JSC::Exception>& returnedException)
 {
     ASSERT(callback);
 
@@ -108,6 +131,7 @@ JSValue JSCallbackData::invokeCallback(JSDOMGlobalObject& globalObject, JSObject
             return JSValue();
         }
 
+        PropertyName functionName = lazyFunctionName();
         ASSERT(!functionName.isNull());
         function = callback->get(lexicalGlobalObject, functionName);
         if (scope.exception()) [[unlikely]] {

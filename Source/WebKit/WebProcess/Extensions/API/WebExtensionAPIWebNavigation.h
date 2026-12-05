@@ -29,6 +29,7 @@
 
 #include "JSWebExtensionAPIWebNavigation.h"
 #include "WebExtensionAPIObject.h"
+#include <wtf/JSONValues.h>
 #include "WebExtensionAPIWebNavigationEvent.h"
 
 namespace WebKit {
@@ -39,22 +40,44 @@ class WebExtensionAPIWebNavigation : public WebExtensionAPIObject, public JSWebE
     WEB_EXTENSION_DECLARE_JS_WRAPPER_CLASS(WebExtensionAPIWebNavigation, webNavigation, webNavigation);
 
 public:
-#if PLATFORM(COCOA)
+#if USE(SUMMIT_EXTENSIONS)
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    RefPtr<JSON::Object> enumTransitionType();
+    RefPtr<JSON::Object> enumTransitionQualifier();
+#endif
     WebExtensionAPIWebNavigationEvent& onBeforeNavigate() LIFETIME_BOUND;
     WebExtensionAPIWebNavigationEvent& onCommitted() LIFETIME_BOUND;
     WebExtensionAPIWebNavigationEvent& onDOMContentLoaded() LIFETIME_BOUND;
     WebExtensionAPIWebNavigationEvent& onCompleted() LIFETIME_BOUND;
     WebExtensionAPIWebNavigationEvent& onErrorOccurred() LIFETIME_BOUND;
+#if USE(SUMMIT_EXTENSIONS)
+    // Registered so extensions can attach listeners; these are not dispatched yet.
+    WebExtensionAPIWebNavigationEvent& onCreatedNavigationTarget() LIFETIME_BOUND { return additionalEvent(m_onCreatedNavigationTargetEvent, WebExtensionEventListenerType::WebNavigationOnCreatedNavigationTarget); }
+    WebExtensionAPIWebNavigationEvent& onHistoryStateUpdated() LIFETIME_BOUND { return additionalEvent(m_onHistoryStateUpdatedEvent, WebExtensionEventListenerType::WebNavigationOnHistoryStateUpdated); }
+    WebExtensionAPIWebNavigationEvent& onReferenceFragmentUpdated() LIFETIME_BOUND { return additionalEvent(m_onReferenceFragmentUpdatedEvent, WebExtensionEventListenerType::WebNavigationOnReferenceFragmentUpdated); }
+    WebExtensionAPIWebNavigationEvent& onTabReplaced() LIFETIME_BOUND { return additionalEvent(m_onTabReplacedEvent, WebExtensionEventListenerType::WebNavigationOnTabReplaced); }
+#endif
 
-    void getAllFrames(NSDictionary *details, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
-    void getFrame(NSDictionary *details, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
+    void getAllFrames(RefPtr<JSON::Value> details, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+    void getFrame(RefPtr<JSON::Value> details, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
 
 private:
-    const RefPtr<WebExtensionAPIWebNavigationEvent> m_onBeforeNavigateEvent;
-    const RefPtr<WebExtensionAPIWebNavigationEvent> m_onCommittedEvent;
-    const RefPtr<WebExtensionAPIWebNavigationEvent> m_onDOMContentLoadedEvent;
-    const RefPtr<WebExtensionAPIWebNavigationEvent> m_onCompletedEvent;
-    const RefPtr<WebExtensionAPIWebNavigationEvent> m_onErrorOccurredEvent;
+    RefPtr<WebExtensionAPIWebNavigationEvent> m_onBeforeNavigateEvent;
+    RefPtr<WebExtensionAPIWebNavigationEvent> m_onCommittedEvent;
+    RefPtr<WebExtensionAPIWebNavigationEvent> m_onDOMContentLoadedEvent;
+    RefPtr<WebExtensionAPIWebNavigationEvent> m_onCompletedEvent;
+    RefPtr<WebExtensionAPIWebNavigationEvent> m_onErrorOccurredEvent;
+#if USE(SUMMIT_EXTENSIONS)
+    WebExtensionAPIWebNavigationEvent& additionalEvent(RefPtr<WebExtensionAPIWebNavigationEvent>& event, WebExtensionEventListenerType type)
+    {
+        if (!event)
+            event = WebExtensionAPIWebNavigationEvent::create(*this, type);
+        return *event;
+    }
+    RefPtr<WebExtensionAPIWebNavigationEvent> m_onCreatedNavigationTargetEvent;
+    RefPtr<WebExtensionAPIWebNavigationEvent> m_onHistoryStateUpdatedEvent;
+    RefPtr<WebExtensionAPIWebNavigationEvent> m_onReferenceFragmentUpdatedEvent;
+    RefPtr<WebExtensionAPIWebNavigationEvent> m_onTabReplacedEvent;
 #endif
 };
 

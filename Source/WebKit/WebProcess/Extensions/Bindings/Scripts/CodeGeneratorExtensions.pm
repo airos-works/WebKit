@@ -158,7 +158,11 @@ sub platformString
     my ($node) = @_;
     my $platform = $node->extendedAttributes->{"Platform"};
     return "" unless $platform;
-    return "PLATFORM($platform)";
+    # Platform=COCOA|SUMMIT: any of them. SUMMIT is Summit's implementation,
+    # shared by the Haiku port and the WPE port on Android (USE(SUMMIT_EXTENSIONS)).
+    my @platforms = map { $_ eq "SUMMIT" ? "USE(SUMMIT_EXTENSIONS)" : "PLATFORM($_)" } split(/\|/, $platform);
+    return $platforms[0] if @platforms == 1;
+    return "(" . join(" || ", @platforms) . ")";
 }
 
 sub _generateHeaderFile
@@ -226,7 +230,7 @@ EOF
 
             push(@contents, "#if ${platformString}\n") if $platformString;
             push(@contents, "#if ${conditionalString}\n") if $conditionalString;
-            push(@contents, "    static JSValueRef @{[$function->name]}(JSContextRef, JSObjectRef, JSObjectRef, size_t, const JSValueRef[], JSValueRef*);\n");
+            push(@contents, "    static JSValueRef @{[_callbackName($function->name)]}(JSContextRef, JSObjectRef, JSObjectRef, size_t, const JSValueRef[], JSValueRef*);\n");
             push(@contents, "    static bool setProperty(JSContextRef, JSObjectRef, JSStringRef, JSValueRef, JSValueRef*);\n") if $function->extendedAttributes->{"SetProperty"};
             push(@contents, "    static JSValueRef getProperty(JSContextRef, JSObjectRef, JSStringRef, JSValueRef*);\n") if $function->extendedAttributes->{"GetProperty"};
             push(@contents, "    static bool deleteProperty(JSContextRef, JSObjectRef, JSStringRef, JSValueRef*);\n") if $function->extendedAttributes->{"DeleteProperty"};
@@ -464,7 +468,7 @@ EOF
 
             push(@contents, "\n");
 
-            my $functionSignature = "JSValueRef ${className}::@{[$function->name]}(JSContextRef context, JSObjectRef, JSObjectRef thisObject, size_t argumentCount, const JSValueRef unsafeArguments[], JSValueRef* exception)";
+            my $functionSignature = "JSValueRef ${className}::@{[_callbackName($function->name)]}(JSContextRef context, JSObjectRef, JSObjectRef thisObject, size_t argumentCount, const JSValueRef unsafeArguments[], JSValueRef* exception)";
             my $call = _callString($idlType, $function, 1);
 
             my $defaultEarlyReturnValue = "JSValueMakeUndefined(context)";
@@ -475,7 +479,7 @@ EOF
             my $isDeletePropertyFunction = defined $function->extendedAttributes->{"DeleteProperty"};
             my $isPropertyFunction = $isSetPropertyFunction || $isGetPropertyFunction || $isDeletePropertyFunction;
 
-            my $conditionalString = conditionalString($function);
+            my $conditionalString = join(" && ", map { "($_)" } grep { $_ } (conditionalString($function), platformString($function)));
             push(@contents, <<EOF) if $conditionalString;
 #if ${conditionalString}
 EOF
@@ -494,15 +498,35 @@ EOF
                 push(@contents, $functionSignature);
             }
 
+            # Chrome and Firefox API functions also work detached from their namespace object,
+            # e.g. `const getURL = browser.runtime.getURL; getURL("")` (uBlock Origin does this).
+            my $namespaceMember = $implementationClassName;
+            $namespaceMember =~ s/^WebExtensionAPI//;
+            $namespaceMember = "i18n" if $namespaceMember eq "Localization";
+            # Haiku's own classes for a namespace upstream also has (WebExtensionAPIBookmarksHaiku).
+            $namespaceMember =~ s/Haiku$//;
+            $namespaceMember = lcfirst($namespaceMember);
+            my $unboundFallback = $isPropertyFunction ? "" : <<EOF;
+    if (!impl) [[unlikely]] {
+        if (auto namespaceObject = unboundExtensionNamespaceMember(context, "${namespaceMember}"_s))
+            impl = to${implementationClassName}(context, namespaceObject);
+    }
+EOF
+
             push(@contents, <<EOF);
 
 {
     RefPtr impl = to${implementationClassName}(context, thisObject);
-    if (${functionEarlyReturnCondition}) [[unlikely]]
+${unboundFallback}    if (${functionEarlyReturnCondition}) [[unlikely]]
         return ${defaultEarlyReturnValue};
 
     RELEASE_LOG_DEBUG(Extensions, "Called function ${call} (%" PUBLIC_LOG "lu %" PUBLIC_LOG_STRING ") in %" PUBLIC_LOG_STRING " world", argumentCount, argumentCount == 1 ? "argument" : "arguments", makeUTF8CString(toDebugString(impl->contentWorldType())));
 EOF
+
+            # Summit: an extension API call keeps a non-persistent background
+            # alive, as in Chrome, including calls answered in this process
+            # (the getPlatformInfo keep-alive). Throttled per extension.
+            push(@contents, "#if USE(SUMMIT_EXTENSIONS)\n    noteWebExtensionAPICallHaiku(*impl);\n#endif\n") if $interface->extendedAttributes->{"UseCPPAPI"} && !$isPropertyFunction;
 
             my @parameters = ();
             my @specifiedParameters = @{$function->arguments};
@@ -528,6 +552,7 @@ EOF
 
             foreach my $parameter (@specifiedParameters) {
                 $self->_includeHeaders(\%contentsIncludes, $parameter->type, $parameter);
+                $contentsIncludes{"<cmath>"} = 1 if $parameter->extendedAttributes->{"Finite"};
                 $optionalArgumentCount++ if $parameter->extendedAttributes->{"Optional"};
                 $needsPage = 1 if $parameter->extendedAttributes->{"CallbackHandler"} && $interface->extendedAttributes->{"NeedsPageWithCallbackHandler"};
                 $needsPageIdentifier = 1 if $parameter->extendedAttributes->{"CallbackHandler"} && $interface->extendedAttributes->{"NeedsPageIdentifierWithCallbackHandler"};
@@ -1109,6 +1134,7 @@ sub _scriptClassName
 {
     my ($classIDLType) = @_;
     my $className = CodeGenerator::WK_lcfirst(undef, _publicClassName($classIDLType));
+    $className =~ s/Haiku$//;
 
     # Some cases make more sense to not include the parent name,
     # those are represented with empty strings, and it excludes
@@ -1464,7 +1490,9 @@ sub _javaScriptTypeCondition
     $nullOrUndefined = " || JSValueIsNull(context, ${argument}) || JSValueIsUndefined(context, ${argument})" if $signature->extendedAttributes->{"Optional"};
 
     return "isDictionary(context, ${argument}) || JSValueIsString(context, ${argument})${nullOrUndefined}" if $idlTypeName eq "any" && ($signature->extendedAttributes->{"NSObject"} || $signature->extendedAttributes->{"JSONObject"}) && $signature->extendedAttributes->{"DOMString"};
+    return "(JSValueIsNull(context, ${argument}) || (!JSValueIsUndefined(context, ${argument}) && !JSObjectIsFunction(context, JSValueToObject(context, ${argument}, nullptr))))${nullOrUndefined}" if $idlTypeName eq "any" && $signature->extendedAttributes->{"Serialization"} && $signature->extendedAttributes->{"ValuesAllowed"};
     return "(!JSValueIsNull(context, ${argument}) && !JSValueIsUndefined(context, ${argument}) && !JSObjectIsFunction(context, JSValueToObject(context, ${argument}, nullptr)))${nullOrUndefined}" if $idlTypeName eq "any" && $signature->extendedAttributes->{"Serialization"};
+    return "JSValueIsArray(context, ${argument})${nullOrUndefined}" if $idlTypeName eq "any" && $signature->extendedAttributes->{"JSONValue"} && $signature->extendedAttributes->{"JSONValue"} eq "Array";
     return "isDictionary(context, ${argument})${nullOrUndefined}" if $idlTypeName eq "any" && ($signature->extendedAttributes->{"NSDictionary"} || $signature->extendedAttributes->{"JSONValue"});
     return "JSValueIsObject(context, ${argument})${nullOrUndefined}" if $idlTypeName eq "any" && ($signature->extendedAttributes->{"NSObject"} || $signature->extendedAttributes->{"JSONObject"});
     return "JSValueIsObject(context, ${argument})${nullOrUndefined}" if $idlTypeName eq "any" && !$signature->extendedAttributes->{"ValuesAllowed"};
@@ -1472,6 +1500,7 @@ sub _javaScriptTypeCondition
     return "JSValueIsBoolean(context, ${argument})${nullOrUndefined}" if $idlTypeName eq "boolean";
     return "JSValueIsArray(context, ${argument})${nullOrUndefined}" if $idlTypeName eq "array";
     return "JSValueIsString(context, ${argument})${nullOrUndefined}" if $$self{codeGenerator}->IsStringType($idlType);
+    return "(JSValueIsNumber(context, ${argument}) && std::isfinite(JSValueToNumber(context, ${argument}, nullptr)))${nullOrUndefined}" if $$self{codeGenerator}->IsPrimitiveType($idlType) && $signature->extendedAttributes->{"Finite"};
     return "JSValueIsNumber(context, ${argument})${nullOrUndefined}"  if $$self{codeGenerator}->IsPrimitiveType($idlType);
     return $argument;
 }
@@ -1528,6 +1557,7 @@ sub _platformTypeConstructor
         return "toNSDictionary(context, $argumentName, NullValuePolicy::Allowed, ValuePolicy::StopAtTopLevel)" if $signature->extendedAttributes->{"NSDictionary"} && $signature->extendedAttributes->{"NSDictionary"} eq "StopAtTopLevel";
         return "toNSDictionary(context, $argumentName, NullValuePolicy::Allowed)" if $signature->extendedAttributes->{"NSDictionary"} && $signature->extendedAttributes->{"NSDictionary"} eq "NullAllowed";
         return "toNSDictionary(context, $argumentName, NullValuePolicy::NotAllowed)" if $signature->extendedAttributes->{"NSDictionary"};
+        return "fromJSValue(context, $argumentName)" if $signature->extendedAttributes->{"JSONValue"} && $signature->extendedAttributes->{"JSONValue"} eq "Array";
         return "toJSONValue(context, $argumentName, NullValuePolicy::Allowed, ValuePolicy::StopAtTopLevel)" if $signature->extendedAttributes->{"JSONValue"} && $signature->extendedAttributes->{"JSONValue"} eq "StopAtTopLevel";
         return "toJSONValue(context, $argumentName, NullValuePolicy::Allowed)" if $signature->extendedAttributes->{"JSONValue"} && $signature->extendedAttributes->{"JSONValue"} eq "NullAllowed";
         return "toJSONValue(context, $argumentName, NullValuePolicy::NotAllowed)" if $signature->extendedAttributes->{"JSONValue"};
@@ -1555,6 +1585,7 @@ sub _platformTypeConstructor
     return "[NSURL URLWithString:toString(context, $argumentName, $nullStringPolicy).createNSString().get()]" if !$interface->extendedAttributes->{"UseCPPAPI"} && $$self{codeGenerator}->IsStringType($idlType) && $signature->extendedAttributes->{"URL"};
     return "URL { toString(context, $argumentName, $nullStringPolicy) }" if $interface->extendedAttributes->{"UseCPPAPI"} && $$self{codeGenerator}->IsStringType($idlType) && $signature->extendedAttributes->{"URL"};
     return "toString(context, $argumentName, $nullStringPolicy)" if $$self{codeGenerator}->IsStringType($idlType);
+    return "(JSValueIsNull(context, $argumentName) || JSValueIsUndefined(context, $argumentName) ? std::numeric_limits<double>::quiet_NaN() : JSValueToNumber(context, $argumentName, nullptr))" if $$self{codeGenerator}->IsPrimitiveType($idlType) && $signature->extendedAttributes->{"Finite"} && $signature->extendedAttributes->{"Optional"};
     return "JSValueToNumber(context, $argumentName, nullptr)" if $$self{codeGenerator}->IsPrimitiveType($idlType);
     return "to" . _implementationClassName($idlType) . "(context, $argumentName)";
 }
@@ -1657,6 +1688,15 @@ sub _setterName
     return "set" . $$self{codeGenerator}->WK_ucfirst($name);
 }
 
+# The C++ name of an operation's static callback. JavaScript names that are
+# C++ keywords (userScripts.register) get a suffix.
+sub _callbackName
+{
+    my ($name) = @_;
+    my %keywords = map { $_ => 1 } qw(register delete new default export import operator template typename union);
+    return $keywords{$name} ? "${name}Callback" : $name;
+}
+
 sub _staticFunctionsGetterImplementation
 {
     my ($self, $interface) = @_;
@@ -1668,10 +1708,11 @@ sub _staticFunctionsGetterImplementation
         my @attributes = ();
         push(@attributes, "kJSPropertyAttributeDontEnum") if $_->extendedAttributes->{"DontEnum"};
         my $jsproperties = scalar @attributes == 0 ? "kJSPropertyAttributeNone" : join(" | ", @attributes);
-        my $conditionalString = conditionalString($_);
+        my $conditionalString = join(" && ", map { "($_)" } grep { $_ } (conditionalString($_), platformString($_)));
 
-        return "#if ${conditionalString}\n        { \"$name\", $name, $jsproperties },\n        #endif" if $conditionalString;
-        return "{ \"$name\", $name, $jsproperties },";
+        my $callback = _callbackName($name);
+        return "#if ${conditionalString}\n        { \"$name\", $callback, $jsproperties },\n        #endif" if $conditionalString;
+        return "{ \"$name\", $callback, $jsproperties },";
     };
 
     my @initializers = map(&$mapFunction, @{$interface->operations});
@@ -1921,11 +1962,11 @@ EOF
             my $condition = "JSStringIsEqualToUTF8CString(propertyName, \"${name}\")" if $hasMainWorldOnlyProperties and !$hasDynamicProperties;
             $condition = &$generateCondition($function, "JSStringIsEqualToUTF8CString(propertyName, \"${name}\")") if $hasDynamicProperties;
 
-            my $conditionalString = conditionalString($function);
+            my $conditionalString = join(" && ", map { "($_)" } grep { $_ } (conditionalString($function), platformString($function)));
 
             push(@contents, "#if ${conditionalString}\n") if $conditionalString;
             push(@contents, "    if (${condition})\n");
-            push(@contents, "        return JSObjectMakeFunctionWithCallback(context, propertyName, ${name});\n");
+            push(@contents, "        return JSObjectMakeFunctionWithCallback(context, propertyName, @{[_callbackName($name)]});\n");
             push(@contents, "#endif // ${conditionalString}\n") if $conditionalString;
             push(@contents, "\n");
         }

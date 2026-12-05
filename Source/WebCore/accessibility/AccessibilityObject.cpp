@@ -102,6 +102,7 @@
 #include "RemoteFrame.h"
 #include "RenderBlockFlow.h"
 #include "RenderDescendantIterator.h"
+#include "RenderCounter.h"
 #include "RenderElementInlines.h"
 #include "RenderImage.h"
 #include "RenderImageResource.h"
@@ -468,7 +469,7 @@ Vector<AXTextMarkerRange> AccessibilityObject::misspellingRanges() const
     } else {
         int location = -1;
         int length = 0;
-        textChecker->checkSpellingOfString(stringValue(), &location, &length);
+        textChecker->checkSpellingOfStringForNode(stringValue(), node.get(), &location, &length);
         if (location > -1 && length > 0)
             ranges = { { treeID(), objectID(), static_cast<unsigned>(location), static_cast<unsigned>(length) } };
     }
@@ -1478,7 +1479,12 @@ String AccessibilityObject::altTextFromStyle() const
     CheckedPtr renderer = dynamicDowncast<RenderElement>(this->renderer());
     if (!renderer || !renderer->style().pseudoElementType())
         return nullString();
-    return renderer->style().content().altText();
+    auto& content = renderer->style().content();
+    if (!content.altTextHasCounters())
+        return content.altText();
+    return content.altText([&](const Style::Content::Counter& counter) {
+        return RenderCounter::altTextForCounter(*renderer, counter);
+    });
 }
 
 bool AccessibilityObject::isARIAInput(AccessibilityRole ariaRole)

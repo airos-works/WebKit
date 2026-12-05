@@ -973,17 +973,16 @@ std::optional<LayoutUnit> RenderTableSection::lastLineBaseline() const
 std::optional<LayoutUnit> RenderTableSection::baselineFromCellContentEdges(ItemPosition alignment) const
 {
     ASSERT(alignment == ItemPosition::Baseline || alignment == ItemPosition::LastBaseline);
-    auto row = alignment == ItemPosition::Baseline ? m_grid[0].row : m_grid[m_grid.size() - 1].row;
-    
+    auto& row = alignment == ItemPosition::Baseline ? m_grid.first().row : m_grid.last().row;
     std::optional<LayoutUnit> result;
-    for (size_t i = 0; i < row.size(); ++i) {
-        const CellStruct& cs = row.at(i);
-        CheckedPtr cell = cs.primaryCell();
-        // Only cells with content have a baseline
-        if (cell && cell->contentBoxLogicalHeight()) {
-            LayoutUnit candidate = m_rowPos[cell->rowIndex()] + cell->borderAndPaddingBefore() + cell->contentBoxLogicalHeight();
-            result = std::max(result.value_or(candidate), candidate);
-        }
+    for (auto& slot : row) {
+        CheckedPtr cell = slot.primaryCell();
+        if (!cell || slot.inColSpan)
+            continue;
+        // Intrinsic padding positions the cell's children within the row.
+        // Only its CSS padding and border separate the content edge from the row edge.
+        auto contentEnd = m_rowPos[cell->rowIndex()] + cell->logicalHeight() - cell->borderAfter() - cell->computedCSSPaddingAfter();
+        result = std::max(result.value_or(contentEnd), contentEnd);
     }
     return result;
 }

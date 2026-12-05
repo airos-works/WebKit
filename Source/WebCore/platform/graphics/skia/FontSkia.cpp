@@ -92,6 +92,13 @@ float Font::platformWidthForGlyph(Glyph glyph) const
 
     if (!font.isSubpixel())
         width = SkScalarRoundToInt(width);
+#if USE(SUMMIT)
+    else {
+        if (auto* harfBuzzFont = m_platformData.skiaHarfBuzzFont())
+            width = harfBuzzFont->exactWidthHaiku(font, glyph, width);
+        width = SkiaHarfBuzzFont::layoutUnitAdvanceHaiku(width);
+    }
+#endif
 
     return SkScalarToFloat(width);
 }
@@ -232,31 +239,48 @@ sk_sp<SkTextBlob> FontBase::buildTextBlob(std::span<const GlyphBufferGlyph> glyp
     auto edging = allowsAntialiasing() ? edgingForFontSmoothingMode(font, smoothingMode) : SkFont::Edging::kAlias;
     bool isVertical = m_platformData.orientation() == FontOrientation::Vertical;
 
+    bool useSubpixel = font.isSubpixel();
+#if USE(SUMMIT)
+    // A one-bit mask can only represent whole pixels. Select its strike at
+    // an integral device position while keeping the measured glyph advances.
+    if (edging == SkFont::Edging::kAlias)
+        useSubpixel = false;
+#endif
+
     SkTextBlobBuilder builder;
     const auto& buffer = [&]() {
-        if (font.getEdging() == edging)
+        if (font.getEdging() == edging && font.isSubpixel() == useSubpixel)
             return isVertical ? builder.allocRunPos(font, glyphs.size()) : builder.allocRunPosH(font, glyphs.size(), 0);
 
         SkFont copiedFont = font;
         copiedFont.setEdging(edging);
+        copiedFont.setSubpixel(useSubpixel);
         return isVertical ? builder.allocRunPos(copiedFont, glyphs.size()) : builder.allocRunPosH(copiedFont, glyphs.size(), 0);
     }();
 
     auto bufferGlyphs = unsafeMakeSpan<SkGlyphID>(buffer.glyphs, glyphs.size());
     auto bufferPositions = unsafeMakeSpan<SkScalar>(buffer.pos, glyphs.size() * (isVertical ? 2 : 1));
 
+#if USE(SUMMIT)
+    auto* verticalMetrics = isVertical ? m_platformData.skiaHarfBuzzFont() : nullptr;
+#endif
     FloatSize glyphPosition;
     for (size_t i = 0; i < glyphs.size(); ++i) {
         bufferGlyphs[i] = glyphs[i];
 
         if (isVertical) {
-            glyphPosition += advances[i];
-            bufferPositions[2 * i] = glyphPosition.height();
-            bufferPositions[2 * i + 1] = glyphPosition.width();
-        } else {
+            float inlineOffset = advances[i].width();
+#if USE(SUMMIT)
+            // Skia paints from the horizontal baseline. Place it at the
+            // vertical origin of this glyph, before advancing to the next.
+            if (verticalMetrics)
+                inlineOffset = verticalMetrics->verticalOriginYHaiku(font, glyphs[i]).value_or(inlineOffset);
+#endif
+            bufferPositions[2 * i] = glyphPosition.height() + advances[i].height();
+            bufferPositions[2 * i + 1] = glyphPosition.width() + inlineOffset;
+        } else
             bufferPositions[i] = glyphPosition.width();
-            glyphPosition += advances[i];
-        }
+        glyphPosition += advances[i];
     }
 
     return builder.make();

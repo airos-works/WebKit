@@ -82,6 +82,9 @@ public:
     void setPendingDownloadLocation(const String& path, SandboxExtension::Handle&&, bool allowOverwrite);
     NODELETE void setPendingDownload(PendingDownload&);
     std::optional<DownloadID> pendingDownloadID() { return m_task->pendingDownloadID(); }
+#if PLATFORM(HAIKU)
+    String remoteIPHaiku() const { return m_task ? m_task->remoteIPHaiku() : String { }; }
+#endif
 
     bool shouldCaptureExtraNetworkLoadMetrics() const final;
 
@@ -118,6 +121,9 @@ private:
 #endif // ENABLE(INSPECTOR_NETWORK_THROTTLING)
 
     void notifyDidReceiveResponse(WebCore::ResourceResponse&&, NegotiatedLegacyTLS, PrivateRelayed, ResponseCompletionHandler&&);
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    void continueDidReceiveChallengeHaiku(WebCore::AuthenticationChallenge&&, NegotiatedLegacyTLS, ChallengeCompletionHandler&&);
+#endif
 
     WeakPtr<NetworkLoadClient> m_client;
     const NetworkLoadParameters m_parameters;

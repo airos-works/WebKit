@@ -32,6 +32,7 @@
 #include "Protected.h"
 #include "WebExtensionAPIEvent.h"
 #include "WebExtensionAPIObject.h"
+#include <wtf/JSONValues.h>
 #include "WebPageProxyIdentifier.h"
 
 namespace WebKit {
@@ -41,13 +42,23 @@ class WebExtensionAPIRuntime;
 
 class WebExtensionAPIRuntimeBase : public JSWebExtensionWrappable {
 public:
+    void markLastErrorAccessed() { m_lastErrorAccessed = true; }
     JSValueRef reportError(const String& errorMessage, JSGlobalContextRef, NOESCAPE const Function<void()>& = nullptr);
     JSValueRef reportError(const String& errorMessage, WebExtensionCallbackHandler&);
+#if USE(SUMMIT_EXTENSIONS)
+    // extension.lastError, the same as runtime.lastError.
+    JSValueRef lastErrorValue()
+    {
+        m_lastErrorAccessed = true;
+        return m_lastError.get();
+    }
+#endif
 
     JSValueRef messageSerialization(JSContextRef);
 
 private:
     friend class WebExtensionAPIRuntime;
+    friend class WebExtensionAPIWebPageRuntime;
 
     bool m_lastErrorAccessed = false;
 
@@ -58,6 +69,14 @@ class WebExtensionAPIRuntime : public WebExtensionAPIObject, public WebExtension
     WEB_EXTENSION_DECLARE_JS_WRAPPER_CLASS(WebExtensionAPIRuntime, runtime, runtime);
 
 public:
+#if USE(SUMMIT_EXTENSIONS)
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    RefPtr<JSON::Object> enumRequestUpdateCheckStatus();
+    RefPtr<JSON::Object> enumPlatformNaclArch();
+    RefPtr<JSON::Object> enumOnLoadedReason();
+    RefPtr<JSON::Object> enumOnPerformanceWarningCategory();
+    RefPtr<JSON::Object> enumOnPerformanceWarningSeverity();
+#endif
     WebExtensionAPIRuntime& runtime() final { return *this; }
 
     bool isPropertyAllowed(const ASCIILiteral& propertyName, WebPage*);
@@ -66,6 +85,25 @@ public:
     RefPtr<JSON::Object> getManifest();
     String getVersion();
     void getPlatformInfo(Ref<WebExtensionCallbackHandler>&&);
+#if USE(SUMMIT_EXTENSIONS)
+    void getBrowserInfo(Ref<WebExtensionCallbackHandler>&&);
+    void requestUpdateCheck(Ref<WebExtensionCallbackHandler>&&);
+    void getContexts(RefPtr<JSON::Value> filter, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+    WebExtensionAPIEvent& onSuspend() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onSuspendCanceled() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onUpdateAvailable() LIFETIME_BOUND;
+    // Events of Chrome's and Firefox's that Summit never fires (#390).
+    WebExtensionAPIEvent& onRestartRequired() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onBrowserUpdateAvailable() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onConnectNative() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onEnabled() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onExtensionLoaded() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onPerformanceWarning() LIFETIME_BOUND;
+    // Chrome's kiosk-mode and FileSystem functions: they answer with an error.
+    void restart();
+    void restartAfterDelay(double seconds, Ref<WebExtensionCallbackHandler>&&);
+    void getPackageDirectoryEntry(Ref<WebExtensionCallbackHandler>&&);
+#endif
     void getBackgroundPage(Ref<WebExtensionCallbackHandler>&&);
     double getFrameId(JSContextRef, JSValueRef);
     String getDocumentId(JSContextRef, JSValueRef, String& outExceptionString);
@@ -76,6 +114,11 @@ public:
     void reload();
 
     NODELETE String runtimeIdentifier();
+
+#if USE(SUMMIT_EXTENSIONS)
+    RefPtr<JSON::Object> onRestartRequiredReasons();
+    RefPtr<JSON::Object> contextTypes();
+#endif
 
     NODELETE JSValueRef lastError();
 
@@ -95,6 +138,10 @@ public:
     WebExtensionAPIEvent& onStartup() LIFETIME_BOUND;
     WebExtensionAPIEvent& onConnectExternal() LIFETIME_BOUND;
     WebExtensionAPIEvent& onMessageExternal() LIFETIME_BOUND;
+#if USE(SUMMIT_EXTENSIONS)
+    WebExtensionAPIEvent& onUserScriptMessage() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onUserScriptConnect() LIFETIME_BOUND;
+#endif
 
 private:
     friend class WebExtensionAPIWebPageRuntime;
@@ -102,12 +149,27 @@ private:
     static bool parseConnectOptions(RefPtr<JSON::Value>, std::optional<String>& name, bool& usesStructuredClone, const String& sourceKey, String& outExceptionString);
     static bool parseMessageSerialization(RefPtr<JSON::Value>, bool& usesStructuredClone, const String& sourceKey, String& outExceptionString);
 
-    const RefPtr<WebExtensionAPIEvent> m_onConnect;
-    const RefPtr<WebExtensionAPIEvent> m_onInstalled;
-    const RefPtr<WebExtensionAPIEvent> m_onMessage;
-    const RefPtr<WebExtensionAPIEvent> m_onStartup;
-    const RefPtr<WebExtensionAPIEvent> m_onConnectExternal;
-    const RefPtr<WebExtensionAPIEvent> m_onMessageExternal;
+    RefPtr<WebExtensionAPIEvent> m_onConnect;
+    RefPtr<WebExtensionAPIEvent> m_onInstalled;
+    RefPtr<WebExtensionAPIEvent> m_onMessage;
+    RefPtr<WebExtensionAPIEvent> m_onStartup;
+#if USE(SUMMIT_EXTENSIONS)
+    RefPtr<WebExtensionAPIEvent> m_onSuspend;
+    RefPtr<WebExtensionAPIEvent> m_onSuspendCanceled;
+    RefPtr<WebExtensionAPIEvent> m_onUpdateAvailable;
+    RefPtr<WebExtensionAPIEvent> m_onRestartRequired;
+    RefPtr<WebExtensionAPIEvent> m_onBrowserUpdateAvailable;
+    RefPtr<WebExtensionAPIEvent> m_onConnectNative;
+    RefPtr<WebExtensionAPIEvent> m_onEnabled;
+    RefPtr<WebExtensionAPIEvent> m_onExtensionLoaded;
+    RefPtr<WebExtensionAPIEvent> m_onPerformanceWarning;
+#endif
+    RefPtr<WebExtensionAPIEvent> m_onConnectExternal;
+    RefPtr<WebExtensionAPIEvent> m_onMessageExternal;
+#if USE(SUMMIT_EXTENSIONS)
+    RefPtr<WebExtensionAPIEvent> m_onUserScriptMessage;
+    RefPtr<WebExtensionAPIEvent> m_onUserScriptConnect;
+#endif
 };
 
 class WebExtensionAPIWebPageRuntime : public WebExtensionAPIObject, public WebExtensionAPIRuntimeBase {
@@ -118,6 +180,9 @@ public:
 
     void sendMessage(WebPage&, WebFrame&, JSContextRef, const String& extensionID, JSValueRef message, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
     RefPtr<WebExtensionAPIPort> connect(WebPage&, WebFrame&, JSContextRef, const String& extensionID, RefPtr<JSON::Value> options, String& outExceptionString);
+#if USE(SUMMIT_EXTENSIONS)
+    JSValueRef lastError();
+#endif
 };
 
 JSValueRef toWebAPI(JSContextRef, const WebExtensionMessageSenderParameters&);

@@ -77,6 +77,15 @@ private:
 
     void releaseMemory(WTF::Critical) override;
 
+#if USE(SUMMIT)
+    // Page overlays (find-in-page, the inspector's highlight) make layers
+    // whatever the page composites: without a factory they are plain layers
+    // nobody draws, instead of stopping the process (#302). A root layer
+    // still asserts: WebCore must not composite a page painted without it.
+    WebCore::GraphicsLayerFactory* graphicsLayerFactory() override { return nullptr; }
+    void setViewOverlayRootLayer(WebCore::GraphicsLayer*) override { }
+#endif
+
     const WeakRef<WebPage> m_webPage;
     const Ref<AcceleratedSurface> m_surface;
     std::unique_ptr<WebCore::GLContext> m_context;

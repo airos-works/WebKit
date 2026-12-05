@@ -159,6 +159,7 @@ template <typename> class RectEdges;
 
 #if ENABLE(DRAG_SUPPORT)
 struct DragItem;
+class PasteboardCustomData;
 #endif
 
 #if ENABLE(ATTACHMENT_ELEMENT)
@@ -268,6 +269,15 @@ public:
 
     // Tell the view to invalidate the given region. The region is in view coordinates.
     virtual void setViewNeedsDisplay(const WebCore::Region&) = 0;
+
+#if PLATFORM(HAIKU) || (USE(SUMMIT) && USE(ATSPI))
+    virtual void accessibilityChangedHaiku(uint64_t /* focusedNode */, const String& /* announcement */, bool /* assertive */, const String& /* nodes */, bool /* treeChanged */) { }
+#endif
+#if PLATFORM(HAIKU)
+    virtual void didFallBackToSoftwareRenderingHaiku() { }
+    // Complete on the WebKit main thread after presentation or view teardown.
+    virtual void presentBitmapHaiku(Ref<WebCore::ShareableBitmap>&&, const WebCore::IntSize&, float, CompletionHandler<void()>&& completionHandler) { completionHandler(); }
+#endif
 
     // Tell the view to scroll to the given position, and whether this was a programmatic scroll.
     virtual void requestScroll(const WebCore::FloatPoint& scrollPosition, const WebCore::IntPoint& scrollOrigin, WebCore::ScrollIsAnimated, WebCore::InterruptScrollAnimation) = 0;
@@ -389,6 +399,9 @@ public:
     virtual void startDrag(WebCore::SelectionData&&, OptionSet<WebCore::DragOperation>, RefPtr<WebCore::ShareableBitmap>&& dragImage, WebCore::IntPoint&& dragImageHotspot) = 0;
 #else
     virtual void startDrag(const WebCore::DragItem&, WebCore::ShareableBitmap::Handle&&, const std::optional<WebCore::NodeIdentifier>&, const std::optional<WebCore::FrameIdentifier>&) { }
+#endif
+#if PLATFORM(HAIKU)
+    virtual void startDragHaiku(WebCore::PasteboardCustomData&&, OptionSet<WebCore::DragOperation>, RefPtr<WebCore::ShareableBitmap>&&, const WebCore::IntPoint&, const String&) { }
 #endif
     virtual void didPerformDragOperation(bool) { }
     virtual void didPerformDragControllerAction() { }
@@ -693,6 +706,18 @@ public:
     virtual void cancelTextRecognitionForVideoInElementFullscreen() { }
 #endif
 
+#if ENABLE(CUSTOM_PROTOCOL_HANDLERS)
+    virtual void protocolHandlerRequested(const String&, const URL&, bool) { }
+#endif
+#if ENABLE(WEBUSB)
+    virtual void usbRequest(uint64_t, const String&, const String&, Vector<uint8_t>&&, CompletionHandler<void(String&&, Vector<uint8_t>&&)>&& completion)
+    { completion("{\"error\":\"NotSupportedError\"}"_s, { }); }
+#endif
+#if ENABLE(WEB_BLUETOOTH)
+    virtual void bluetoothFrameDisconnected() { }
+    virtual void bluetoothRequest(uint64_t, const String&, const String&, Vector<uint8_t>&&, CompletionHandler<void(String&&, Vector<uint8_t>&&)>&& completion)
+    { completion("{\"error\":\"NotSupportedError\"}"_s, { }); }
+#endif
     // Auxiliary Client Creation
 #if ENABLE(FULLSCREEN_API)
     virtual WebFullScreenManagerProxyClient& fullScreenManagerProxyClient() = 0;

@@ -55,6 +55,12 @@
 #include <wtf/Vector.h>
 #include <wtf/WordLock.h>
 
+#if OS(HAIKU) && !HAVE(FAST_TLS)
+// Haiku's native thread-local slots (<TLS.h>), declared here so that WTF's
+// headers do not pull in SupportDefs.h.
+extern "C" void* tls_get(int32_t index);
+#endif
+
 #if USE(PTHREADS) && !OS(DARWIN)
 #include <signal.h>
 #endif
@@ -198,7 +204,7 @@ public:
     WTF_EXPORT_PRIVATE void barrierInstructionCache();
 
 #if USE(PTHREADS)
-#if OS(LINUX)
+#if OS(LINUX) || OS(HAIKU)
     WTF_EXPORT_PRIVATE static ThreadIdentifier currentID();
     ThreadIdentifier id() const { return m_id; }
     WTF_EXPORT_PRIVATE static bool mayLowerNiceLevelToZero();
@@ -369,6 +375,15 @@ protected:
 
 #if !HAVE(FAST_TLS) && !OS(WINDOWS)
     static WTF_EXPORT_PRIVATE ThreadSpecificKey s_key;
+#if OS(HAIKU)
+    // A native TLS slot that mirrors s_key's value, so that currentMayBeNull()
+    // is one load instead of pthread_getspecific(), which on Haiku is three
+    // libroot calls (pthread_self, tls_get, the key check). JSLockHolder and
+    // the atom string table ask for the current thread on every DOM callback
+    // (#292). -1 if no slot was free: s_key is read then.
+    static WTF_EXPORT_PRIVATE int32_t s_nativeTLSSlot;
+    static void setNativeTLS(Thread*);
+#endif
     // One time initialization for this class as a whole.
     // This method must be called before initializeTLS() and it is not thread-safe.
     static void initializeTLSKey();
@@ -411,7 +426,7 @@ protected:
 #elif OS(DARWIN)
     mach_port_t m_platformThread { MACH_PORT_NULL };
 #elif USE(PTHREADS)
-#if OS(LINUX)
+#if OS(LINUX) || OS(HAIKU)
     ThreadIdentifier m_id { 0 };
 #endif
     PlatformRegisters* m_platformRegisters { nullptr };
@@ -438,7 +453,21 @@ public:
 #if !OS(WINDOWS)
 inline Thread* Thread::currentMayBeNull()
 {
-#if !HAVE(FAST_TLS)
+#if OS(HAIKU) && !HAVE(FAST_TLS)
+    ASSERT(s_key != InvalidThreadSpecificKey);
+    if (s_nativeTLSSlot >= 0) [[likely]] {
+#if CPU(X86_64)
+        // What libroot's tls_get() does: the slots start at %fs:0 (a fresh,
+        // zero-filled stack area's top, so a new thread reads null).
+        void** slots;
+        __asm__("movq %%fs:0, %0" : "=r"(slots));
+        return static_cast<Thread*>(slots[s_nativeTLSSlot]);
+#else
+        return static_cast<Thread*>(tls_get(s_nativeTLSSlot));
+#endif
+    }
+    return static_cast<Thread*>(threadSpecificGet(s_key));
+#elif !HAVE(FAST_TLS)
     ASSERT(s_key != InvalidThreadSpecificKey);
     return static_cast<Thread*>(threadSpecificGet(s_key));
 #else

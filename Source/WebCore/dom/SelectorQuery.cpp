@@ -83,8 +83,10 @@ template<typename Output> static ALWAYS_INLINE void appendOutputForElement(Outpu
 
 NODELETE static bool canBeUsedForIdFastPath(const CSSSelector& selector)
 {
+    // The tree scope's ID index only contains nonempty IDs.
     return selector.match() == CSSSelector::Match::Id
-        || (selector.match() == CSSSelector::Match::Exact && selector.attribute() == HTMLNames::idAttr && selector.attributeMatchType() != CSSSelector::AttributeMatchType::CaseInsensitive);
+        || (selector.match() == CSSSelector::Match::Exact && selector.attribute() == HTMLNames::idAttr
+            && !selector.value().isEmpty() && selector.attributeMatchType() != CSSSelector::AttributeMatchType::CaseInsensitive);
 }
 
 NODELETE static IdMatchingType findIdMatchingType(const CSSSelector& firstSelector)

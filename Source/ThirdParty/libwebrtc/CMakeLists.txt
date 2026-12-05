@@ -48,7 +48,15 @@ macro(LIBWEBRTC_UNIFY_SOURCES _target)
     endif ()
 endmacro()
 
-if (NOT APPLE)
+# Summit (air/OS, Android and Linux): libwebrtc as a POSIX library without
+# audio devices of its own, as on Apple.
+if (HAIKU OR ANDROID OR SUMMIT_LINUX)
+    set(SUMMIT_WEBRTC_POSIX ON)
+endif ()
+
+# Haiku and Android: no ALSA (WebKit's LibWebRTCAudioModule drives audio), no
+# libevent (the stdlib task queue is used), and the bundled Opus is built below.
+if (NOT APPLE AND NOT SUMMIT_WEBRTC_POSIX)
     find_package(LibEvent)
     if (NOT LIBEVENT_FOUND)
         message(FATAL_ERROR "libevent is needed for USE_LIBWEBRTC.")
@@ -2524,22 +2532,26 @@ else ()
         Source/third_party/libyuv/source/scale.cc
         Source/third_party/libyuv/source/scale_neon.cc
         Source/third_party/libyuv/source/scale_neon64.cc
-
-        Source/webrtc/modules/audio_device/linux/alsasymboltable_linux.cc
-        Source/webrtc/modules/audio_device/linux/audio_device_alsa_linux.cc
-        Source/webrtc/modules/audio_device/linux/audio_mixer_manager_alsa_linux.cc
-        Source/webrtc/modules/audio_device/linux/latebindingsymboltable_linux.cc
     )
 
-    find_package(LibPulse)
-    if (NOT LIBPULSE_FOUND)
-        message(STATUS "libpulse is not found, not building support.")
-    else()
+    if (NOT SUMMIT_WEBRTC_POSIX)
         list(APPEND webrtc_SOURCES
-            Source/webrtc/modules/audio_device/linux/audio_device_pulse_linux.cc
-            Source/webrtc/modules/audio_device/linux/audio_mixer_manager_pulse_linux.cc
-            Source/webrtc/modules/audio_device/linux/pulseaudiosymboltable_linux.cc
+            Source/webrtc/modules/audio_device/linux/alsasymboltable_linux.cc
+            Source/webrtc/modules/audio_device/linux/audio_device_alsa_linux.cc
+            Source/webrtc/modules/audio_device/linux/audio_mixer_manager_alsa_linux.cc
+            Source/webrtc/modules/audio_device/linux/latebindingsymboltable_linux.cc
         )
+
+        find_package(LibPulse)
+        if (NOT LIBPULSE_FOUND)
+            message(STATUS "libpulse is not found, not building support.")
+        else()
+            list(APPEND webrtc_SOURCES
+                Source/webrtc/modules/audio_device/linux/audio_device_pulse_linux.cc
+                Source/webrtc/modules/audio_device/linux/audio_mixer_manager_pulse_linux.cc
+                Source/webrtc/modules/audio_device/linux/pulseaudiosymboltable_linux.cc
+            )
+        endif ()
     endif ()
 endif ()
 
@@ -2550,8 +2562,58 @@ set_source_files_properties(
     Source/third_party/boringssl/src/crypto/bio/socket.cc
     PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
-if (APPLE)
+# Haiku and Android, like Apple, leave out the tests, tools and fuzzers.
+if (APPLE OR SUMMIT_WEBRTC_POSIX)
     list(REMOVE_ITEM webrtc_SOURCES ${webrtc_SOURCES_NOT_IN_XCODE})
+endif ()
+
+if (HAIKU)
+    # The WebM muxer, for MediaRecorder (MediaRecorderPrivateHaiku).
+    list(APPEND webrtc_SOURCES
+        Source/third_party/libwebm/mkvmuxer/mkvmuxer.cc
+        Source/third_party/libwebm/mkvmuxer/mkvmuxerutil.cc
+        Source/third_party/libwebm/mkvmuxer/mkvwriter.cc
+    )
+    # Incremental WebM demuxing for Media Source Extensions.
+    set(haiku_webm_parser_SOURCES
+        Source/third_party/libwebm/webm_parser/src/ancestory.cc
+        Source/third_party/libwebm/webm_parser/src/bit_utils.cc
+        Source/third_party/libwebm/webm_parser/src/block_header_parser.cc
+        Source/third_party/libwebm/webm_parser/src/block_parser.cc
+        Source/third_party/libwebm/webm_parser/src/callback.cc
+        Source/third_party/libwebm/webm_parser/src/date_parser.cc
+        Source/third_party/libwebm/webm_parser/src/float_parser.cc
+        Source/third_party/libwebm/webm_parser/src/id_element_parser.cc
+        Source/third_party/libwebm/webm_parser/src/id_parser.cc
+        Source/third_party/libwebm/webm_parser/src/master_parser.cc
+        Source/third_party/libwebm/webm_parser/src/parser_utils.cc
+        Source/third_party/libwebm/webm_parser/src/segment_parser.cc
+        Source/third_party/libwebm/webm_parser/src/size_parser.cc
+        Source/third_party/libwebm/webm_parser/src/skip_parser.cc
+        Source/third_party/libwebm/webm_parser/src/unknown_parser.cc
+        Source/third_party/libwebm/webm_parser/src/var_int_parser.cc
+        Source/third_party/libwebm/webm_parser/src/virtual_block_parser.cc
+        Source/third_party/libwebm/webm_parser/src/void_parser.cc
+        Source/third_party/libwebm/webm_parser/src/webm_parser.cc
+    )
+    list(APPEND webrtc_SOURCES ${haiku_webm_parser_SOURCES})
+    set_source_files_properties(${haiku_webm_parser_SOURCES} PROPERTIES
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/Source/third_party/libwebm/webm_parser;${CMAKE_CURRENT_SOURCE_DIR}/Source/third_party/libwebm/webm_parser/include"
+        SKIP_PRECOMPILE_HEADERS ON
+    )
+    # H.264 encoding through the system's OpenH264, loaded when first needed
+    # (h264_encoder_haiku.cc); the API headers are OpenH264 2.4.1's.
+    list(APPEND webrtc_SOURCES
+        Source/webrtc/modules/video_coding/codecs/h264/h264_encoder_haiku.cc
+        Source/webrtc/modules/video_coding/codecs/h264/h264_encoder_impl.cc
+    )
+    set_source_files_properties(
+        Source/webrtc/modules/video_coding/codecs/h264/h264_encoder_haiku.cc
+        Source/webrtc/modules/video_coding/codecs/h264/h264_encoder_impl.cc
+        PROPERTIES COMPILE_DEFINITIONS WEBRTC_USE_H264 SKIP_PRECOMPILE_HEADERS ON)
+endif ()
+
+if (APPLE)
     set(webrtc_NO_UNIFY_SOURCES
         Source/third_party/abseil-cpp/absl/debugging/internal/utf8_for_code_point.cc
         Source/third_party/abseil-cpp/absl/time/internal/cctz/src/time_zone_posix.cc
@@ -2710,6 +2772,44 @@ if (APPLE)
     else ()
         target_compile_definitions(webrtc PRIVATE WEBRTC_IOS)
     endif ()
+elseif (ANDROID OR SUMMIT_LINUX)
+    # As on Haiku (below): POSIX without WEBRTC_LINUX or WEBRTC_ANDROID (whose
+    # audio and video capture are Java's; WebKit's own drive them here).
+    # BoringSSL's symbols are prefixed (BORINGSSL_PREFIX, above), as the
+    # engine also loads OpenSSL.
+    target_compile_definitions(webrtc PRIVATE
+        WEBRTC_ARCH_LITTLE_ENDIAN
+    )
+    if (SUMMIT_LINUX)
+        # The bundled libvpx's headers (its objects are in webrtc), as on
+        # Haiku; Android's SDK prefix has its own.
+        target_include_directories(webrtc PRIVATE
+            Source/third_party/libvpx/source/libvpx
+            Source/third_party/libwebm
+        )
+    endif ()
+elseif (HAIKU)
+    # POSIX without WEBRTC_LINUX: select() socket server, no prctl, epoll or
+    # /proc. BoringSSL's symbols get a prefix (BORINGSSL_PREFIX, above): the
+    # same images load the system's OpenSSL (curl, WebCrypto), and an
+    # unprefixed archive member could satisfy a reference meant for it.
+    target_compile_definitions(webrtc PRIVATE
+        WEBRTC_ARCH_LITTLE_ENDIAN
+    )
+    if (WTF_CPU_ARM64)
+        # No getauxval(): take the CPU features the compiler targets (NEON;
+        # the Raspberry Pi 4's Cortex-A72 has no crypto extensions).
+        target_compile_definitions(webrtc PRIVATE OPENSSL_STATIC_ARMCAP)
+    endif ()
+    # getifaddrs() and endian.h are in libbsd.
+    find_path(HAIKU_BSD_HEADERS_DIR ifaddrs.h PATHS /boot/system/develop/headers/bsd NO_DEFAULT_PATH)
+    if (HAIKU_BSD_HEADERS_DIR)
+        target_include_directories(webrtc SYSTEM PRIVATE ${HAIKU_BSD_HEADERS_DIR})
+    endif ()
+    target_include_directories(webrtc PRIVATE
+        Source/third_party/libvpx/source/libvpx
+        Source/third_party/libwebm
+    )
 else ()
     target_compile_definitions(webrtc PRIVATE
         SCTP_PROCESS_LEVEL_LOCKS
@@ -2787,6 +2887,12 @@ if (APPLE)
     if (ENABLE_AV1)
         target_link_libraries(webrtc aom dav1d)
     endif ()
+elseif (HAIKU)
+    target_link_libraries(webrtc opus bsd network)
+elseif (ANDROID)
+    target_link_libraries(webrtc opus log)
+elseif (SUMMIT_LINUX)
+    target_link_libraries(webrtc opus)
 else ()
     target_link_libraries(webrtc ${LIBEVENT_LIBRARY})
     target_link_libraries(webrtc ${LIBOPUS_LIBRARY})
@@ -2909,7 +3015,8 @@ target_include_directories(sframe PRIVATE
     Source/third_party/sframe/src/include
 )
 
-if (APPLE)
+# Opus is built from the bundled sources on Apple, Haiku and Android.
+if (APPLE OR SUMMIT_WEBRTC_POSIX)
     set(opus_SOURCES
         Source/third_party/opus/src/celt/kiss_fft.c
         Source/third_party/opus/src/celt/rate.c
@@ -3136,7 +3243,19 @@ if (APPLE)
             OPUS_ARM_PRESUME_NEON_INTR
         )
     endif ()
+    if (SUMMIT_WEBRTC_POSIX AND WTF_CPU_X86_64)
+        # SSE and SSE2 are part of x86_64; the SSE4.1 file is left to its
+        # run-time check, which this build does not do.
+        target_compile_definitions(opus PRIVATE
+            OPUS_X86_MAY_HAVE_SSE
+            OPUS_X86_MAY_HAVE_SSE2
+            OPUS_X86_PRESUME_SSE
+            OPUS_X86_PRESUME_SSE2
+        )
+    endif ()
+endif ()
 
+if (APPLE)
     add_library(yuv STATIC
         Source/third_party/libvpx/source/libvpx/third_party/libyuv/source/scale.cc
         Source/third_party/libvpx/source/libvpx/third_party/libyuv/source/compare.cc
@@ -3830,7 +3949,35 @@ if (APPLE)
     endif ()
 endif ()
 
-if (WTF_CPU_X86_64)
+if (SUMMIT_WEBRTC_POSIX)
+    # Each SIMD file gets its own instruction set, as in libvpx's own build:
+    # the run-time dispatch (vpx_dsp_rtcd) chooses what the CPU has, so the
+    # rest of the library stays baseline x86_64 or ARMv8.0 (the Raspberry Pi
+    # 4's Cortex-A72 has no dot product instructions; vpx_config.h turns that
+    # code off on Haiku; Android, whose phones mostly have it, and Linux, where
+    # the run-time check covers the Pi, build it).
+    if (WTF_CPU_ARM64 AND HAIKU)
+        list(FILTER vpx_SOURCES EXCLUDE REGEX "_neon_dotprod\\.c$")
+    endif ()
+    foreach (_vpx_source IN LISTS vpx_SOURCES)
+        if (_vpx_source MATCHES "_neon_dotprod\\.c$")
+            set_source_files_properties(${_vpx_source} PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod")
+        elseif (_vpx_source MATCHES "_avx2\\.c$")
+            set_source_files_properties(${_vpx_source} PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+        elseif (_vpx_source MATCHES "_avx\\.c$")
+            set_source_files_properties(${_vpx_source} PROPERTIES COMPILE_OPTIONS "-mavx")
+        elseif (_vpx_source MATCHES "_sse4\\.c$")
+            set_source_files_properties(${_vpx_source} PROPERTIES COMPILE_OPTIONS "-msse4.1")
+        elseif (_vpx_source MATCHES "_ssse3\\.c$")
+            set_source_files_properties(${_vpx_source} PROPERTIES COMPILE_OPTIONS "-mssse3")
+        endif ()
+    endforeach ()
+    if (WTF_CPU_X86_64)
+        add_library(vpx OBJECT ${vpx_SOURCES} ${vpx_ASSEMBLY_SOURCES})
+    else ()
+        add_library(vpx OBJECT ${vpx_SOURCES})
+    endif ()
+elseif (WTF_CPU_X86_64)
     if (APPLE)
         # Assemble the .asm sources with the in-tree yasm, matching the Xcode
         # build. Other ports assemble them as ASM_NASM sources of the vpx
@@ -3876,6 +4023,16 @@ elseif (WTF_CPU_ARM64)
 endif ()
 
 target_include_directories(vpx PRIVATE ${vpx_INCLUDE_DIRECTORIES})
+
+if (SUMMIT_WEBRTC_POSIX)
+    # Kept inside the engine: the processes also load the system's libvpx,
+    # libopus and libsrtp users (FFmpeg through the Media Kit), which must not
+    # bind to these copies.
+    set_target_properties(vpx libsrtp PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
+    if (TARGET opus)
+        set_target_properties(opus PROPERTIES C_VISIBILITY_PRESET hidden)
+    endif ()
+endif ()
 target_compile_options(vpx PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-cast-align> $<$<COMPILE_LANGUAGE:C>:-Wno-incompatible-pointer-types>)
 
 # libaom static library, mirrors libwebrtc.xcodeproj's libaom target.

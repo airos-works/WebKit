@@ -466,6 +466,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/mediastream/RTCError.h
     Modules/mediastream/RTCErrorDetailType.h
     Modules/mediastream/RTCIceCandidate.h
+    Modules/mediastream/RTCIceCandidatePair.h
     Modules/mediastream/RTCIceCandidateFields.h
     Modules/mediastream/RTCIceCandidateType.h
     Modules/mediastream/RTCIceComponent.h
@@ -563,6 +564,9 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/reporting/TestReportBody.h
     Modules/reporting/ViolationReportType.h
 
+    Modules/sensors/SensorClient.h
+    Modules/sensors/SensorController.h
+    Modules/sensors/SensorType.h
     Modules/speech/SpeechRecognitionCaptureSource.h
     Modules/speech/SpeechRecognitionCaptureSourceImpl.h
     Modules/speech/SpeechRecognitionConnection.h
@@ -905,6 +909,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     contentextensions/ContentExtensionRule.h
     contentextensions/ContentExtensionStringSerialization.h
     contentextensions/ContentExtensionStyleSheet.h
+    contentextensions/ContentExtensionURLConditions.h
     contentextensions/ContentExtensionsBackend.h
     contentextensions/ContentExtensionsDebugging.h
     contentextensions/ContentRuleListBlockedLoadInfo.h
@@ -2153,6 +2158,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/ContextMenu.h
     platform/ContextMenuItem.h
     platform/Cookie.h
+    platform/CookieChange.h
     platform/CountedUserActivity.h
     platform/Cursor.h
     platform/DataListSuggestionPicker.h
@@ -2852,6 +2858,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/mediastream/RTCPeerConnectionHandlerClient.h
     platform/mediastream/RTCPriorityType.h
     platform/mediastream/RTCRtpCapabilities.h
+    platform/mediastream/RTCRtpHeaderExtensionCapability.h
     platform/mediastream/RealtimeIncomingVideoSource.h
     platform/mediastream/RealtimeMediaSource.h
     platform/mediastream/RealtimeMediaSourceCapabilities.h
@@ -2875,6 +2882,8 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/mediastream/libwebrtc/LibWebRTCSocketIdentifier.h
     platform/mediastream/libwebrtc/LibWebRTCVideoFrameUtilities.h
     platform/mediastream/libwebrtc/VideoFrameLibWebRTC.h
+
+    platform/mediastream/haiku/DummyWebRTCProvider.h
 
     platform/mock/DeviceOrientationClientMock.h
     platform/mock/MediaPlaybackTargetMock.h

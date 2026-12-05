@@ -34,6 +34,9 @@
 #include "RenderingMode.h"
 #include "ShareableBitmap.h"
 #include "SharedBuffer.h"
+#if USE(SUMMIT) && USE(SKIA)
+#include <skia/gpu/ganesh/GrDirectContext.h>
+#endif
 #include <wtf/Locker.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -75,6 +78,14 @@ NativeImage::~NativeImage()
 {
     for (CheckedRef observer : m_observers)
         observer->willDestroyNativeImage(*this);
+#if USE(SUMMIT) && USE(SKIA)
+    // Images can outlive the thread's old context after a reset. Drop their
+    // texture resources before releasing the retained (abandoned) context.
+    m_platformImage = nullptr;
+    m_gainMap = std::nullopt;
+    if (m_grContext)
+        m_grContext->unref();
+#endif
 }
 
 PlatformImagePtr NativeImage::platformImage() const

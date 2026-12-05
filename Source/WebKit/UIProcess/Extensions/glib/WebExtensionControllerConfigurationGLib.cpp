@@ -20,7 +20,8 @@
 #include "config.h"
 #include "WebExtensionControllerConfiguration.h"
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+// Summit WebExtensions (WPE) has its own, in haiku/WebExtensionControllerConfigurationHaiku.cpp.
+#if ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)
 
 #include <WebCore/NotImplemented.h>
 
@@ -40,4 +41,4 @@ String WebExtensionControllerConfiguration::createTemporaryStorageDirectoryPath(
 
 } // namespace WebKit
 
-#endif // ENABLE(WK_WEB_EXTENSIONS)
+#endif // ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)

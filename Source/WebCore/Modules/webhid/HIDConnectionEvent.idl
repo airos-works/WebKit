@@ -1,0 +1,9 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+[Conditional=WEBUSB, Exposed=Window, SecureContext]
+interface HIDConnectionEvent : Event {
+    constructor([AtomString] DOMString type, HIDConnectionEventInit eventInitDict);
+    [SameObject] readonly attribute HIDDevice device;
+};
+dictionary HIDConnectionEventInit : EventInit {
+    required HIDDevice device;
+};

@@ -33,13 +33,17 @@
 #include "RTCError.h"
 #include "RTCIceCandidate.h"
 #include "RTCPeerConnection.h"
+#include "RTCRtpHeaderExtensionCapability.h"
 #include "RTCRtpSendParameters.h"
+#include "RTCSessionDescription.h"
+#include <cmath>
 #include <wtf/Borrow.h>
 #include <wtf/text/WTFString.h>
 
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 IGNORE_CLANG_WARNINGS_BEGIN("nullability-completeness")
 
+#include <webrtc/api/jsep.h>
 #include <webrtc/api/rtp_parameters.h>
 #include <webrtc/api/rtp_transceiver_interface.h>
 #include <webrtc/api/webrtc_sdp.h>
@@ -49,6 +53,38 @@ IGNORE_CLANG_WARNINGS_END
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
 namespace WebCore {
+
+NODELETE static inline webrtc::SdpType sessionDescriptionType(RTCSdpType sdpType)
+{
+    switch (sdpType) {
+    case RTCSdpType::Offer:
+        return webrtc::SdpType::kOffer;
+    case RTCSdpType::Pranswer:
+        return webrtc::SdpType::kPrAnswer;
+    case RTCSdpType::Answer:
+        return webrtc::SdpType::kAnswer;
+    case RTCSdpType::Rollback:
+        return webrtc::SdpType::kRollback;
+    }
+    ASSERT_NOT_REACHED();
+    return webrtc::SdpType::kOffer;
+}
+
+std::unique_ptr<webrtc::SessionDescriptionInterface> parseSessionDescription(const RTCSessionDescription& description, webrtc::SdpParseError* error)
+{
+    return webrtc::CreateSessionDescription(sessionDescriptionType(description.type()), std::string_view { byteCast<char>(makeUTF8CString(description.sdp()).span()) }, error);
+}
+
+RTCRtpHeaderExtensionCapability toRTCRtpHeaderExtensionCapability(const webrtc::RtpHeaderExtensionCapability& extension)
+{
+    return { fromStdString(extension.uri), toRTCRtpTransceiverDirection(extension.direction) };
+}
+
+double linearAudioLevelFromRTP(uint8_t level)
+{
+    // RFC 6464 reserves 127 for silence.
+    return level == 127 ? 0 : std::pow(10.0, -level / 20.0);
+}
 
 webrtc::Priority fromRTCPriorityType(RTCPriorityType priority)
 {
@@ -326,6 +362,10 @@ void updateRTCRtpSendParameters(const RTCRtpSendParameters& parameters, webrtc::
             rtcParameters.encodings[i].scale_resolution_down_by = *parameters.encodings[i].scaleResolutionDownBy;
         else
             rtcParameters.encodings[i].scale_resolution_down_by = std::nullopt;
+        if (parameters.encodings[i].scalabilityMode.isNull())
+            rtcParameters.encodings[i].scalability_mode.reset();
+        else
+            rtcParameters.encodings[i].scalability_mode = makeUTF8CString(parameters.encodings[i].scalabilityMode).toStdString();
         rtcParameters.encodings[i].bitrate_priority = toWebRTCBitRatePriority(parameters.encodings[i].priority);
         if (parameters.encodings[i].networkPriority)
             rtcParameters.encodings[i].network_priority = fromRTCPriorityType(*parameters.encodings[i].networkPriority);

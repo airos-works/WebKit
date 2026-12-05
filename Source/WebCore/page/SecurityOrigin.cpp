@@ -101,6 +101,14 @@ static bool shouldTreatAsPotentiallyTrustworthy(StringView protocol, StringView 
     if (LegacySchemeRegistry::schemeIsHandledBySchemeHandler(protocol))
         return true;
 
+#if USE(SUMMIT)
+    // An onion service is end-to-end encrypted and authenticated by its
+    // name (Summit #331, as Tor Browser, Brave and Chrome treat it):
+    // http://*.onion is a secure context.
+    if (host.endsWithIgnoringASCIICase(".onion"_s) && (equalLettersIgnoringASCIICase(protocol, "http"_s) || equalLettersIgnoringASCIICase(protocol, "ws"_s)))
+        return true;
+#endif
+
     return false;
 }
 

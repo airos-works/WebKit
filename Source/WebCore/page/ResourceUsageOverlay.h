@@ -40,7 +40,7 @@
 #include "PlatformCALayer.h"
 #endif
 
-#if OS(LINUX)
+#if OS(LINUX) || OS(HAIKU)
 #include "GraphicsLayer.h"
 #endif
 
@@ -92,7 +92,7 @@ private:
     const RetainPtr<CALayer> m_containerLayer;
 #endif
 
-#if OS(LINUX)
+#if OS(LINUX) || OS(HAIKU)
     RefPtr<GraphicsLayer> m_paintLayer;
     std::unique_ptr<GraphicsLayerClient> m_overlayPainter;
 #endif

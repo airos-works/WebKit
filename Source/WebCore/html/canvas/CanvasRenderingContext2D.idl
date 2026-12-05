@@ -36,6 +36,10 @@
     // back-reference to the canvas
     readonly attribute HTMLCanvasElement canvas;
 
+    [Conditional=CANVAS_HIT_REGIONS, RaisesException] undefined addHitRegion(optional CanvasHitRegionOptions options = {});
+    [Conditional=CANVAS_HIT_REGIONS] undefined removeHitRegion(DOMString id);
+    [Conditional=CANVAS_HIT_REGIONS] undefined clearHitRegions();
+
     // Non-standard legacy aliases (CanvasFillStrokeStyles).
     undefined setStrokeColor(DOMString color, optional unrestricted float alpha);
     undefined setStrokeColor(unrestricted float grayLevel, optional unrestricted float alpha = 1);

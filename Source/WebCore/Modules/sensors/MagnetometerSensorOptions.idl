@@ -1,0 +1,12 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// https://w3c.github.io/magnetometer/#dictdef-magnetometersensoroptions
+[
+    Conditional=GENERIC_SENSORS
+] enum MagnetometerLocalCoordinateSystem { "device", "screen" };
+
+[
+    Conditional=GENERIC_SENSORS
+] dictionary MagnetometerSensorOptions : SensorOptions {
+    MagnetometerLocalCoordinateSystem referenceFrame = "device";
+};

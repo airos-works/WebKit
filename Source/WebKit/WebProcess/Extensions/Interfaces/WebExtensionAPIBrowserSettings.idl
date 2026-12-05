@@ -1,0 +1,37 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// Firefox's browserSettings (Summit #395): those Summit has a preference for
+// are controllable; the others answer their value, not controllable.
+// https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/browserSettings
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    UseCPPAPI,
+] interface WebExtensionAPIBrowserSettings {
+
+    readonly attribute WebExtensionAPIBrowserSettingHaiku allowPopupsForUserEvents;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku cacheEnabled;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku closeTabsByDoubleClick;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku contextMenuShowEvent;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku ftpProtocolEnabled;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku homepageOverride;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku imageAnimationBehavior;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku newTabPageOverride;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku newTabPosition;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku openBookmarksInNewTabs;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku openSearchResultsInNewTabs;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku openUrlbarResultsInNewTabs;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku overrideContentColorScheme;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku overrideDocumentColors;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku tlsVersionRestrictionConfig;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku useDocumentFonts;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku verticalTabs;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku webNotificationsDisabled;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku zoomFullPage;
+    readonly attribute WebExtensionAPIBrowserSettingHaiku zoomSiteSpecific;
+    readonly attribute WebExtensionAPIBrowserSettingsColorManagement colorManagement;
+
+};

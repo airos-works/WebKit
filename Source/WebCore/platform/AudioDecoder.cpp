@@ -39,6 +39,10 @@
 #include "AudioUtilities.h"
 #include "SharedBuffer.h"
 #include "TrackInfo.h"
+
+#if PLATFORM(HAIKU) && USE(LIBWEBRTC)
+#include "WebCodecsAudioHaiku.h"
+#endif
 #include <wtf/UniqueRef.h>
 #include <wtf/text/WTFString.h>
 
@@ -151,6 +155,8 @@ bool AudioDecoder::isCodecSupported(const StringView& codec)
     result = scanner.isCodecSupported(GStreamerRegistryScanner::Configuration::Decoding, codec.toString());
 #elif USE(AVFOUNDATION)
     result = !!AudioDecoderCocoa::isCodecSupported(codec);
+#elif PLATFORM(HAIKU) && USE(LIBWEBRTC)
+    result = isWebCodecsAudioCodecSupportedHaiku(codec);
 #endif
 
     return result;
@@ -168,6 +174,8 @@ Ref<AudioDecoder::CreatePromise> AudioDecoder::create(const String& codecName, c
     return promise;
 #elif USE(AVFOUNDATION)
     return AudioDecoderCocoa::create(codecName, config, WTF::move(outputCallback));
+#elif PLATFORM(HAIKU) && USE(LIBWEBRTC)
+    return createWebCodecsAudioDecoderHaiku(codecName, config, WTF::move(outputCallback));
 #else
     UNUSED_PARAM(codecName);
     UNUSED_PARAM(config);

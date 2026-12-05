@@ -1,0 +1,9 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+[Conditional=WEB_BLUETOOTH, Exposed=Window, SecureContext, JSCustomMarkFunction]
+interface BluetoothRemoteGATTDescriptor {
+    [SameObject] readonly attribute BluetoothRemoteGATTCharacteristic characteristic;
+    readonly attribute DOMString uuid;
+    [CustomGetter] readonly attribute DataView? value;
+    Promise<DataView> readValue();
+    Promise<undefined> writeValue(BufferSource value);
+};

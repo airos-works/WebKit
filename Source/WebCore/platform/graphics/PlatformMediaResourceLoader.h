@@ -81,6 +81,13 @@ public:
     // requestResource will be called on the main thread, the PlatformMediaResource object is to be used on targetDispatcher().
     virtual RefPtr<PlatformMediaResource> requestResource(ResourceRequest&&, LoadOptions) = 0;
 
+#if USE(SUMMIT)
+    // The media element's crossorigin attribute ("anonymous", "use-credentials"),
+    // null without one. Haiku's media player fetches media itself and checks
+    // CORS with it. Main thread only.
+    virtual const String& crossOriginMode() const { return nullString(); }
+#endif
+
 protected:
     PlatformMediaResourceLoader() = default;
 };

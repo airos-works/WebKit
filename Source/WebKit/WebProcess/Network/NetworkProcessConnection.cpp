@@ -78,6 +78,10 @@
 #include <WebCore/SharedBuffer.h>
 #include <WebCore/WorkerGlobalScope.h>
 #include <pal/SessionID.h>
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+#include "SharedBufferReference.h"
+#include "WebExtensionAPIWebRequest.h"
+#endif
 
 #if ENABLE(APPLE_PAY_REMOTE_UI)
 #include "WebPaymentCoordinatorMessages.h"
@@ -275,6 +279,13 @@ void NetworkProcessConnection::updateCachedCookiesEnabled()
 {
     WebProcess::singleton().updateCachedCookiesEnabled();
 }
+
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+void NetworkProcessConnection::streamFilterEventHaiku(uint64_t filterIdentifier, uint8_t event, IPC::SharedBufferReference&& data, String&& error)
+{
+    WebExtensionAPIWebRequest::dispatchStreamFilterEventHaiku(filterIdentifier, event, data.isNull() ? std::span<const uint8_t> { } : data.span(), error);
+}
+#endif
 
 #if ENABLE(SHAREABLE_RESOURCE)
 void NetworkProcessConnection::didCacheResource(const ResourceRequest& request, ShareableResource::Handle&& handle)

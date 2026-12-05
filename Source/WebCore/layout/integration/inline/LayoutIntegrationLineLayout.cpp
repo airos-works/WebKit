@@ -1285,6 +1285,18 @@ InlineIterator::TextBoxIterator LineLayout::textBoxesFor(const RenderText& rende
     return InlineIterator::textBoxFor(*m_inlineContent, *firstIndex);
 }
 
+InlineIterator::TextBoxIterator LineLayout::textBoxForTextOffset(const RenderText& renderText, unsigned offset) const
+{
+    if (!m_inlineContent)
+        return { };
+    ASSERT(!renderText.needsVisualReordering());
+    CheckedRef layoutBox = renderText.layoutBox();
+    auto index = m_inlineContent->textBoxIndexForOffset(layoutBox, offset);
+    if (!index)
+        return { };
+    return InlineIterator::textBoxFor(*m_inlineContent, *index);
+}
+
 InlineIterator::LeafBoxIterator LineLayout::boxFor(const RenderElement& renderElement) const
 {
     if (!m_inlineContent)

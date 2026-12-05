@@ -1,0 +1,15 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+typedef (Float32Array or Float64Array or DOMMatrix) RotationMatrixType;
+
+// https://w3c.github.io/orientation-sensor/#orientationsensor-interface
+[
+    ActiveDOMObject,
+    Conditional=GENERIC_SENSORS,
+    EnabledBySetting=GenericSensorAPIEnabled,
+    Exposed=Window,
+    SecureContext
+] interface OrientationSensor : Sensor {
+    readonly attribute FrozenArray<double>? quaternion;
+    undefined populateMatrix(RotationMatrixType targetMatrix);
+};

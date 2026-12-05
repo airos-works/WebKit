@@ -42,6 +42,11 @@
 #include "GraphicsLayerFactory.h"
 #include "GraphicsLayerFilterAnimationValue.h"
 #include "GraphicsLayerKeyframeValueList.h"
+#if USE(SUMMIT)
+#include "ImageBuffer.h"
+#include <cstdlib>
+#include <cstring>
+#endif
 #include "MediaPlayer.h"
 #include "NativeImage.h"
 #include "TiledBacking.h"
@@ -88,8 +93,13 @@ GraphicsLayerCoordinated::GraphicsLayerCoordinated(Type layerType, GraphicsLayer
 
 GraphicsLayerCoordinated::~GraphicsLayerCoordinated()
 {
+#if USE(SUMMIT)
+    if (m_contentsBufferProxy)
+        m_contentsBufferProxy->invalidateKeepingLayerHaiku();
+#else
     if (m_contentsBufferProxy)
         m_contentsBufferProxy->invalidate();
+#endif
     if (m_contentsDisplayDelegate)
         m_contentsDisplayDelegate->clearTargetLayer(m_platformLayer.get());
     m_platformLayer->setOwner(nullptr);
@@ -103,10 +113,56 @@ std::optional<PlatformLayerIdentifier> GraphicsLayerCoordinated::primaryLayerID(
     return m_platformLayer->id();
 }
 
+#if USE(SUMMIT)
+// SUMMIT_FULL_REPAINT_TRACE=2: who asks for a layer of two megapixels and more to be painted again whole.
+static void traceWholeLayerRepaintHaiku(const GraphicsLayerCoordinated& layer, const FloatSize& size, const char* how)
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_FULL_REPAINT_TRACE");
+        return value && value[0] == '2' && !value[1];
+    }();
+    if (!enabled || size.width() * size.height() < 2e6f)
+        return;
+    auto name = makeUTF8CString(layer.name());
+    fprintf(stderr, "Summit full repaint: %s of layer %s %.0fx%.0f, asked by:\n", how, name.data() ? reinterpret_cast<const char*>(name.data()) : "", size.width(), size.height());
+    WTFReportBacktraceWithPrefix("    ");
+}
+#endif
+
+#if USE(SUMMIT)
+void GraphicsLayerCoordinated::setStaysInViewportHaiku(bool staysInViewport)
+{
+    if (m_platformLayer->setStaysInViewportHaiku(staysInViewport))
+        noteLayerPropertyChanged(Change::TileCoverage, ScheduleFlush::Yes);
+}
+
+bool GraphicsLayerCoordinated::shouldRepaintOnSizeChange() const
+{
+    // A layer that changes its size was painted again whole. A page that
+    // grows while it loads, by an entry of a list at a time, had its root
+    // layer painted again with each: 124 tiles, three times a second, under
+    // a video. The layer's content is in tiles that stay where they are.
+    // The backing store paints the tiles at the edge whose extent changes
+    // and the ones that are new, and renderers ask for what they changed,
+    // as they do for the tiled layers of the Core Animation port, which do
+    // not repaint on a change of size either.
+    // SUMMIT_REPAINT_ON_RESIZE=1 paints the whole layer again.
+    static const bool repaints = [] {
+        const char* value = getenv("SUMMIT_REPAINT_ON_RESIZE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    return repaints && GraphicsLayer::shouldRepaintOnSizeChange();
+}
+#endif
+
 void GraphicsLayerCoordinated::setNeedsDisplay()
 {
     if (!m_drawsContent || !m_contentsVisible || m_size.isEmpty())
         return;
+#if USE(SUMMIT)
+    if (!m_dirtyRegion || m_dirtyRegion->mode() != Damage::Mode::Full)
+        traceWholeLayerRepaintHaiku(*this, m_size, "setNeedsDisplay()");
+#endif
 
     if (m_dirtyRegion) {
         if (m_dirtyRegion->mode() == Damage::Mode::Full)
@@ -134,6 +190,10 @@ void GraphicsLayerCoordinated::setNeedsDisplayInRect(const FloatRect& initialRec
 
     if (rect.isEmpty())
         return;
+#if USE(SUMMIT)
+    if (rect.width() * rect.height() >= 0.8f * m_size.width() * m_size.height())
+        traceWholeLayerRepaintHaiku(*this, m_size, "setNeedsDisplayInRect() with most");
+#endif
 
     addRepaintRect(rect);
 
@@ -401,7 +461,7 @@ void GraphicsLayerCoordinated::setContentsNeedsDisplayInRect(const FloatRect& re
     noteLayerPropertyChanged(Change::ContentsBufferNeedsDisplay, ScheduleFlush::Yes);
 }
 
-#if ENABLE(VIDEO) && USE(GSTREAMER)
+#if ENABLE(VIDEO) && (USE(GSTREAMER) || USE(SUMMIT))
 void GraphicsLayerCoordinated::setContentsToMediaPlayer(MediaPlayer* player, ContentsLayerPurpose)
 {
     // Never try to get or set the proxy on a player that doesn't support accelerated rendering (null media player).
@@ -441,7 +501,7 @@ void GraphicsLayerCoordinated::setContentsDisplayDelegate(RefPtr<GraphicsLayerCo
 
     EnumSet<Change> change = { Change::ContentsBuffer };
     if (m_contentsDisplayDelegate) {
-#if USE(SKIA)
+#if USE(SKIA) && !USE(TEXTURE_MAPPER)
         m_contentsDisplayDelegate->setThreadSafeGrContext(m_platformLayer->threadSafeGrContext());
 #endif
         if (m_contentsBufferProxy) {
@@ -454,6 +514,17 @@ void GraphicsLayerCoordinated::setContentsDisplayDelegate(RefPtr<GraphicsLayerCo
     noteLayerPropertyChanged(change, ScheduleFlush::Yes);
 }
 
+#if USE(SUMMIT) && !USE(TEXTURE_MAPPER)
+void GraphicsLayerCoordinated::didReplaceGraphicsContextSummit()
+{
+    // A canvas's or WebGL's next buffers are for the new context; a contents image is uploaded again for it.
+    if (m_contentsDisplayDelegate)
+        m_contentsDisplayDelegate->setThreadSafeGrContext(m_platformLayer->threadSafeGrContext());
+    if (m_contentsImage)
+        noteLayerPropertyChanged(Change::ContentsImage, ScheduleFlush::No);
+}
+#endif
+
 RefPtr<GraphicsLayerAsyncContentsDisplayDelegate> GraphicsLayerCoordinated::createAsyncContentsDisplayDelegate(GraphicsLayerAsyncContentsDisplayDelegate* existing)
 {
     if (existing) {
@@ -461,7 +532,7 @@ RefPtr<GraphicsLayerAsyncContentsDisplayDelegate> GraphicsLayerCoordinated::crea
         return existing;
     }
     auto delegate = GraphicsLayerAsyncContentsDisplayDelegateCoordinated::create(*this);
-#if USE(SKIA)
+#if USE(SKIA) && !USE(TEXTURE_MAPPER)
     delegate->setThreadSafeGrContext(m_platformLayer->threadSafeGrContext());
 #endif
     return delegate;
@@ -481,6 +552,37 @@ void GraphicsLayerCoordinated::setContentsToNativeImage(NativeImage* image)
     }
     noteLayerPropertyChanged(Change::ContentsImage, ScheduleFlush::Yes);
 }
+
+#if USE(SUMMIT)
+// SUMMIT_VIEW_TRANSITION_DIRECT_IMAGES=0: view transition snapshots
+// (::view-transition-old, and -new when it cannot show live layers) are drawn
+// into their layer's tiles by the painting threads instead of being the
+// layer's contents.
+static bool directlyCompositesImageBuffersHaiku()
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_VIEW_TRANSITION_DIRECT_IMAGES");
+        return !value || strcmp(value, "0");
+    }();
+    return enabled;
+}
+
+// Only view transition captures ask (RenderLayerBacking::isDirectlyCompositedImage).
+// Their snapshot becomes the layer's contents, as on Cocoa: a GPU snapshot's
+// texture is composited as it is, a CPU one is uploaded once, and no tile
+// is painted for the pseudo element.
+bool GraphicsLayerCoordinated::shouldDirectlyCompositeImageBuffer(ImageBuffer* image) const
+{
+    return image && directlyCompositesImageBuffersHaiku();
+}
+
+void GraphicsLayerCoordinated::setContentsToImageBuffer(ImageBuffer* image)
+{
+    // The snapshot is not drawn into again, so a reference to its pixels will do.
+    RefPtr nativeImage = image ? image->createNativeImageReference() : nullptr;
+    setContentsToNativeImage(nativeImage.get());
+}
+#endif
 
 void GraphicsLayerCoordinated::setContentsToSolidColor(const Color& color)
 {
@@ -699,8 +801,21 @@ bool GraphicsLayerCoordinated::addAnimation(const GraphicsLayerKeyframeValueList
         return false;
 
     switch (valueList.property()) {
+#if USE(SUMMIT)
+    case AnimatedProperty::WebkitBackdropFilter:
+        // The compositor applies an animated backdrop-filter as the layer's
+        // own filter (TextureMapperLayer::syncAnimations has one filter
+        // result for both properties) and makes no backdrop layer when the
+        // unanimated style has none: a running grayscale(1) -> grayscale(0)
+        // drew about grayscale(0.75) at its midpoint, and a blur fading in
+        // over a modal came out wrong. Animated on the main thread instead,
+        // each frame sets the backdrop filters (paused ones already were).
+        return false;
+    case AnimatedProperty::Filter: {
+#else
     case AnimatedProperty::WebkitBackdropFilter:
     case AnimatedProperty::Filter: {
+#endif
         int listIndex = validateFilterOperations(valueList);
         if (listIndex < 0)
             return false;
@@ -875,7 +990,7 @@ void GraphicsLayerCoordinated::flushCompositingState(const FloatRect& visibleRec
 
     recursiveCommitChanges(commitState);
 
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(TEXTURE_MAPPER)
     bool hasPendingTilesCreation = updateBackingStoresIfNeeded();
     if (hasPendingTilesCreation)
         client().notifySubsequentFlushRequired(this);
@@ -1452,7 +1567,7 @@ bool GraphicsLayerCoordinated::needsCommit(CommitState& commitState) const
     if (isRunningTransformAnimation() || m_hasDescendantsWithRunningTransformAnimations)
         return true;
 
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(TEXTURE_MAPPER)
     if (m_platformLayer->hasPendingTilesCreation() || m_hasDescendantsWithPendingTilesCreation)
         return true;
 #endif
@@ -1491,7 +1606,7 @@ void GraphicsLayerCoordinated::recursiveCommitChanges(CommitState& commitState, 
     if (RefPtr replicaLayer = downcast<GraphicsLayerCoordinated>(m_replicaLayer))
         replicaLayer->commitLayerChanges(childCommitState, pageScaleFactor, baseRelativePosition, affectedByTransformAnimation);
 
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(TEXTURE_MAPPER)
     bool hasDescendantsWithPendingTilesCreation = false;
 #endif
     bool hasDescendantsWithRunningTransformAnimations = false;
@@ -1499,7 +1614,7 @@ void GraphicsLayerCoordinated::recursiveCommitChanges(CommitState& commitState, 
         auto& child = downcast<GraphicsLayerCoordinated>(currentChild.get());
         child.recursiveCommitChanges(childCommitState, pageScaleFactor, positionRelativeToBase, affectedByPageScale);
 
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(TEXTURE_MAPPER)
         if (child.coordinatedPlatformLayer().hasPendingTilesCreation() || child.m_hasDescendantsWithPendingTilesCreation)
             hasDescendantsWithPendingTilesCreation = true;
 #endif
@@ -1508,13 +1623,13 @@ void GraphicsLayerCoordinated::recursiveCommitChanges(CommitState& commitState, 
     }
 
     m_hasDescendantsWithPendingChanges = false;
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(TEXTURE_MAPPER)
     m_hasDescendantsWithPendingTilesCreation = hasDescendantsWithPendingTilesCreation;
 #endif
     m_hasDescendantsWithRunningTransformAnimations = hasDescendantsWithRunningTransformAnimations;
 }
 
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(TEXTURE_MAPPER)
 bool GraphicsLayerCoordinated::updateBackingStoresIfNeeded()
 {
     bool hasPendingTilesCreation = false;

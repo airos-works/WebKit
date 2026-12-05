@@ -49,6 +49,50 @@
 #include "WebExtensionAPIObject.h"
 #include "WebExtensionAPIOffscreen.h"
 #include "WebExtensionAPIPermissions.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include "WebExtensionAPIDevToolsHaiku.h"
+#include "WebExtensionAPIDownloads.h"
+#include "WebExtensionAPIFind.h"
+#include "WebExtensionAPIIdle.h"
+#include "WebExtensionAPIManagement.h"
+#include "WebExtensionAPINotificationsHaiku.h"
+#include "WebExtensionAPIPrivacy.h"
+#include "WebExtensionAPIProxy.h"
+#include "WebExtensionAPIUserScripts.h"
+#include "WebExtensionAPIContentScriptsHaiku.h"
+#include "WebExtensionAPIHistory.h"
+#include "WebExtensionAPIBookmarksHaiku.h"
+#include "WebExtensionAPISearch.h"
+#include "WebExtensionAPIBrowsingData.h"
+#include "WebExtensionAPISessions.h"
+#include "WebExtensionAPIContextualIdentities.h"
+#include "WebExtensionAPITabGroups.h"
+#include "WebExtensionAPISidebarActionHaiku.h"
+#include "WebExtensionAPIDebuggerHaiku.h"
+#include "WebExtensionAPIDOMHaiku.h"
+#include "WebExtensionAPITts.h"
+#include "WebExtensionAPIDeclarativeContent.h"
+#include "WebExtensionAPITopSites.h"
+#include "WebExtensionAPIPublicSuffix.h"
+#include "WebExtensionAPIReadingList.h"
+#include "WebExtensionAPIPower.h"
+#include "WebExtensionAPISystem.h"
+#include "WebExtensionAPIFontSettings.h"
+#include "WebExtensionAPIPageCapture.h"
+#include "WebExtensionAPIDns.h"
+#include "WebExtensionAPIBrowserSettings.h"
+#include "WebExtensionAPICaptivePortal.h"
+#include "WebExtensionAPIContentSettings.h"
+#include "WebExtensionAPITabCapture.h"
+#include "WebExtensionAPIDesktopCapture.h"
+#include "WebExtensionAPIIdentity.h"
+// The namespaces that only hold enum objects (#360).
+#include "WebExtensionAPIClipboardHaiku.h"
+#include "WebExtensionAPIEvents.h"
+#include "WebExtensionAPITypes.h"
+#include "WebExtensionAPIOmnibox.h"
+#include "WebExtensionAPITheme.h"
+#endif
 #include "WebExtensionAPIRuntime.h"
 #include "WebExtensionAPIScripting.h"
 #include "WebExtensionAPISidePanel.h"
@@ -70,34 +114,87 @@ class WebExtensionAPINamespace : public WebExtensionAPIObject, public JSWebExten
 
 public:
     bool isPropertyAllowed(const ASCIILiteral& propertyName, WebPage*);
-#if PLATFORM(COCOA)
     WebExtensionAPIAction& action() LIFETIME_BOUND;
-#endif
     WebExtensionAPIAlarms& alarms() LIFETIME_BOUND;
-    WebExtensionAPIExtensionTypes& extensionTypes() LIFETIME_BOUND;
-#if PLATFORM(COCOA)
-    WebExtensionAPIAction& browserAction() { return action(); }
     WebExtensionAPICommands& commands() LIFETIME_BOUND;
+    WebExtensionAPIAction& browserAction() { return action(); }
+#if USE(SUMMIT_EXTENSIONS)
+    // An object of its own (WebExtensionAPIAction::setIsPageAction).
+    WebExtensionAPIAction& pageAction() LIFETIME_BOUND;
+    // Null until the page first used it: events need no object made.
+    WebExtensionAPIAction* pageActionIfCreated() const { return m_pageAction.get(); }
+#else
+    WebExtensionAPIAction& pageAction() { return action(); }
+#endif
+    WebExtensionAPILocalization& i18n();
     WebExtensionAPICookies& cookies() LIFETIME_BOUND;
+    WebExtensionAPIMenus& menus() LIFETIME_BOUND;
     WebExtensionAPIMenus& contextMenus() { return menus(); }
+    WebExtensionAPIExtension& extension() LIFETIME_BOUND;
+    WebExtensionAPIExtensionTypes& extensionTypes() LIFETIME_BOUND;
     WebExtensionAPIDeclarativeNetRequest& declarativeNetRequest() LIFETIME_BOUND;
+#if PLATFORM(COCOA)
 #if ENABLE(INSPECTOR_EXTENSIONS)
     WebExtensionAPIDevTools& devtools() LIFETIME_BOUND;
 #endif
     WebExtensionAPIDOM& dom() LIFETIME_BOUND;
-    WebExtensionAPIExtension& extension() LIFETIME_BOUND;
-    WebExtensionAPILocalization& i18n();
-    WebExtensionAPIMenus& menus() LIFETIME_BOUND;
     WebExtensionAPINotifications& notifications() LIFETIME_BOUND;
+#endif
 #if ENABLE(WK_WEB_EXTENSIONS_OFFSCREEN)
     WebExtensionAPIOffscreen& offscreen() LIFETIME_BOUND;
 #endif
-    WebExtensionAPIAction& pageAction() { return action(); }
     WebExtensionAPIPermissions& permissions() LIFETIME_BOUND;
+#if USE(SUMMIT_EXTENSIONS)
+    WebExtensionAPIDevToolsHaiku& devtoolsHaiku();
+    // Null until the page first used devtools: its events need no object made.
+    WebExtensionAPIDevToolsHaiku* devtoolsHaikuIfCreated() const { return m_devtoolsHaiku.get(); }
+    WebExtensionAPIDownloads& downloads();
+    WebExtensionAPIFind& find();
+    WebExtensionAPIIdle& idle();
+    WebExtensionAPIManagement& management();
+    WebExtensionAPINotificationsHaiku& notificationsHaiku();
+    WebExtensionAPIPrivacy& privacy();
+    WebExtensionAPIProxy& proxy();
+    WebExtensionAPIUserScripts& userScripts();
+    WebExtensionAPIContentScriptsHaiku& contentScriptsHaiku();
+    WebExtensionAPIHistory& history();
+    WebExtensionAPIBookmarksHaiku& bookmarks();
+    WebExtensionAPISearch& search();
+    WebExtensionAPIBrowsingData& browsingData();
+    WebExtensionAPISessions& sessions();
+    WebExtensionAPIContextualIdentities& contextualIdentities();
+    WebExtensionAPITabGroups& tabGroups();
+    WebExtensionAPISidebarActionHaiku& sidebarAction();
+    WebExtensionAPISidebarActionHaiku& sidePanel();
+    WebExtensionAPIDebuggerHaiku& debuggerHaiku();
+    WebExtensionAPIDOMHaiku& domHaiku();
+    WebExtensionAPIIdentity& identity();
+    WebExtensionAPIClipboardHaiku& clipboardHaiku();
+    WebExtensionAPIEvents& events();
+    WebExtensionAPITypes& types();
+    WebExtensionAPIOmnibox& omnibox();
+    WebExtensionAPITheme& theme();
+    // Summit #393-#395.
+    WebExtensionAPITts& tts();
+    WebExtensionAPIDeclarativeContent& declarativeContent();
+    WebExtensionAPITopSites& topSites();
+    WebExtensionAPIPublicSuffix& publicSuffix();
+    WebExtensionAPIReadingList& readingList();
+    WebExtensionAPIPower& power();
+    WebExtensionAPISystem& system();
+    WebExtensionAPIFontSettings& fontSettings();
+    WebExtensionAPIPageCapture& pageCapture();
+    WebExtensionAPIDns& dns();
+    WebExtensionAPIBrowserSettings& browserSettings();
+    WebExtensionAPICaptivePortal& captivePortal();
+    WebExtensionAPIContentSettings& contentSettings();
+    WebExtensionAPITabCapture& tabCapture();
+    WebExtensionAPIDesktopCapture& desktopCapture();
+    WebExtensionAPITts* ttsIfCreated() const { return m_tts.get(); }
 #endif
     WebExtensionAPIRuntime& runtime() final;
-#if PLATFORM(COCOA)
     WebExtensionAPIScripting& scripting() LIFETIME_BOUND;
+#if PLATFORM(COCOA)
 #if ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
     WebExtensionAPISidePanel& sidePanel() LIFETIME_BOUND;
     WebExtensionAPISidebarAction& sidebarAction() LIFETIME_BOUND;
@@ -106,16 +203,12 @@ public:
     WebExtensionAPIBookmarks& bookmarks() LIFETIME_BOUND;
 #endif
 #endif
-    WebExtensionAPIStorage& storage() LIFETIME_BOUND;
-#if PLATFORM(COCOA)
     WebExtensionAPITabs& tabs() LIFETIME_BOUND;
-#endif
+    WebExtensionAPIStorage& storage() LIFETIME_BOUND;
     WebExtensionAPITest& test() LIFETIME_BOUND;
-#if PLATFORM(COCOA)
-    WebExtensionAPIWindows& windows() LIFETIME_BOUND;
-    WebExtensionAPIWebNavigation& webNavigation() LIFETIME_BOUND;
     WebExtensionAPIWebRequest& webRequest() LIFETIME_BOUND;
-#endif
+    WebExtensionAPIWebNavigation& webNavigation() LIFETIME_BOUND;
+    WebExtensionAPIWindows& windows() LIFETIME_BOUND;
 
 private:
     const RefPtr<WebExtensionAPIAction> m_action;
@@ -135,7 +228,52 @@ private:
 #if ENABLE(WK_WEB_EXTENSIONS_OFFSCREEN)
     const RefPtr<WebExtensionAPIOffscreen> m_offscreen;
 #endif
-    const RefPtr<WebExtensionAPIPermissions> m_permissions;
+    RefPtr<WebExtensionAPIPermissions> m_permissions;
+#if USE(SUMMIT_EXTENSIONS)
+    RefPtr<WebExtensionAPIDevToolsHaiku> m_devtoolsHaiku;
+    RefPtr<WebExtensionAPIDownloads> m_downloads;
+    RefPtr<WebExtensionAPIFind> m_find;
+    RefPtr<WebExtensionAPIIdle> m_idle;
+    RefPtr<WebExtensionAPIManagement> m_management;
+    RefPtr<WebExtensionAPINotificationsHaiku> m_notificationsHaiku;
+    RefPtr<WebExtensionAPIPrivacy> m_privacy;
+    RefPtr<WebExtensionAPIProxy> m_proxy;
+    RefPtr<WebExtensionAPIUserScripts> m_userScripts;
+    RefPtr<WebExtensionAPIContentScriptsHaiku> m_contentScriptsHaiku;
+    RefPtr<WebExtensionAPIHistory> m_history;
+    RefPtr<WebExtensionAPIBookmarksHaiku> m_bookmarksHaiku;
+    RefPtr<WebExtensionAPISearch> m_search;
+    RefPtr<WebExtensionAPIBrowsingData> m_browsingData;
+    RefPtr<WebExtensionAPISessions> m_sessions;
+    RefPtr<WebExtensionAPIContextualIdentities> m_contextualIdentities;
+    RefPtr<WebExtensionAPITabGroups> m_tabGroups;
+    RefPtr<WebExtensionAPISidebarActionHaiku> m_sidebarActionHaiku;
+    RefPtr<WebExtensionAPISidebarActionHaiku> m_sidePanelHaiku;
+    RefPtr<WebExtensionAPIDebuggerHaiku> m_debuggerHaiku;
+    RefPtr<WebExtensionAPIDOMHaiku> m_domHaiku;
+    RefPtr<WebExtensionAPIIdentity> m_identity;
+    RefPtr<WebExtensionAPIClipboardHaiku> m_clipboardHaiku;
+    RefPtr<WebExtensionAPIEvents> m_events;
+    RefPtr<WebExtensionAPITypes> m_types;
+    RefPtr<WebExtensionAPIAction> m_pageAction;
+    RefPtr<WebExtensionAPIOmnibox> m_omnibox;
+    RefPtr<WebExtensionAPITheme> m_theme;
+    RefPtr<WebExtensionAPITts> m_tts;
+    RefPtr<WebExtensionAPIDeclarativeContent> m_declarativeContent;
+    RefPtr<WebExtensionAPITopSites> m_topSites;
+    RefPtr<WebExtensionAPIPublicSuffix> m_publicSuffix;
+    RefPtr<WebExtensionAPIReadingList> m_readingList;
+    RefPtr<WebExtensionAPIPower> m_power;
+    RefPtr<WebExtensionAPISystem> m_system;
+    RefPtr<WebExtensionAPIFontSettings> m_fontSettings;
+    RefPtr<WebExtensionAPIPageCapture> m_pageCapture;
+    RefPtr<WebExtensionAPIDns> m_dns;
+    RefPtr<WebExtensionAPIBrowserSettings> m_browserSettings;
+    RefPtr<WebExtensionAPICaptivePortal> m_captivePortal;
+    RefPtr<WebExtensionAPIContentSettings> m_contentSettings;
+    RefPtr<WebExtensionAPITabCapture> m_tabCapture;
+    RefPtr<WebExtensionAPIDesktopCapture> m_desktopCapture;
+#endif
     mutable RefPtr<WebExtensionAPIRuntime> m_runtime;
     const RefPtr<WebExtensionAPIScripting> m_scripting;
 #if ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)

@@ -97,7 +97,11 @@ void GPU::requestAdapter(ScriptExecutionContext& context, WebGPU::RequestAdapter
     backing->requestAdapter(options, [protectedThis = Ref { *this }, protectedContext = Ref { context }, options, promise = WTF::move(promise), backing, retryIfBackingIsLost](RefPtr<WebGPU::Adapter>&& adapter) mutable {
         protect(protectedContext->eventLoop())->queueTask(TaskSource::WebGPU, [protectedThis = WTF::move(protectedThis), protectedContext, options = WTF::move(options), promise = WTF::move(promise), backing = WTF::move(backing), retryIfBackingIsLost, adapter = WTF::move(adapter)] mutable {
             if (adapter) {
+#if USE(SUMMIT)
+                promise.resolve(GPUAdapter::create(adapter.releaseNonNull(), WTF::move(backing), protectedThis->m_hidesAdapterInfo).ptr());
+#else
                 promise.resolve(GPUAdapter::create(adapter.releaseNonNull(), WTF::move(backing)).ptr());
+#endif
                 return;
             }
             // The GPU process can exit after backing() checked it, and then nothing else was wrong with

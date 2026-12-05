@@ -955,6 +955,22 @@ WebKitNetworkSession* webkit_web_context_get_network_session_for_automation(WebK
 #endif
 }
 #endif
+#if ENABLE(2022_GLIB_API) && USE(SUMMIT)
+// Summit: the network session of the WebDriver sessions started in context,
+// instead of an ephemeral one, so that tests run on a persistent profile, as
+// air/OS's WPT runs do (an ephemeral session keeps no Blobs in IndexedDB).
+// Set before automation starts. wpeview declares it (WebKitNetworkSession.cpp).
+extern "C" WEBKIT_API void webkit_web_context_set_network_session_for_automation(WebKitWebContext*, WebKitNetworkSession*);
+void webkit_web_context_set_network_session_for_automation(WebKitWebContext* context, WebKitNetworkSession* session)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_CONTEXT(context));
+    g_return_if_fail(!session || WEBKIT_IS_NETWORK_SESSION(session));
+#if ENABLE(REMOTE_INSPECTOR)
+    context->priv->automationNetworkSession = session;
+#endif
+}
+#endif
+
 /**
  * webkit_web_context_set_cache_model:
  * @context: the #WebKitWebContext

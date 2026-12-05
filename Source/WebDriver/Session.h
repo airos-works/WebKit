@@ -145,6 +145,8 @@ public:
     void elementSendKeys(const String& elementID, const String& text, Function<void(CommandResult&&)>&&);
     void getPageSource(Function<void(CommandResult&&)>&&);
     void executeScript(const String& script, RefPtr<JSON::Array>&& arguments, ExecuteScriptMode, Function<void(CommandResult&&)>&&);
+    void setStorageAccessPermission(const String& state, Function<void(CommandResult&&)>&&);
+
     void getAllCookies(Function<void(CommandResult&&)>&&);
     void getNamedCookie(const String& name, Function<void(CommandResult&&)>&&);
     void addCookie(const Cookie&, Function<void(CommandResult&&)>&&);
@@ -254,7 +256,8 @@ private:
 
         Type type;
         String subtype;
-        std::optional<MouseButton> pressedButton;
+        Vector<MouseButton> pressedButtons;
+        std::optional<MouseButton> interactionButton;
         std::optional<MouseInteraction> mouseInteraction;
         // Ordered so that the last entry is the most recently pressed key, which is what
         // 'pressedCharKey' conveys.

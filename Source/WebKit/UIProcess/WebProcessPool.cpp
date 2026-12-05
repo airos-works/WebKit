@@ -145,6 +145,8 @@
 
 #if OS(LINUX)
 #include "MemoryPressureMonitor.h"
+#elif OS(HAIKU)
+#include "MemoryPressureMonitorHaiku.h"
 #endif
 
 #if PLATFORM(COCOA)
@@ -321,7 +323,7 @@ WebProcessPool::WebProcessPool(API::ProcessPoolConfiguration& configuration)
 
     platformInitialize(needsGlobalStaticInitialization);
 
-#if OS(LINUX) && !OS(ANDROID)
+#if (OS(LINUX) && !OS(ANDROID)) || OS(HAIKU)
     if (!MemoryPressureMonitor::disabled())
         MemoryPressureMonitor::singleton().start();
 #endif
@@ -477,7 +479,7 @@ void WebProcessPool::fullKeyboardAccessModeChanged(bool fullKeyboardAccessEnable
     sendToAllProcesses(Messages::WebProcess::FullKeyboardAccessModeChanged(fullKeyboardAccessEnabled));
 }
 
-#if OS(LINUX) && !OS(ANDROID)
+#if (OS(LINUX) && !OS(ANDROID)) || OS(HAIKU)
 void WebProcessPool::sendMemoryPressureEvent(bool isCritical)
 {
     sendToAllProcesses(Messages::AuxiliaryProcess::DidReceiveMemoryPressureEvent(isCritical));
@@ -2665,6 +2667,101 @@ void WebProcessPool::prepareProcessForNavigation(Ref<WebProcessProxy>&& process,
     });
 }
 
+#if OS(HAIKU)
+// Every tab normally gets a web process of its own, and each one costs its
+// fixed share (code, heaps, a GPU context) plus its own copy of the site's
+// scripts and caches: five tabs of one web app are five copies. Once less than
+// 30% of the RAM is left (free and file cache pages), a tab's main frame going
+// to a site that a running process already shows joins that process, up to
+// four pages a process. SUMMIT_SHARE_SITE_PROCESSES_BELOW_PERCENT changes the
+// 30 (0 never shares, 100 always does).
+static RefPtr<WebProcessProxy> sameSiteProcessWhenMemoryIsLowHaiku(const Vector<Ref<WebProcessProxy>>& processes, const WebProcessProxy& source, const URL& url,
+    WebsiteDataStore& dataStore, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, CrossOriginMode crossOriginMode, const API::PageConfiguration& pageConfiguration)
+{
+    static const int belowPercent = [] {
+        const char* value = getenv("SUMMIT_SHARE_SITE_PROCESSES_BELOW_PERCENT");
+        return value && *value ? std::clamp(atoi(value), 0, 100) : 30;
+    }();
+    if (!belowPercent || crossOriginMode != CrossOriginMode::Shared || !url.protocolIsInHTTPFamily())
+        return nullptr;
+    if (belowPercent < 100) {
+        system_info info;
+        if (get_system_info(&info) != B_OK || !info.max_pages)
+            return nullptr;
+        uint64_t available = info.max_pages - std::min<uint64_t>(info.used_pages, info.max_pages);
+        if (available * 100 >= static_cast<uint64_t>(belowPercent) * info.max_pages)
+            return nullptr;
+    }
+    WebCore::Site site { url };
+    if (site.isEmpty())
+        return nullptr;
+    RefPtr<WebProcessProxy> chosen;
+    for (Ref process : processes) {
+        if (process.ptr() == &source || process->isPrewarmed() || process->isDummyProcessProxy() || process->isInProcessCache())
+            continue;
+        if (process->state() != AuxiliaryProcessProxy::State::Running || !process->isResponsive())
+            continue;
+        if (!process->pageCount() || process->pageCount() >= 4 || !process->site() || *process->site() != site)
+            continue;
+        if (process->websiteDataStore() != &dataStore || process->lockdownMode() != lockdownMode
+            || !enhancedSecurityStatesAreConsistent(process->enhancedSecurity(), enhancedSecurity)
+            || process->crossOriginMode() != CrossOriginMode::Shared || !process->hasSameGPUAndNetworkProcessPreferencesAs(pageConfiguration))
+            continue;
+        if (!chosen || process->pageCount() < chosen->pageCount())
+            chosen = process.ptr();
+    }
+    if (chosen)
+        fprintf(stderr, "Summit: a tab of %s joins web process %d (%u pages) while memory is low\n", makeUTF8CString(site.domain().string()).legacyCStringPointer(), chosen->processID(), chosen->pageCount());
+    return chosen;
+}
+#endif
+
+#if OS(HAIKU)
+// A web process that a tab keeps for many navigations grows and does not give
+// it back: mimalloc keeps the pages its freed blocks sit in (680 MiB of pages
+// for 290 MiB in use after 28 GitHub navigations, #168), and nothing compacts
+// them. A main-frame navigation within the site of such a process, the only
+// page in it, gets a fresh process instead (the spare one, as a cross-site
+// one does), and the old process is neither kept for back/forward nor cached
+// (isBloatedProcessHaiku below), so it ends and its memory goes back.
+// SUMMIT_FRESH_PROCESS_MIB (768) is the size, without the screen buffer that
+// every web process maps from app_server; 0 turns this off.
+bool isBloatedProcessHaiku(const WebProcessProxy&);
+
+static HashSet<WebCore::ProcessIdentifier>& bloatedProcessesHaiku()
+{
+    static NeverDestroyed<HashSet<WebCore::ProcessIdentifier>> processes;
+    return processes;
+}
+
+bool isBloatedProcessHaiku(const WebProcessProxy& process)
+{
+    return bloatedProcessesHaiku().contains(process.coreProcessIdentifier());
+}
+
+static bool shouldLeaveBloatedProcessHaiku(const WebProcessProxy& process)
+{
+    static const uint64_t limit = [] {
+        const char* value = getenv("SUMMIT_FRESH_PROCESS_MIB");
+        return static_cast<uint64_t>(value && *value ? std::max(atoll(value), 0LL) : 768) * 1024 * 1024;
+    }();
+    if (!limit || process.pageCount() != 1 || process.isRunningWorkers() || process.processID() <= 0)
+        return false;
+    uint64_t resident = 0;
+    area_info area;
+    ssize_t cookie = 0;
+    while (get_next_area_info(process.processID(), &cookie, &area) == B_OK) {
+        if (strcmp(area.name, "direct present back buffer"))
+            resident += area.ram_size;
+    }
+    if (resident <= limit)
+        return false;
+    bloatedProcessesHaiku().add(process.coreProcessIdentifier());
+    fprintf(stderr, "Summit: web process %d holds %llu MiB; its tab's next page gets a fresh process\n", process.processID(), static_cast<unsigned long long>(resident / (1024 * 1024)));
+    return true;
+}
+#endif
+
 std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebProcessPool::processForNavigationInternal(WebPageProxy& page, WebFrameProxy& frame, const API::Navigation& navigation, WebProcessProxy& processInitiatingNavigation, const URL& pageSourceURL, BrowsingContextGroup& browsingContextGroup, WebProcessProxy::IsolatedProcessType isolatedProcessType, const Site& mainFrameSite, ProcessSwapRequestedByClient processSwapRequestedByClient, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, const FrameInfoData& frameInfo, Ref<WebsiteDataStore>&& dataStore, const std::optional<InheritedSite>& backForwardInheritedSite)
 {
     auto& targetURL = navigation.currentRequest().url();
@@ -2752,7 +2849,20 @@ std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebPr
     }
 
     bool isProcessInUseBySingleFrame = !siteIsolationEnabled || (sourceProcess->frameProcessCount() == 1 && frame.frameProcess().frameCount() <= 1);
+#if OS(HAIKU)
+    // A new tab's first load, or a cross-site navigation below: join a
+    // running process of the target site when memory is low.
+    auto sameSiteProcessHaiku = [&]() -> RefPtr<WebProcessProxy> {
+        if (siteIsolationEnabled || !frame.isMainFrame() || pageConfiguration->relatedPage() || page.openedByDOM())
+            return nullptr;
+        return sameSiteProcessWhenMemoryIsLowHaiku(m_processes, sourceProcess, targetURL, dataStore, lockdownMode, enhancedSecurity, crossOriginMode, pageConfiguration);
+    };
+#endif
     if (!sourceProcess->hasCommittedAnyProvisionalLoads() && isProcessInUseBySingleFrame && !sourceProcess->wasTerminated()) {
+#if OS(HAIKU)
+        if (RefPtr shared = sameSiteProcessHaiku())
+            return { shared.releaseNonNull(), nullptr, "Sharing a same-site process while memory is low"_s };
+#endif
         tryPrewarmWithDomainInformation(sourceProcess, targetSite.domain());
         return { WTF::move(sourceProcess), nullptr, "Process has not yet committed any provisional loads"_s };
     }
@@ -2877,6 +2987,17 @@ std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebPr
         return { WTF::move(sourceProcess), nullptr, "Navigation within the same non-HTTP(s) protocol"_s };
 
     bool sourceURLIsInvalid = !sourceURL.isValid() || sourceURL.isEmpty();
+#if OS(HAIKU)
+    // A fragment navigation (location.hash, an anchor) stays in its document:
+    // swapping for it turned it into a full reload of the page, which lost
+    // Speedometer's results at #summary and started the run again (the page
+    // has ?startAutomatically), every run, once its process held 768 MiB.
+    bool fragmentNavigationHaiku = targetURL.hasFragmentIdentifier() && equalIgnoringFragmentIdentifier(targetURL, sourceURL)
+        && navigation.currentRequest().httpMethod() == "GET"_s;
+    if (!siteIsolationEnabled && frame.isMainFrame() && !sourceURLIsInvalid && targetURL.isValid() && targetURL.protocolIsInHTTPFamily()
+        && targetSite.domain().matches(sourceURL) && !fragmentNavigationHaiku && shouldLeaveBloatedProcessHaiku(sourceProcess))
+        return { createNewProcess(), nullptr, "Same-site navigation leaves a bloated process"_s };
+#endif
     if (!siteIsolationEnabled && (sourceURLIsInvalid || !targetURL.isValid() || targetSite.domain().matches(sourceURL)))
         return { WTF::move(sourceProcess), nullptr, "Navigation is same-site"_s };
 
@@ -2923,6 +3044,10 @@ std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebPr
         }
     }
 
+#if OS(HAIKU)
+    if (RefPtr shared = sameSiteProcessHaiku())
+        return { shared.releaseNonNull(), nullptr, "Sharing a same-site process while memory is low"_s };
+#endif
     if (frame.isMainFrame() && isolatedProcessType == WebProcessProxy::IsolatedProcessType::MainFrame && !navigation.targetItem() && crossOriginMode == CrossOriginMode::Shared && targetURL.protocolIsInHTTPFamily()) {
         Ref process = processForSite(dataStore, isolatedProcessType, targetSite, mainFrameSite, lockdownMode, enhancedSecurity, pageConfiguration, ProcessCrossOriginIsolation::None, std::nullopt, nullptr, SecurityOriginData::fromURL(targetURL));
         if (process->isCOOPCacheOriginUnconfirmed())

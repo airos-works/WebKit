@@ -996,7 +996,7 @@ void GPUDevice::listenForUncapturedErrors()
 {
     if (m_listeningForUncapturedErrors)
         return;
-#if PLATFORM(COCOA)
+#if PLATFORM(COCOA) || USE(DAWN)
     m_listeningForUncapturedErrors = true;
     m_backing->setUncapturedErrorCallback([weakThis = WeakPtr { *this }](::WebGPU::Error&& error) {
         if (RefPtr protectedThis = weakThis)

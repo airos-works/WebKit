@@ -42,9 +42,12 @@ IGNORE_CLANG_WARNINGS_END
 namespace webrtc {
 
 class Candidate;
+class SessionDescriptionInterface;
+struct SdpParseError;
 class PriorityValue;
 class RTCError;
 
+struct RtpHeaderExtensionCapability;
 struct RtpParameters;
 struct RtpTransceiverInit;
 
@@ -59,7 +62,9 @@ namespace WebCore {
 
 class Exception;
 class RTCError;
+class RTCSessionDescription;
 
+struct RTCRtpHeaderExtensionCapability;
 struct RTCRtpParameters;
 struct RTCRtpSendParameters;
 struct RTCRtpTransceiverInit;
@@ -67,6 +72,9 @@ struct RTCRtpTransceiverInit;
 enum class RTCPriorityType : uint8_t;
 enum class RTCRtpTransceiverDirection;
 
+std::unique_ptr<webrtc::SessionDescriptionInterface> parseSessionDescription(const RTCSessionDescription&, webrtc::SdpParseError*);
+
+RTCRtpHeaderExtensionCapability toRTCRtpHeaderExtensionCapability(const webrtc::RtpHeaderExtensionCapability&);
 RTCRtpParameters toRTCRtpParameters(const webrtc::RtpParameters&);
 void updateRTCRtpSendParameters(const RTCRtpSendParameters&, webrtc::RtpParameters&, webrtc::MediaType);
 RTCRtpSendParameters toRTCRtpSendParameters(const webrtc::RtpParameters&, bool isAudio);
@@ -86,6 +94,8 @@ NODELETE webrtc::Priority fromRTCPriorityType(RTCPriorityType);
 
 enum class MediaStreamTrackHintValue : uint8_t;
 NODELETE webrtc::VideoTrackInterface::ContentHint toWebRTCContentHint(MediaStreamTrackHintValue);
+
+double linearAudioLevelFromRTP(uint8_t);
 
 inline String fromStdString(const std::string& value)
 {

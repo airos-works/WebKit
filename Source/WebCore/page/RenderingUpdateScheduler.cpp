@@ -33,8 +33,17 @@
 #include "Page.h"
 #include "Timer.h"
 #include <wtf/SystemTracing.h>
+#if USE(SUMMIT)
+#include <wtf/text/MakeString.h>
+#endif
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
+
+#if USE(SUMMIT)
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#endif
 
 namespace WebCore {
 
@@ -88,7 +97,40 @@ void RenderingUpdateScheduler::scheduleRenderingUpdate()
 
     if (!scheduleAnimation()) {
         LOG_WITH_STREAM(DisplayLink, stream << "RenderingUpdateScheduler::scheduleRenderingUpdate for interval " << protect(m_page)->preferredRenderingUpdateInterval() << " falling back to timer");
-        startTimer(protect(m_page)->preferredRenderingUpdateInterval());
+        Seconds delay = protect(m_page)->preferredRenderingUpdateInterval();
+#if USE(SUMMIT)
+        // Haiku has no display link, so every update comes from this timer.
+        // Counted from the request, the interval came on top of the time the
+        // page took to ask (requestAnimationFrame from inside its callback):
+        // a page asking 2 ms into its frame got a frame every 19 ms, 52 a
+        // second (WebGL Aquarium). Count it from the last update's start, as a
+        // display's refresh would; an update that is overdue runs at once.
+        // SUMMIT_REFRESH_FROM_REQUEST=1 returns to the old timing.
+        static const bool fromRequest = [] {
+            const char* value = getenv("SUMMIT_REFRESH_FROM_REQUEST");
+            return value && !strcmp(value, "1");
+        }();
+        // That interval is 15 ms, while the compositor composes on a grid of
+        // its own, 60 frames a second: a page whose animation frames change
+        // nothing (Lenis at rest, scripts that read scrollY) got 65 a second,
+        // at no particular point of the compositor's frames. Once the
+        // compositor has composed a frame, updates start just after its
+        // frames are due instead, one a frame. An update that changes the
+        // page waits for its composition as before (LayerTreeHost), so this
+        // changes their timing only when the compositor is ahead.
+        // SUMMIT_RENDERING_UPDATE_GRID=0 returns to the 15 ms timer.
+        static const bool onFrameGrid = [] {
+            const char* value = getenv("SUMMIT_RENDERING_UPDATE_GRID");
+            return !value || strcmp(value, "0");
+        }();
+        auto grid = !fromRequest && onFrameGrid ? m_page->chrome().client().compositorFrameGridHaiku() : std::nullopt;
+        // Throttled updates (half speed, say) keep their own interval.
+        if (grid && delay <= grid->second * 1.5)
+            delay = delayOnFrameGridHaiku(grid->first, grid->second);
+        else if (!fromRequest && m_lastRefreshHaiku)
+            delay = std::clamp(delay - (MonotonicTime::now() - m_lastRefreshHaiku), 0_s, delay);
+#endif
+        startTimer(delay);
     }
     
     protect(m_page)->didScheduleRenderingUpdate();
@@ -113,6 +155,39 @@ void RenderingUpdateScheduler::clearScheduled()
     m_refreshTimer = nullptr;
 }
 
+#if USE(SUMMIT)
+// The first start of a frame of the compositor's grid, a millisecond after
+// one is due (its scene has been taken by then), that is at least half a
+// period after the last update: one update a frame, and a timer that wakes a
+// little early or late does not make two. An update that is overdue runs at
+// once.
+Seconds RenderingUpdateScheduler::delayOnFrameGridHaiku(MonotonicTime frameDue, Seconds period) const
+{
+    static constexpr Seconds afterDue = 1_ms;
+    auto now = MonotonicTime::now();
+    auto earliest = m_lastRefreshHaiku ? m_lastRefreshHaiku + period / 2 : now;
+    auto frames = std::ceil((earliest - frameDue - afterDue) / period);
+    return std::max(0_s, frameDue + afterDue + period * frames - now);
+}
+
+String RenderingUpdateScheduler::describeHaiku() const
+{
+    if (!isScheduled())
+        return "idle"_s;
+    if (!m_refreshTimer)
+        return "pending through a display refresh monitor"_s;
+    if (!m_refreshTimer->isActive())
+        return "pending on a refresh timer that is not running"_s;
+    return makeString("refresh timer due in "_s, m_refreshTimer->nextFireInterval().milliseconds(), " ms"_s);
+}
+
+void RenderingUpdateScheduler::restartHaiku()
+{
+    clearScheduled();
+    triggerRenderingUpdate();
+}
+#endif
+
 DisplayRefreshMonitorFactory* RenderingUpdateScheduler::displayRefreshMonitorFactory() const
 {
     return m_page->chrome().client().displayRefreshMonitorFactory();
@@ -130,6 +205,9 @@ void RenderingUpdateScheduler::displayRefreshFired()
 
     tracePoint(TriggerRenderingUpdate);
 
+#if USE(SUMMIT)
+    m_lastRefreshHaiku = MonotonicTime::now();
+#endif
     clearScheduled();
     
     if (m_page->chrome().client().shouldTriggerRenderingUpdate(m_rescheduledRenderingUpdateCount)) {

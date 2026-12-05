@@ -216,6 +216,11 @@ std::optional<PlatformSocketType> accept(PlatformSocketType socket)
     return std::nullopt;
 }
 
+bool lastAcceptFailureIsTransient()
+{
+    return false;
+}
+
 std::optional<std::array<PlatformSocketType, 2>> createPair()
 {
     struct sockaddr_in address;

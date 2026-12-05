@@ -32,6 +32,7 @@
 #include <wtf/ThreadSpecific.h>
 #include <wtf/text/StringBuilder.h>
 #include <wtf/threads/BinarySemaphore.h>
+#include <cstdlib>
 
 namespace WTF {
 
@@ -66,6 +67,14 @@ void RunLoop::initializeMain()
     s_mainRunLoop = &RunLoop::currentSingleton();
 #if USE(GLIB_EVENT_LOOP) || USE(WINDOWS_EVENT_LOOP)
     s_mainRunLoop->drainDispatchMainQueue();
+#endif
+#if OS(HAIKU)
+    // Haiku runs pthread TLS destructors after the C++ static destructors.
+    // Release BHandlers while libbe's global token space is still alive.
+    std::atexit([] {
+        if (s_mainRunLoop)
+            s_mainRunLoop->stop();
+    });
 #endif
 }
 
@@ -203,6 +212,20 @@ void RunLoop::threadWillExit()
         Locker locker { m_nextIterationLock };
         m_nextIteration.clear();
     }
+#if OS(HAIKU)
+    if (this == s_mainRunLoop) {
+        stop();
+        // The process is exiting (Haiku runs the main thread's TLS
+        // destructors in exit()), but the IPC threads still run: a
+        // connection whose last reference they drop is destroyed through
+        // mainSingleton().dispatch(). Keep the stopped loop alive and named
+        // as the main one, so that such a dispatch is queued and dropped
+        // instead of following a null or freed pointer (a program on the
+        // legacy BWebView library crashed when it quit right after closing
+        // its pages).
+        ref();
+    }
+#endif
 }
 
 void RunLoop::registerTimer(TimerBase& timer)

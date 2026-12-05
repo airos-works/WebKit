@@ -1369,6 +1369,7 @@
 		4129C9AB1F59C573009D7403 /* ReadableStreamSource.h in Headers */ = {isa = PBXBuildFile; fileRef = 418C395B1C8F0A610051C8A3 /* ReadableStreamSource.h */; };
 		4129C9AF1F59CF5B009D7403 /* ReadableStreamToSharedBufferSink.h in Headers */ = {isa = PBXBuildFile; fileRef = 4129C9801F5861C7009D7403 /* ReadableStreamToSharedBufferSink.h */; };
 		412DE4B8219285C00075F3A7 /* RTCRtpCapabilities.h in Headers */ = {isa = PBXBuildFile; fileRef = 412DE4B6219285BF0075F3A7 /* RTCRtpCapabilities.h */; settings = {ATTRIBUTES = (Private, ); }; };
+		CA4BA539CEB448059AA20B44 /* RTCRtpHeaderExtensionCapability.h in Headers */ = {isa = PBXBuildFile; fileRef = 76121F8E06D7473B9D63CA70 /* RTCRtpHeaderExtensionCapability.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		412DEF1D23A9186600D840F6 /* MockAudioCaptureUnit.h in Headers */ = {isa = PBXBuildFile; fileRef = 0744ECEB1E0C4AE5000D0944 /* MockAudioCaptureUnit.h */; };
 		412DEF1F23A918A300D840F6 /* BaseAudioCaptureUnit.h in Headers */ = {isa = PBXBuildFile; fileRef = 4177F51E2382545E00C04486 /* BaseAudioCaptureUnit.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		412F59B6288ECFB3007BD290 /* CoreAudioCaptureUnit.h in Headers */ = {isa = PBXBuildFile; fileRef = 410AD2DE2822BBF6009C93C8 /* CoreAudioCaptureUnit.h */; settings = {ATTRIBUTES = (Private, ); }; };
@@ -11057,6 +11058,7 @@
 		4129C9871F58662D009D7403 /* ReadableStreamToSharedBufferSink.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = ReadableStreamToSharedBufferSink.cpp; sourceTree = "<group>"; };
 		412BA5FE218C651800365474 /* RTCPMuxPolicy.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = RTCPMuxPolicy.h; sourceTree = "<group>"; };
 		412DE4B6219285BF0075F3A7 /* RTCRtpCapabilities.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = RTCRtpCapabilities.h; sourceTree = "<group>"; };
+		76121F8E06D7473B9D63CA70 /* RTCRtpHeaderExtensionCapability.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = RTCRtpHeaderExtensionCapability.h; sourceTree = "<group>"; };
 		413015D51C7B570400091C6E /* FetchResponse.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = FetchResponse.cpp; sourceTree = "<group>"; };
 		413015D51C7B570400091C6F /* FetchBodySource.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = FetchBodySource.cpp; sourceTree = "<group>"; };
 		413015D61C7B570400091C6E /* FetchResponse.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = FetchResponse.h; sourceTree = "<group>"; };
@@ -11075,6 +11077,7 @@
 		4134D1762E8C3594009FAD31 /* StreamTeeUtilities.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = StreamTeeUtilities.h; sourceTree = "<group>"; };
 		4134D1772E8C3594009FAD31 /* StreamTeeUtilities.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = StreamTeeUtilities.cpp; sourceTree = "<group>"; };
 		41369E55218C76E300792E29 /* RTCRtpCapabilities.idl */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = RTCRtpCapabilities.idl; sourceTree = "<group>"; };
+		49A955A58CB84DACA144FA4A /* RTCRtpHeaderExtensionCapability.idl */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text; path = RTCRtpHeaderExtensionCapability.idl; sourceTree = "<group>"; };
 		4136C5762398E5B4002497D3 /* InternalsMapLike.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = InternalsMapLike.h; sourceTree = "<group>"; };
 		4136C5782398E5B5002497D3 /* InternalsMapLike.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = InternalsMapLike.cpp; sourceTree = "<group>"; };
 		4136C5792398E5B6002497D3 /* InternalsMapLike.idl */ = {isa = PBXFileReference; lastKnownFileType = text; path = InternalsMapLike.idl; sourceTree = "<group>"; };
@@ -24614,6 +24617,7 @@
 				4114FE2F25BEBD18009D9F20 /* RTCRtcpParameters.h */,
 				4114FE3125BEBD18009D9F20 /* RTCRtcpParameters.idl */,
 				41369E55218C76E300792E29 /* RTCRtpCapabilities.idl */,
+				49A955A58CB84DACA144FA4A /* RTCRtpHeaderExtensionCapability.idl */,
 				410E1FBE2F6984850042D68E /* RTCRtpCodec.h */,
 				410E1FBF2F6984850042D68E /* RTCRtpCodec.idl */,
 				41FCB75F214866FF0038ADC6 /* RTCRtpCodecParameters.h */,
@@ -24784,6 +24788,7 @@
 				412BA5FE218C651800365474 /* RTCPMuxPolicy.h */,
 				413CC11C25E7D98D00D59C4B /* RTCPriorityType.h */,
 				412DE4B6219285BF0075F3A7 /* RTCRtpCapabilities.h */,
+				76121F8E06D7473B9D63CA70 /* RTCRtpHeaderExtensionCapability.h */,
 				31EB54DD1E7DC74400C1623B /* RTCRtpTransceiverDirection.h */,
 				313591041E7DDC6000F30630 /* RTCSdpType.h */,
 				07221BAB17CF0AD400848E51 /* RTCSessionDescriptionDescriptor.cpp */,
@@ -49296,6 +49301,7 @@
 				413CC11D25E7D98E00D59C4B /* RTCPriorityType.h in Headers */,
 				4114FE3225BEBD19009D9F20 /* RTCRtcpParameters.h in Headers */,
 				412DE4B8219285C00075F3A7 /* RTCRtpCapabilities.h in Headers */,
+				CA4BA539CEB448059AA20B44 /* RTCRtpHeaderExtensionCapability.h in Headers */,
 				410E1FC12F698AB40042D68E /* RTCRtpCodec.h in Headers */,
 				5E2C43631BCEE32B0001E2BC /* RTCRtpReceiver.h in Headers */,
 				413C8B352552F27D00E65055 /* RTCRtpReceiverWithTransform.h in Headers */,

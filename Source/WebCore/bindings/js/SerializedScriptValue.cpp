@@ -926,9 +926,16 @@ private:
 
         code = SerializationReturnCode::DataCloneError;
     }
-    void dumpRTCEncodedAudioFrame(JSObject* obj)
+    void dumpRTCEncodedAudioFrame(JSObject* obj, SerializationReturnCode& code)
     {
         Ref frame = downcast<JSRTCEncodedAudioFrame>(obj)->wrapped();
+
+        // Encoded frames are not storable, and a frame that was written to its
+        // transform or whose data buffer is detached has no data to clone.
+        if (m_forStorage == SerializationForStorage::Yes || frame->isDetached()) {
+            code = SerializationReturnCode::DataCloneError;
+            return;
+        }
 
         auto index = m_serializedRTCEncodedAudioFrames.find(frame.ptr());
         if (index == notFound) {
@@ -939,9 +946,16 @@ private:
         write(RTCEncodedAudioFrameTag);
         write(static_cast<uint32_t>(index));
     }
-    void dumpRTCEncodedVideoFrame(JSObject* obj)
+    void dumpRTCEncodedVideoFrame(JSObject* obj, SerializationReturnCode& code)
     {
         Ref frame = downcast<JSRTCEncodedVideoFrame>(obj)->wrapped();
+
+        // Encoded frames are not storable, and a frame that was written to its
+        // transform or whose data buffer is detached has no data to clone.
+        if (m_forStorage == SerializationForStorage::Yes || frame->isDetached()) {
+            code = SerializationReturnCode::DataCloneError;
+            return;
+        }
 
         auto index = m_serializedRTCEncodedVideoFrames.find(frame.ptr());
         if (index == notFound) {
@@ -1282,11 +1296,11 @@ public:
             return true;
         }
         if (obj->inherits<JSRTCEncodedAudioFrame>()) {
-            dumpRTCEncodedAudioFrame(obj);
+            dumpRTCEncodedAudioFrame(obj, code);
             return true;
         }
         if (obj->inherits<JSRTCEncodedVideoFrame>()) {
-            dumpRTCEncodedVideoFrame(obj);
+            dumpRTCEncodedVideoFrame(obj, code);
             return true;
         }
 #endif
@@ -4350,6 +4364,27 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
         return Exception { ExceptionCode::DataCloneError };
 #endif
 
+#if ENABLE(WEB_RTC)
+    // A getter that ran after a frame was serialized may have written the frame
+    // to its transform or detached its data. The frames are copied before the
+    // transfer list is applied, so that the copy of a frame whose own buffer is
+    // transferred still gets the data.
+    for (auto& frame : serializedRTCEncodedAudioFrames) {
+        if (frame->isDetached())
+            return Exception { ExceptionCode::DataCloneError };
+    }
+    for (auto& frame : serializedRTCEncodedVideoFrames) {
+        if (frame->isDetached())
+            return Exception { ExceptionCode::DataCloneError };
+    }
+    auto serializedRTCEncodedAudioFrameStorages = map(serializedRTCEncodedAudioFrames, [](auto& frame) -> Ref<RTCRtpTransformableFrame> {
+        return frame->serialize();
+    });
+    auto serializedRTCEncodedVideoFrameStorages = map(serializedRTCEncodedVideoFrames, [](auto& frame) -> Ref<RTCRtpTransformableFrame> {
+        return frame->serialize();
+    });
+#endif
+
     auto arrayBufferContentsArray = transferArrayBuffers(vm, arrayBuffers);
     if (arrayBufferContentsArray.hasException())
         return arrayBufferContentsArray.releaseException();
@@ -4367,12 +4402,6 @@ ExceptionOr<Ref<SerializedScriptValue>> SerializedScriptValue::create(JSGlobalOb
     Vector<std::unique_ptr<DetachedRTCDataChannel>> detachedRTCDataChannels;
     for (auto& channel : dataChannels)
         detachedRTCDataChannels.append(channel->detach());
-    auto serializedRTCEncodedAudioFrameStorages = map(serializedRTCEncodedAudioFrames, [](auto& frame) -> Ref<RTCRtpTransformableFrame> {
-        return frame->serialize();
-    });
-    auto serializedRTCEncodedVideoFrameStorages = map(serializedRTCEncodedVideoFrames, [](auto& frame) -> Ref<RTCRtpTransformableFrame> {
-        return frame->serialize();
-    });
 #endif
     for (auto& readableStream : readableStreams) {
         auto detachedOrException = readableStream->runTransferSteps(downcast<JSDOMGlobalObject>(lexicalGlobalObject));

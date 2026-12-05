@@ -99,6 +99,7 @@ static inline bool isMoveEventType(const AtomString& eventType)
     auto& eventNames = WebCore::eventNames();
     return eventType == eventNames.mousemoveEvent
         || eventType == eventNames.pointermoveEvent
+        || eventType == eventNames.pointerrawupdateEvent
         || eventType == eventNames.touchmoveEvent;
 }
 

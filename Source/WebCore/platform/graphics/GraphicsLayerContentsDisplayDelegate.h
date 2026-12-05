@@ -30,6 +30,7 @@
 #include <WebCore/PlatformLayerIdentifier.h>
 #include <optional>
 #include <wtf/Forward.h>
+#include <wtf/Lock.h>
 #include <wtf/ThreadSafeRefCounted.h>
 
 #if !USE(CA) && !USE(COORDINATED_GRAPHICS)
@@ -78,7 +79,12 @@ public:
     virtual std::unique_ptr<CoordinatedPlatformLayerBuffer> takeDisplayBuffer();
 #if USE(SKIA)
     void setThreadSafeGrContext(const sk_sp<GrContextThreadSafeProxy>&);
+#if USE(SUMMIT)
+    // Also read on WebGL's thread (#405).
+    sk_sp<GrContextThreadSafeProxy> threadSafeGrContext() const;
+#else
     const sk_sp<GrContextThreadSafeProxy>& threadSafeGrContext() const;
+#endif
 #endif
 
 #else
@@ -88,6 +94,9 @@ public:
 #if USE(COORDINATED_GRAPHICS) && USE(SKIA)
 protected:
     sk_sp<GrContextThreadSafeProxy> m_threadSafeGrContext;
+#if USE(SUMMIT)
+    mutable Lock m_threadSafeGrContextLock;
+#endif
 #endif
 };
 

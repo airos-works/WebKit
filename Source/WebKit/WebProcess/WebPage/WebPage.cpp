@@ -163,6 +163,7 @@
 #include "WebProgressTrackerClient.h"
 #include "WebRemoteFrameClient.h"
 #include "WebScreenOrientationManager.h"
+#include "WebSensorProvider.h"
 #include "WebServiceWorkerProvider.h"
 #include "WebSocketProvider.h"
 #include "WebSpeechRecognitionProvider.h"
@@ -337,6 +338,7 @@
 #include <WebCore/RunJavaScriptParameters.h>
 #include <WebCore/SWClientConnection.h>
 #include <WebCore/ScriptController.h>
+#include <WebCore/SensorController.h>
 #include <WebCore/ScriptDisallowedScope.h>
 #include <WebCore/ScriptExecutionContext.h>
 #include <WebCore/SecurityPolicy.h>
@@ -520,7 +522,7 @@
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #endif
 
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
 #include "WebExtensionControllerProxy.h"
 #endif
 
@@ -542,6 +544,10 @@
 
 #if __has_include(<WebKitAdditions/WebPreferencesDefaultValuesAdditions.h>)
 #include <WebKitAdditions/WebPreferencesDefaultValuesAdditions.h>
+#endif
+
+#if USE(SUMMIT)
+#include "StartupTraceHaiku.h"
 #endif
 
 namespace WebKit {
@@ -876,7 +882,7 @@ WebPage::WebPage(PageIdentifier pageID, WebPageCreationParameters&& parameters)
     pageConfiguration.deviceOrientationUpdateProvider = WebDeviceOrientationUpdateProvider::create(*this);
 #endif
 
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
     if (parameters.webExtensionControllerParameters)
         lazyInitialize(m_webExtensionController, WebExtensionControllerProxy::getOrCreate(parameters.webExtensionControllerParameters.value(), this));
 #endif
@@ -959,6 +965,9 @@ WebPage::WebPage(PageIdentifier pageID, WebPageCreationParameters&& parameters)
 
     Ref page = Page::create(WTF::move(pageConfiguration));
     m_page = page.copyRef();
+#if ENABLE(GENERIC_SENSORS)
+    SensorController::provideTo(page.get(), WebSensorProvider::create(*this));
+#endif
     m_mainFrameOpenerURL = parameters.mainFrameOpenerURL;
 
     updateAfterDrawingAreaCreation(parameters);
@@ -2223,8 +2232,26 @@ void WebPage::platformDidSelectAll()
 #endif // !PLATFORM(IOS_FAMILY)
 
 #if !PLATFORM(COCOA)
-std::pair<URL, WebCore::DidFilterLinkDecoration> WebPage::applyLinkDecorationFilteringWithResult(const URL& url, WebCore::LinkDecorationFilteringTrigger)
+std::pair<URL, WebCore::DidFilterLinkDecoration> WebPage::applyLinkDecorationFilteringWithResult(const URL& url, [[maybe_unused]] WebCore::LinkDecorationFilteringTrigger trigger)
 {
+#if USE(SUMMIT)
+    // Link tracking protection (Summit #141), as Safari's in private windows:
+    // navigations of private pages lose the click identifiers that ad and
+    // mail services add to links to follow a person from site to site.
+    // FrameLoader asks for every frame's main resource; the list is small
+    // and only of parameters that identify a click, never ones a site needs.
+    if (trigger == WebCore::LinkDecorationFilteringTrigger::Navigation && sessionID().isEphemeral()
+        && url.protocolIsInHTTPFamily() && url.hasQuery()) {
+        static NeverDestroyed<HashSet<String>> trackingParameters(std::initializer_list<String> {
+            "fbclid"_s, "gclid"_s, "dclid"_s, "gbraid"_s, "wbraid"_s, "msclkid"_s, "mc_eid"_s, "igshid"_s,
+            "twclid"_s, "yclid"_s, "_hsenc"_s, "_hsmi"_s, "oly_enc_id"_s, "oly_anon_id"_s, "__s"_s,
+            "vero_id"_s, "wickedid"_s, "ttclid"_s, "li_fat_id"_s, "s_cid"_s, "mkt_tok"_s,
+        });
+        auto filtered = url;
+        if (!removeQueryParameters(filtered, trackingParameters.get()).isEmpty())
+            return { WTF::move(filtered), WebCore::DidFilterLinkDecoration::Yes };
+    }
+#endif
     return { url, WebCore::DidFilterLinkDecoration::No };
 }
 
@@ -2660,6 +2687,9 @@ void WebPage::tryClose(CompletionHandler<void(bool)>&& completionHandler)
         completionHandler(false);
         return;
     }
+#if PLATFORM(HAIKU)
+    SUMMIT_QUIT_TRACE("TryClose received");
+#endif
     completionHandler(coreFrame->loader().shouldClose());
 }
 
@@ -3190,10 +3220,77 @@ WebPage* WebPage::fromCorePage(Page& page)
     return client.isEmptyChromeClient() ? nullptr : downcast<WebChromeClient>(client).page();
 }
 
+#if OS(ANDROID) && USE(SUMMIT)
+// Folding or unfolding, turning the phone and resizing the window lay the page
+// out at another width and fit it again (viewportPropertiesDidChange, which
+// puts the view at the top of the page). As in Chrome, the reader stays where
+// they were: the element at the top of the view, and how far into it the view
+// started, are where the view starts after the relayout. Elements out of the
+// flow (fixed headers) are passed over for one lower down.
+struct ResizeAnchorHaiku {
+    RefPtr<Element> element;
+    float fraction { 0 };
+};
+
+static ResizeAnchorHaiku captureResizeAnchorHaiku(LocalFrame& frame, const IntSize& viewSize)
+{
+    RefPtr frameView = frame.view();
+    if (!frameView || viewSize.isEmpty() || frameView->scrollPosition().y() <= 0)
+        return { };
+    for (float heightFraction : { 0.02f, 0.25f, 0.5f }) {
+        IntPoint point(viewSize.width() / 2, std::lround(viewSize.height() * heightFraction));
+        auto result = frame.eventHandler().hitTestResultAtPoint(frameView->rootViewToContents(point), {
+            HitTestRequest::Type::ReadOnly,
+            HitTestRequest::Type::Active,
+            HitTestRequest::Type::DisallowUserAgentShadowContent,
+        });
+        RefPtr element = result.innerNonSharedElement();
+        bool outOfFlow = false;
+        for (RefPtr ancestor = element; ancestor; ancestor = ancestor->parentElement()) {
+            if (auto* renderer = ancestor->renderer(); renderer && (renderer->isOutOfFlowPositioned() || renderer->isStickilyPositioned())) {
+                outOfFlow = true;
+                break;
+            }
+        }
+        while (element && (!element->renderer() || element->boundingBoxInRootViewCoordinates().height() <= 0))
+            element = element->parentElement();
+        if (!element || outOfFlow)
+            continue;
+        // The view's top is this far into the element, in its heights
+        // (negative when the element starts below the top).
+        auto box = element->boundingBoxInRootViewCoordinates();
+        return { WTF::move(element), static_cast<float>(-box.y()) / box.height() };
+    }
+    return { };
+}
+
+static void restoreResizeAnchorHaiku(LocalFrame& frame, const ResizeAnchorHaiku& anchor)
+{
+    RefPtr frameView = frame.view();
+    if (!frameView || !anchor.element || !anchor.element->isConnected())
+        return;
+    if (RefPtr document = frame.document())
+        document->updateLayoutIgnorePendingStylesheets();
+    // In the view's pixels: where the element is now, plus the part of it
+    // that was above the view's top, from the current scroll position.
+    auto box = anchor.element->boundingBoxInRootViewCoordinates();
+    int top = frameView->scrollPosition().y() + box.y() + std::lround(anchor.fraction * box.height());
+    frameView->setScrollPosition(IntPoint(frameView->scrollPosition().x(), std::max(0, top)));
+}
+#endif
+
 void WebPage::setSize(const WebCore::IntSize& viewSize)
 {
     if (m_viewSize == viewSize)
         return;
+
+#if OS(ANDROID) && USE(SUMMIT)
+    ResizeAnchorHaiku resizeAnchor;
+    if (m_useFixedLayout) {
+        if (RefPtr frame = localMainFrame())
+            resizeAnchor = captureResizeAnchorHaiku(*frame, m_viewSize);
+    }
+#endif
 
     m_viewSize = viewSize;
     RefPtr view = protect(protect(corePage())->mainFrame())->virtualView();
@@ -3204,6 +3301,16 @@ void WebPage::setSize(const WebCore::IntSize& viewSize)
 
     view->resize(viewSize);
     protect(drawingArea())->setNeedsDisplay();
+
+#if OS(ANDROID) && USE(SUMMIT)
+    // A phone turned or a foldable opened: the page's layout width and scale
+    // follow its viewport tag again (viewportPropertiesDidChange).
+    if (m_useFixedLayout) {
+        viewportPropertiesDidChange(m_page->viewportArguments());
+        if (RefPtr frame = localMainFrame())
+            restoreResizeAnchorHaiku(*frame, resizeAnchor);
+    }
+#endif
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
     cacheAXSize(m_viewSize);
@@ -3225,6 +3332,15 @@ void WebPage::drawRect(GraphicsContext& graphicsContext, const IntRect& rect)
 
     protect(m_mainFrame->coreLocalFrame()->view())->paint(graphicsContext, rect);
 
+#if USE(SUMMIT)
+    // Only pages painted without a layer tree come here: the inspector's
+    // highlight is drawn over them, as its page overlay would be.
+    if (m_page->inspectorController().enabled() && m_page->inspectorController().shouldShowOverlay()) {
+        graphicsContext.beginTransparencyLayer(1);
+        m_page->inspectorController().drawHighlight(graphicsContext);
+        graphicsContext.endTransparencyLayer();
+    }
+#endif
 #if PLATFORM(GTK) || PLATFORM(WIN) || PLATFORM(PLAYSTATION) || PLATFORM(WPE)
     if (!m_page->settings().acceleratedCompositingEnabled() && m_page->inspectorController().enabled() && m_page->inspectorController().shouldShowOverlay()) {
         graphicsContext.beginTransparencyLayer(1);
@@ -3379,9 +3495,17 @@ void WebPage::didScalePageInViewCoordinates(double scale, const IntPoint& origin
     RefPtr frameView = localMainFrameView();
     if (!frameView)
         return;
+#if OS(ANDROID) && USE(SUMMIT)
+    // Pinch zoom: the page's point under the fingers stays under them. The
+    // scroll position is in the scaled page's pixels, as the view's point.
+    double scaleRatio = scale / pageScaleFactor();
+    auto anchor = frameView->scrollPosition() + toIntSize(origin);
+    IntPoint adjustedOrigin(std::lround(anchor.x() * scaleRatio) - origin.x(), std::lround(anchor.y() * scaleRatio) - origin.y());
+#else
     auto adjustedOrigin = frameView->rootViewToContents(-origin);
     double scaleRatio = scale / pageScaleFactor();
     adjustedOrigin.scale(scaleRatio);
+#endif
 
     didScalePage(scale, adjustedOrigin);
 }
@@ -3530,6 +3654,10 @@ void WebPage::setUseFixedLayout(bool fixed)
     view->setUseFixedLayout(fixed);
     if (!fixed)
         setFixedLayoutSize(IntSize());
+#if OS(ANDROID) && USE(SUMMIT)
+    else
+        viewportPropertiesDidChange(m_page->viewportArguments());
+#endif
 
     send(Messages::WebPageProxy::UseFixedLayoutDidChange(fixed));
 }
@@ -3656,7 +3784,14 @@ void WebPage::viewportPropertiesDidChange(const ViewportArguments& viewportArgum
         int minimumLayoutFallbackWidth = std::max<int>(settings.layoutFallbackWidth(), m_viewSize.width());
         ViewportAttributes attr = computeViewportAttributes(viewportArguments, minimumLayoutFallbackWidth, deviceWidth, deviceHeight, 1, m_viewSize);
         setFixedLayoutSize(roundedIntSize(attr.layoutSize));
+#if OS(ANDROID) && USE(SUMMIT)
+        // With the page's scale, as pinch zoom, rather than the view's, which
+        // would lower devicePixelRatio (and with it the images srcset picks
+        // and canvases' resolution), as Chrome and Safari do not.
+        scalePage(deviceWidth / attr.layoutSize.width(), IntPoint());
+#else
         scaleView(deviceWidth / attr.layoutSize.width());
+#endif
     }
 #else
     UNUSED_PARAM(viewportArguments);
@@ -4184,6 +4319,12 @@ void WebPage::pageDidScroll()
 
 void WebPage::pageStoppedScrolling()
 {
+#if PLATFORM(HAIKU) || (USE(SUMMIT) && USE(ATSPI))
+    // Where a screen reader's nodes are on the screen changed (summit#315:
+    // Android's touch exploration finds them by their bounds).
+    if (m_accessibilityBridgeHaiku)
+        accessibilityChangedHaiku(0, AccessibilityChangeHaiku::Tree);
+#endif
     // Maintain the current history item's scroll position up-to-date.
     if (RefPtr frame = m_mainFrame->coreLocalFrame())
         frame->loader().history().saveScrollPositionAndViewStateToItem(protect(frame->loader().history().currentItem()).get());
@@ -5021,6 +5162,9 @@ void WebPage::connectInspector(Inspector::FrontendChannel::ConnectionType connec
 void WebPage::disconnectInspector()
 {
     ensureInspectorTarget()->disconnect();
+#if PLATFORM(HAIKU) || (USE(SUMMIT) && USE(ATSPI))
+    accessibilityAfterInspectorHaiku();
+#endif
 }
 
 void WebPage::sendMessageToTargetBackend(const String& message)
@@ -5331,7 +5475,17 @@ void WebPage::setUserAgent(String&& userAgent)
 
 void WebPage::setHasCustomUserAgent(bool hasCustomUserAgent)
 {
+#if PLATFORM(HAIKU)
+    if (m_hasCustomUserAgent == hasCustomUserAgent)
+        return;
+#endif
     m_hasCustomUserAgent = hasCustomUserAgent;
+#if USE(SUMMIT)
+    // Explicitly choosing the same string as the default still disables site
+    // quirks; invalidate Navigator's cached user agent when only this bit changes.
+    if (RefPtr page = m_page)
+        page->userAgentChanged();
+#endif
 }
 
 void WebPage::suspendActiveDOMObjectsAndAnimations()
@@ -5790,7 +5944,7 @@ void WebPage::updateSettings(const WebPreferencesStore& store, Settings& setting
 {
     updateSettingsGenerated(store, settings);
 
-#if !PLATFORM(GTK) && !PLATFORM(WIN) && !PLATFORM(PLAYSTATION) && !PLATFORM(WPE)
+#if !PLATFORM(GTK) && !PLATFORM(WIN) && !PLATFORM(PLAYSTATION) && !PLATFORM(WPE) && !USE(SUMMIT)
     if (!settings.acceleratedCompositingEnabled()) {
         RELEASE_LOG(Layers, "updateSettings: acceleratedCompositingEnabled setting was false. WebKit cannot function in this mode; changing setting to true");
         settings.setAcceleratedCompositingEnabled(true);
@@ -6021,10 +6175,11 @@ void WebPage::didUpdateRendering(OptionSet<DidUpdateRenderingFlags> flags)
 #endif
     }
 
-    if (flags & DidUpdateRenderingFlags::NotifyUIProcess) {
-        if (m_didUpdateRenderingAfterCommittingLoad)
-            return;
-
+    // Only the notification is once per load: returning here skipped
+    // Page::didUpdateRendering() after the first update of every load, so a
+    // same-document view transition never suppressed rendering during its
+    // update callback (paint-holding-in-iframe, #182).
+    if ((flags & DidUpdateRenderingFlags::NotifyUIProcess) && !m_didUpdateRenderingAfterCommittingLoad) {
         m_didUpdateRenderingAfterCommittingLoad = true;
         send(Messages::WebPageProxy::DidUpdateRenderingAfterCommittingLoad());
     }
@@ -8277,6 +8432,13 @@ void WebPage::didChangeSelection(LocalFrame& frame)
 {
     didChangeSelectionOrOverflowScrollPosition();
 
+#if PLATFORM(HAIKU) || (USE(SUMMIT) && USE(ATSPI))
+    // air/OS's screen reader follows the caret (summit#226); WebCore tells
+    // only the Cocoa and ATSPI ports' accessibility when it moves.
+    if (m_accessibilityBridgeHaiku)
+        accessibilityChangedHaiku(0, AccessibilityChangeHaiku::Caret);
+#endif
+
     if (m_userIsInteracting && frame.selection().isRange())
         m_userInteractionsSincePageTransition.add(UserInteractionFlag::SelectedRange);
 
@@ -8896,6 +9058,13 @@ void WebPage::didCommitLoad(WebFrame* frame)
     dismissVolumetricScenesForDetachedElements();
 #endif
 
+#if OS(HAIKU)
+    // The process priority depends on whether this is an extension page,
+    // which is only known once its main frame has a URL.
+    if (frame->isMainFrame())
+        WebProcess::singleton().pageActivityStateDidChange(m_identifier, WebCore::ActivityState::IsVisible);
+#endif
+
     if (frame->isMainFrame())
         m_textManipulationIncludesSubframes = false;
     else if (m_textManipulationIncludesSubframes)
@@ -8958,6 +9127,15 @@ void WebPage::didCommitLoad(WebFrame* frame)
         if (page && page->pageScaleFactor() != 1)
             scalePage(1, IntPoint());
     }
+
+#if OS(ANDROID) && USE(SUMMIT)
+    // WebCore tells of a page's viewport only when it differs from the last
+    // one: a page without a viewport tag in a new web page would keep the
+    // view's width. Each main frame load lays out afresh, after
+    // the page's scale went back to 1 above.
+    if (frame->isMainFrame() && m_useFixedLayout)
+        viewportPropertiesDidChange(m_page->viewportArguments());
+#endif
 
     // This timer can race with loading and clobber the scroll position saved on the current history item.
     m_pageScrolledHysteresis.cancel();
@@ -9480,6 +9658,12 @@ void WebPage::didChangeScrollOffsetForFrame(LocalFrame& frame)
         return;
 
     updateMainFrameScrollOffsetPinning();
+#if USE(SUMMIT) && OS(ANDROID)
+    // With composited scrolling WebChromeClient::scroll() never runs, so the
+    // UI process never heard of the page scrolling: Summit for Android hides
+    // its toolbars as the page scrolls down, as Chrome and Firefox do.
+    pageDidScroll();
+#endif
 }
 
 void WebPage::postMessage(const String& messageName, API::Object* messageBody)

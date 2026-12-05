@@ -26,10 +26,16 @@
 #include "config.h"
 #include "CaretPosition.h"
 
+#include "ContainerNodeInlines.h"
 #include "DOMRect.h"
+#include "Document.h"
+#include "HTMLTextFormControlElement.h"
 #include "Range.h"
+#include "RenderElement.h"
 #include "ScriptWrappableInlines.h"
 #include "SimpleRange.h"
+#include "TextControlInnerElements.h"
+#include "VisiblePosition.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -46,6 +52,16 @@ RefPtr<DOMRect> CaretPosition::getClientRect()
 {
     if (!m_offsetNode)
         return nullptr;
+
+    if (RefPtr control = dynamicDowncast<HTMLTextFormControlElement>(m_offsetNode)) {
+        control->document().updateLayout();
+        CheckedPtr renderer = control->renderer();
+        if (!renderer || !control->innerTextElement() || m_offset > control->value()->length())
+            return nullptr;
+        FloatRect rect = control->visiblePositionForIndex(m_offset).absoluteCaretBounds();
+        control->document().convertAbsoluteToClientRect(rect, renderer->style());
+        return DOMRect::create(rect);
+    }
 
     return Range::boundingClientRect(SimpleRange { BoundaryPoint { *m_offsetNode, m_offset }, BoundaryPoint { *m_offsetNode, m_offset } });
 }

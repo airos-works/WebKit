@@ -56,6 +56,21 @@ DragData::DragData(const IntPoint& clientPosition, const IntPoint& globalPositio
 }
 #endif
 
+#if PLATFORM(HAIKU)
+DragData::DragData(const IntPoint& clientPosition, const IntPoint& globalPosition, const Vector<String>& fileNames, const PasteboardCustomData& data, OptionSet<DragOperation> sourceOperationMask, OptionSet<DragApplicationFlags> flags, OptionSet<DragDestinationAction> destinationActionMask, std::optional<PageIdentifier> pageID)
+    : m_clientPosition(clientPosition)
+    , m_globalPosition(globalPosition)
+    , m_platformDragData(nullptr)
+    , m_draggingSourceOperationMask(sourceOperationMask)
+    , m_applicationFlags(flags)
+    , m_fileNames(fileNames)
+    , m_dragDestinationActionMask(destinationActionMask)
+    , m_pageID(pageID)
+    , m_haikuData(data)
+{
+}
+#endif
+
 std::unique_ptr<PasteboardContext> DragData::createPasteboardContext() const
 {
     return PagePasteboardContext::create(std::optional<PageIdentifier> { m_pageID });
@@ -64,6 +79,10 @@ std::unique_ptr<PasteboardContext> DragData::createPasteboardContext() const
 void DragData::disallowFileAccess()
 {
     m_fileNames = { };
+#if PLATFORM(HAIKU)
+    for (auto type : { "image/png"_s, "image/jpeg"_s, "image/gif"_s, "image/webp"_s })
+        m_haikuData.clear(type);
+#endif
     m_disallowFileAccess = true;
 }
 

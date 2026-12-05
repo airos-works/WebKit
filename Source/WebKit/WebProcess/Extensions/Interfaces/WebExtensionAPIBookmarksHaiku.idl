@@ -1,0 +1,44 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.bookmarks, answered by the host browser's own bookmarks:
+// https://developer.chrome.com/docs/extensions/reference/api/bookmarks
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIBookmarksHaiku {
+
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumFolderType] readonly attribute any FolderType;
+    [Platform=SUMMIT, ImplementedAs=enumBookmarkTreeNodeUnmodifiable] readonly attribute any BookmarkTreeNodeUnmodifiable;
+    [Platform=SUMMIT, ImplementedAs=enumBookmarkTreeNodeType] readonly attribute any BookmarkTreeNodeType;
+    [Platform=SUMMIT, ImplementedAs=constantRootNodeId] readonly attribute DOMString ROOT_NODE_ID;
+    [Platform=SUMMIT, ImplementedAs=constantMaxWriteOperationsPerHour] readonly attribute double MAX_WRITE_OPERATIONS_PER_HOUR;
+    [Platform=SUMMIT, ImplementedAs=constantMaxSustainedWriteOperationsPerMinute] readonly attribute double MAX_SUSTAINED_WRITE_OPERATIONS_PER_MINUTE;
+
+    [RaisesStringException] void get([Serialization=JSON, ValuesAllowed] any idOrIdList, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getChildren(DOMString id, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getRecent(double numberOfItems, [Optional, CallbackHandler] function callback);
+    void getTree([Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getSubTree(DOMString id, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void search([Serialization=JSON, ValuesAllowed] any query, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void create([JSONValue] any bookmark, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void move(DOMString id, [JSONValue] any destination, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void update(DOMString id, [JSONValue] any changes, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void remove(DOMString id, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeTree(DOMString id, [Optional, CallbackHandler] function callback);
+
+    readonly attribute WebExtensionAPIEvent onCreated;
+    readonly attribute WebExtensionAPIEvent onRemoved;
+    readonly attribute WebExtensionAPIEvent onChanged;
+    readonly attribute WebExtensionAPIEvent onMoved;
+    // Chrome's; Summit's own bookmark import fires the import pair.
+    readonly attribute WebExtensionAPIEvent onChildrenReordered;
+    readonly attribute WebExtensionAPIEvent onImportBegan;
+    readonly attribute WebExtensionAPIEvent onImportEnded;
+
+};

@@ -1,0 +1,8 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+[Conditional=WEBUSB, Exposed=Window, SecureContext, ActiveDOMObject]
+interface USB : EventTarget {
+    attribute EventHandler onconnect;
+    attribute EventHandler ondisconnect;
+    Promise<sequence<USBDevice>> getDevices();
+    Promise<USBDevice> requestDevice(USBDeviceRequestOptions options);
+  };

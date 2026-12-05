@@ -1,0 +1,19 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.system (Summit #394): cpu, memory, storage and display, each with its
+// own permission (system.cpu, ...).
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    UseCPPAPI,
+] interface WebExtensionAPISystem {
+
+    [Dynamic] readonly attribute WebExtensionAPISystemInfoHaiku cpu;
+    [Dynamic] readonly attribute WebExtensionAPISystemInfoHaiku memory;
+    [Dynamic] readonly attribute WebExtensionAPISystemStorage storage;
+    [Dynamic] readonly attribute WebExtensionAPISystemDisplay display;
+
+};

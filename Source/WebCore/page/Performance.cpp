@@ -177,6 +177,16 @@ ReducedResolutionSeconds Performance::reduceTimeResolution(Seconds seconds)
     return ReducedResolutionSeconds::reduce(seconds, timePrecision);
 }
 
+#if USE(SUMMIT)
+// A coarser resolution for the whole process (a Tor session's, 100 ms).
+// For WebKit, which has no Performance.h: declared where it is called.
+WEBCORE_EXPORT void setPerformanceTimePrecisionHaiku(Seconds);
+void setPerformanceTimePrecisionHaiku(Seconds precision)
+{
+    timePrecision = std::max(timePrecision, precision);
+}
+#endif
+
 void Performance::allowHighPrecisionTime()
 {
     timePrecision = Seconds::highTimePrecision();
@@ -370,10 +380,11 @@ void Performance::processEventEntry(const PerformanceEventTimingCandidate& candi
         return;
 
     auto entry = PerformanceEventTiming::create(candidate);
-    if (candidate.duration > defaultDurationCutoffBeforeRounding)
+    bool isInEntryBuffer = candidate.duration > defaultDurationCutoffBeforeRounding;
+    if (isInEntryBuffer)
         addToEntryBuffer(entry);
 
-    queueEntry(entry);
+    queueEntry(entry, candidate.heldDurationUpdate, isInEntryBuffer);
 }
 
 void Performance::clearResourceTimings()
@@ -632,12 +643,21 @@ void Performance::unregisterPerformanceObserver(PerformanceObserver& observer)
     m_observers.remove(observer);
 }
 
-void Performance::queueEntry(PerformanceEntry& entry)
+void Performance::queueEntry(PerformanceEntry& entry, uint32_t heldDurationUpdate, bool isInEntryBuffer)
 {
     bool shouldScheduleTask = false;
     for (auto& observer : m_observers) {
         bool isObserverInterested = observer->typeFilter().contains(entry.performanceEntryType());
         if (entry.performanceEntryType() == PerformanceEntry::Type::Event && entry.duration() < observer->durationThreshold().milliseconds())
+            isObserverInterested = false;
+
+        // A pointerdown entry waits for the pointer's release (and a keydown
+        // entry for its keyup) to learn its interaction ID, which can be many
+        // frames after the rendering update that set its duration. Treat it
+        // as queued at that update: an observer registered later gets it only
+        // the way it gets any other earlier event, as a buffered entry
+        // (Summit #261, WPT event-timing/buffered-and-duration-threshold.html).
+        if (isObserverInterested && heldDurationUpdate && !observer->shouldReceiveHeldEventEntry(heldDurationUpdate, isInEntryBuffer))
             isObserverInterested = false;
 
         if (entry.performanceEntryType() == PerformanceEntry::Type::Navigation && observer->hasNavigationTiming())

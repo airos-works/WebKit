@@ -33,6 +33,7 @@
 #include "NodeDocument.h"
 #include "RemoteDOMWindow.h"
 #include "SecurityOrigin.h"
+#include "SecurityOriginPolicy.h"
 #include <JavaScriptCore/TopExceptionScope.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
@@ -124,6 +125,14 @@ static inline bool canAccessFrame(JSC::JSGlobalObject* lexicalGlobalObject, Fram
     return canAccess;
 }
 
+#if USE(SUMMIT)
+static inline SecurityOrigin* securityOriginWithoutProtecting(const Document& document)
+{
+    SUPPRESS_UNCOUNTED_LOCAL auto* policy = document.securityOriginPolicy();
+    return policy ? &policy->origin() : nullptr;
+}
+#endif
+
 static inline bool canAccessDocument(JSC::JSGlobalObject* lexicalGlobalObject, Document* targetDocument, SecurityReportingOption reportingOption)
 {
     if (!targetDocument)
@@ -132,6 +141,25 @@ static inline bool canAccessDocument(JSC::JSGlobalObject* lexicalGlobalObject, D
     if (auto* templateHost = targetDocument->templateDocumentHost())
         targetDocument = templateHost;
 
+#if USE(SUMMIT)
+    // Every property read on a window (an isolated world's, a frame's) asks
+    // this, and nearly always the answer is yes. Make the same origin check
+    // first with nothing protected: it runs no script and reports nothing,
+    // so nothing can go away under it. Each protect() here was an atomic
+    // reference count (origins and their policies), and the target window
+    // is only needed for the message of a denial (#293). Denials, and
+    // documents without an origin, take the path below unchanged.
+    {
+        SUPPRESS_UNCOUNTED_LOCAL auto* activeDocument = activeDOMWindow(*lexicalGlobalObject).document();
+        SUPPRESS_UNCOUNTED_LOCAL auto* activeOrigin = activeDocument ? securityOriginWithoutProtecting(*activeDocument) : nullptr;
+        SUPPRESS_UNCOUNTED_LOCAL auto* targetOrigin = securityOriginWithoutProtecting(*targetDocument);
+        if (activeOrigin && targetOrigin && isPlatformObjectSameOrigin(*activeOrigin, activeDocument->agentClusterIdentifier(), *targetOrigin, targetDocument->agentClusterIdentifier())) {
+            ASSERT(hasSameAgentClusterAsActiveDocument(*lexicalGlobalObject, *targetDocument));
+            return true;
+        }
+    }
+    RefPtr protectedTargetDocument = targetDocument;
+#endif
     bool canAccess = canAccessTargetOrigin(lexicalGlobalObject, protect(targetDocument->securityOrigin()), targetDocument->agentClusterIdentifier(), protect(targetDocument->window()), reportingOption);
     ASSERT(!canAccess || hasSameAgentClusterAsActiveDocument(*lexicalGlobalObject, *targetDocument));
     return canAccess;
@@ -165,7 +193,12 @@ bool BindingSecurity::shouldAllowAccessToDOMWindow(JSGlobalObject& lexicalGlobal
 
 bool BindingSecurity::shouldAllowAccessToDOMWindow(JSC::JSGlobalObject* lexicalGlobalObject, LocalDOMWindow& target, SecurityReportingOption reportingOption)
 {
+#if USE(SUMMIT)
+    // canAccessDocument() protects the document itself where it can run code.
+    return canAccessDocument(lexicalGlobalObject, target.document(), reportingOption);
+#else
     return canAccessDocument(lexicalGlobalObject, protect(target.document()), reportingOption);
+#endif
 }
 
 bool BindingSecurity::shouldAllowAccessToDOMWindow(JSC::JSGlobalObject* lexicalGlobalObject, LocalDOMWindow* target, SecurityReportingOption reportingOption)

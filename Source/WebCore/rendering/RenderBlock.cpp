@@ -100,6 +100,11 @@
 #include "TransformState.h"
 #include <wtf/HexNumber.h>
 #include <wtf/NeverDestroyed.h>
+#include <wtf/HashSet.h>
+#include <wtf/MonotonicTime.h>
+#include <wtf/WallTime.h>
+#include <wtf/text/MakeString.h>
+#include <wtf/text/StringBuilder.h>
 #include <wtf/SetForScope.h>
 #include <wtf/StackStats.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -428,7 +433,7 @@ NODELETE static inline bool isDelayingUpdateScrollInfoAfterLayout(const RenderBl
     // Workaround for now. We cannot delay the scroll info for overflow
     // for items with opposite writing directions, as the contents needs
     // to overflow in that direction
-    return transaction && transaction->nestedCount && !renderer.writingMode().isBlockFlipped();
+    return transaction && transaction->nestedCount && !renderer.writingMode().isBlockFlipped() && !renderer.scrollbarChangesMayAffectFlexBaseline();
 };
 
 std::optional<ScrollbarUpdateScope> RenderBlock::updateScrollInfoAfterLayout()
@@ -453,11 +458,21 @@ std::optional<ScrollbarUpdateScope> RenderBlock::updateScrollInfoAfterLayout()
 
 void RenderBlock::relayoutRenderBlockForScrollbarChange(RenderBlock& block)
 {
-    if (block.sizesLogicalWidthToFitContent())
-        block.invalidateContentLogicalWidths();
-    block.setNeedsLayout(MarkingBehavior::OnlyThis);
-    auto scope = LayoutScope { block, InOverflowRelayout::Yes };
-    block.layoutBlock(RelayoutChildren::Yes);
+    auto relayout = [&] {
+        if (block.sizesLogicalWidthToFitContent())
+            block.invalidateContentLogicalWidths();
+        block.setNeedsLayout(MarkingBehavior::OnlyThis);
+        auto scope = LayoutScope { block, InOverflowRelayout::Yes };
+        block.layoutBlock(RelayoutChildren::Yes);
+    };
+
+    auto scrollbarSpace = [&] { return LayoutSize { block.verticalScrollbarWidth(), block.horizontalScrollbarHeight() }; };
+    auto spaceBeforeLayout = scrollbarSpace();
+    relayout();
+    // The first scrollbar can reduce the scrollport enough to introduce a scrollbar
+    // on the other axis. Lay out with the final scrollport before returning.
+    if (scrollbarSpace() != spaceBeforeLayout)
+        relayout();
 }
 
 static EnumSet<LogicalBoxAxis> sizesAffectedByScrollbarsForSubtreeRoot(const RenderBlock& renderBlock, const LocalFrameViewLayoutContext& layoutContext)
@@ -501,6 +516,935 @@ NODELETE static bool canContainDescendantScrollbarChanges(const RenderBlock& ren
     return layoutContext.subtreeScrollbarChangesState().has_value() && renderBlock.style().logicalWidth().isFixed();
 }
 
+#if USE(SUMMIT)
+// SUMMIT_LAYOUT_WHY_TRACE=<ms>: for each layout of the render tree that takes
+// at least that long, report the blocks that were laid out although nothing in
+// them needed it when the layout began (an ancestor's algorithm asked), or that
+// were laid out more than once: how many, and the time in the outermost ones.
+extern unsigned summitPercentHeightChainsDirtied;
+extern unsigned summitPercentHeightChainsLeft;
+
+struct SummitLayoutWhyTrace {
+    struct Entry {
+        unsigned layouts { 0 };
+        unsigned outermost { 0 };
+        double outermostMilliseconds { 0 };
+    };
+    bool active { false };
+    HashSet<const RenderObject*> dirtyAtStart;
+    HashSet<const RenderObject*> laidOut;
+    HashMap<String, Entry> forced;
+    unsigned forcedDepth { 0 };
+    unsigned renderers { 0 };
+    unsigned blockLayouts { 0 };
+    unsigned forcedBlockLayouts { 0 };
+    unsigned reusedItemLayouts { 0 };
+    unsigned percentChainsDirtiedAtStart { 0 };
+    unsigned percentChainsLeftAtStart { 0 };
+    unsigned stretchedItemsKeptAtStart { 0 };
+    // Renderers that needed layout at the start and had never been laid out (new ones).
+    unsigned freshAtStart { 0 };
+    Vector<String> freshRoots;
+};
+
+// Stretched flex items left as they were instead of measured again (summitFlexItemKeepsStretchedLayout()).
+static unsigned summitStretchedItemsKept;
+
+static SummitLayoutWhyTrace& summitLayoutWhyTrace()
+{
+    static NeverDestroyed<SummitLayoutWhyTrace> trace;
+    return trace;
+}
+
+static double summitLayoutWhyTraceThreshold()
+{
+    static double threshold = [] {
+        const char* value = std::getenv("SUMMIT_LAYOUT_WHY_TRACE");
+        return value && *value ? std::atof(value) : -1.0;
+    }();
+    return threshold;
+}
+
+static String summitLayoutWhyDescription(const RenderObject& renderer)
+{
+    StringBuilder builder;
+    builder.append(renderer.renderName());
+    if (RefPtr element = dynamicDowncast<Element>(renderer.node())) {
+        builder.append('<', element->localName());
+        auto& classNames = element->getAttribute(HTMLNames::classAttr);
+        if (!classNames.isEmpty())
+            builder.append('.', StringView(classNames.string()).left(28));
+        builder.append('>');
+    }
+    return builder.toString();
+}
+
+// SUMMIT_LAYOUT_WHY_ITEMS=<text>: with the trace on, each layout request for a
+// flex or grid item whose description contains the text is logged with the
+// inputs of its last layout and the present ones.
+static bool summitLayoutWhyTraceFollows(const RenderObject& renderer)
+{
+    static const char* text = std::getenv("SUMMIT_LAYOUT_WHY_ITEMS");
+    return text && *text && summitLayoutWhyDescription(renderer).contains(StringView::fromLatin1(text));
+}
+
+bool summitLayoutWhyTraceBegin(RenderElement& root)
+{
+    if (summitLayoutWhyTraceThreshold() < 0)
+        return false;
+    auto& trace = summitLayoutWhyTrace();
+    if (trace.active)
+        return false;
+    trace = { };
+    trace.active = true;
+    trace.percentChainsDirtiedAtStart = summitPercentHeightChainsDirtied;
+    trace.percentChainsLeftAtStart = summitPercentHeightChainsLeft;
+    trace.stretchedItemsKeptAtStart = summitStretchedItemsKept;
+    // Where new renderers hang: the roots of new subtrees under renderers laid out before (a subtree
+    // built again, as when Reddit's feed lost and got back all its renderers, shows up here).
+    HashMap<const RenderObject*, unsigned> freshRoots;
+    for (const RenderObject* renderer = &root; renderer; renderer = renderer->nextInPreOrder(&root)) {
+        ++trace.renderers;
+        if (renderer->needsLayout()) {
+            trace.dirtyAtStart.add(renderer);
+            if (!renderer->everHadLayout()) {
+                ++trace.freshAtStart;
+                const RenderObject* subtreeRoot = renderer;
+                while (subtreeRoot->parent() && !subtreeRoot->parent()->everHadLayout())
+                    subtreeRoot = subtreeRoot->parent();
+                freshRoots.add(subtreeRoot, 0).iterator->value++;
+            }
+        }
+    }
+    trace.freshRoots = { };
+    for (auto& entry : freshRoots) {
+        if (entry.value < 40)
+            continue;
+        auto* parent = entry.key->parent();
+        trace.freshRoots.append(makeString(entry.value, ' ', summitLayoutWhyDescription(*entry.key), " in "_s, parent ? summitLayoutWhyDescription(*parent) : String("none"_s),
+            parent && parent->parent() ? makeString(" in "_s, summitLayoutWhyDescription(*parent->parent())) : String()));
+    }
+    return true;
+}
+
+void summitLayoutWhyTraceEnd(RenderElement& root, double milliseconds)
+{
+    auto& trace = summitLayoutWhyTrace();
+    trace.active = false;
+    if (milliseconds < summitLayoutWhyTraceThreshold())
+        return;
+    WTFLogAlways("Summit layout why: %.1f ms root=%s renderers=%u dirty=%u blockLayouts=%u forced=%u reused=%u stretchKept=%u percentChainsMarked=%u percentChainsLeft=%u fresh=%u at=%.0f url=%s\n", milliseconds,
+        makeUTF8CString(summitLayoutWhyDescription(root)).legacyCStringPointer(), trace.renderers, trace.dirtyAtStart.size() + trace.laidOut.size(), trace.blockLayouts, trace.forcedBlockLayouts, trace.reusedItemLayouts, summitStretchedItemsKept - trace.stretchedItemsKeptAtStart,
+        summitPercentHeightChainsDirtied - trace.percentChainsDirtiedAtStart, summitPercentHeightChainsLeft - trace.percentChainsLeftAtStart,
+        trace.freshAtStart, WallTime::now().secondsSinceEpoch().milliseconds(),
+        makeUTF8CString(root.document().url().string().left(60)).legacyCStringPointer());
+    unsigned listedRoots = 0;
+    for (auto& freshRoot : trace.freshRoots) {
+        WTFLogAlways("Summit layout why:   new subtree %s\n", makeUTF8CString(freshRoot).legacyCStringPointer());
+        if (++listedRoots == 8)
+            break;
+    }
+    Vector<std::pair<String, SummitLayoutWhyTrace::Entry>> entries;
+    for (auto& entry : trace.forced)
+        entries.append({ entry.key, entry.value });
+    std::ranges::sort(entries, [](auto& a, auto& b) {
+        return a.second.outermostMilliseconds > b.second.outermostMilliseconds;
+    });
+    unsigned reported = 0;
+    for (auto& entry : entries) {
+        WTFLogAlways("Summit layout why:   %6.1f ms outermost=%u layouts=%u %s\n", entry.second.outermostMilliseconds,
+            entry.second.outermost, entry.second.layouts, makeUTF8CString(entry.first).legacyCStringPointer());
+        if (++reported == 24)
+            break;
+    }
+}
+
+class SummitLayoutWhyTraceScope {
+public:
+    explicit SummitLayoutWhyTraceScope(const RenderBlock& block, ASCIILiteral reuseRefusal)
+        : m_reuseRefusal(reuseRefusal)
+    {
+        auto& trace = summitLayoutWhyTrace();
+        if (!trace.active)
+            return;
+        ++trace.blockLayouts;
+        // Only the first layout of a block that needed one is expected.
+        bool wasDirty = trace.dirtyAtStart.remove(&block);
+        bool again = !trace.laidOut.add(&block).isNewEntry;
+        if (wasDirty)
+            return;
+        m_block = &block;
+        m_again = again;
+        ++trace.forcedBlockLayouts;
+        m_outermost = !trace.forcedDepth++;
+        if (m_outermost)
+            m_start = MonotonicTime::now();
+    }
+
+    ~SummitLayoutWhyTraceScope()
+    {
+        if (!m_block)
+            return;
+        auto& trace = summitLayoutWhyTrace();
+        if (!trace.active)
+            return;
+        --trace.forcedDepth;
+        auto key = makeString(m_again ? "again "_s : "clean "_s, summitLayoutWhyDescription(*m_block), " in "_s,
+            m_block->parent() ? summitLayoutWhyDescription(*m_block->parent()) : String("none"_s),
+            m_reuseRefusal.isNull() ? ""_s : " kept-not: "_s, m_reuseRefusal.isNull() ? ""_s : m_reuseRefusal);
+        auto& entry = trace.forced.ensure(key, [] { return SummitLayoutWhyTrace::Entry { }; }).iterator->value;
+        ++entry.layouts;
+        if (m_outermost) {
+            ++entry.outermost;
+            entry.outermostMilliseconds += (MonotonicTime::now() - m_start).milliseconds();
+        }
+    }
+
+private:
+    const RenderBlock* m_block { nullptr };
+    ASCIILiteral m_reuseRefusal;
+    MonotonicTime m_start;
+    bool m_again { false };
+    bool m_outermost { false };
+};
+
+// Flex and grid containers lay their items out several times in one layout:
+// to measure them, again with the final size, again to stretch them, and each
+// time they mark the item as needing layout whether or not anything it is
+// laid out from has changed. Nested, the repeats multiply: on Reddit's feed
+// (a grid in a flex box in a grid, posts with galleries in them) one layout
+// with about a hundred changed boxes laid blocks out 10,000 times, a gallery's
+// items 14 times for each layout of the gallery, 3,600 times in all.
+//
+// An item's layout is therefore kept when it is asked for again with nothing
+// changed: the same sizes imposed by the container as in its last layout (or
+// ones that come to the same, see summitItemLayoutInputsAreEquivalent()), the
+// same size left by that layout, and nothing inside the item that needs layout
+// itself. The marks on the item have to be known to come from the container
+// (summitSetNeedsLayoutByContainer(), summitSetChildNeedsLayoutByContainer()).
+// SUMMIT_LAYOUT_REUSE=0 turns this off.
+struct SummitItemLayoutInputs {
+    std::optional<LayoutUnit> overridingBorderBoxLogicalWidth;
+    std::optional<LayoutUnit> overridingBorderBoxLogicalHeight;
+    std::optional<RenderBox::GridAreaSize> gridAreaContentLogicalWidth;
+    std::optional<RenderBox::GridAreaSize> gridAreaContentLogicalHeight;
+    LayoutUnit containingBlockLogicalWidth;
+    LayoutUnit logicalWidth;
+    LayoutUnit logicalHeight;
+    bool percentHeightResolveDisabled { false };
+    bool containerResolvesPercentHeights { false };
+    bool containerPhaseChangesSizing { false };
+    // The flex basis stood in for the item's size (while a flex container computes flex base sizes).
+    bool flexBasisIsImposed { false };
+    // For an item with a percentage height (or minimum or maximum height) of its own: what a
+    // percentage resolves against (RenderBox::computePercentageLogicalHeight()), none when it cannot.
+    std::optional<LayoutUnit> percentageHeightBase;
+
+    bool operator==(const SummitItemLayoutInputs&) const = default;
+};
+
+struct SummitItemLayout {
+    SummitItemLayoutInputs inputs;
+    // The size the item took when nothing imposed one, while that is still what it would take.
+    std::optional<LayoutSize> naturalLogicalSize;
+};
+
+// The inputs of the last two layouts of an item actually run (SummitItemLayout::inputs also follows kept layouts).
+struct SummitItemLayoutRuns {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(SummitItemLayoutRuns);
+    SummitItemLayoutInputs last;
+    std::optional<SummitItemLayoutInputs> before;
+};
+
+// Whether a layout from one set of inputs leaves what a layout from the other
+// would. Besides equal inputs:
+// - Which of its layout phases a flex container is in only decides how
+//   percentage heights in the item resolve, so it does not matter to an item
+//   without any.
+// - Containers measure an item without imposing a size and then impose the
+//   size they measured. For a block (not a flex box or a grid, whose content
+//   is placed by their size) without percentage heights inside, that is the
+//   layout it already has.
+static bool summitItemLayoutInputsAreEquivalent(const RenderBlock& item, const SummitItemLayout& last, const SummitItemLayoutInputs& now)
+{
+    auto& before = last.inputs;
+    if (before == now)
+        return true;
+    if (before.logicalWidth != now.logicalWidth || before.logicalHeight != now.logicalHeight
+        || before.containingBlockLogicalWidth != now.containingBlockLogicalWidth
+        || before.gridAreaContentLogicalWidth != now.gridAreaContentLogicalWidth
+        || before.gridAreaContentLogicalHeight != now.gridAreaContentLogicalHeight
+        || before.containerPhaseChangesSizing != now.containerPhaseChangesSizing
+        || before.flexBasisIsImposed != now.flexBasisIsImposed
+        || before.percentageHeightBase != now.percentageHeightBase)
+        return false;
+
+    if (item.hasPercentHeightDescendants() || item.hasRelativeLogicalHeight())
+        return false;
+
+    if (before.overridingBorderBoxLogicalWidth == now.overridingBorderBoxLogicalWidth
+        && before.overridingBorderBoxLogicalHeight == now.overridingBorderBoxLogicalHeight)
+        return true;
+
+    if (!last.naturalLogicalSize || !item.isRenderBlockFlow())
+        return false;
+    auto naturalWidth = last.naturalLogicalSize->width();
+    auto naturalHeight = last.naturalLogicalSize->height();
+    return before.overridingBorderBoxLogicalWidth.value_or(naturalWidth) == now.overridingBorderBoxLogicalWidth.value_or(naturalWidth)
+        && before.overridingBorderBoxLogicalHeight.value_or(naturalHeight) == now.overridingBorderBoxLogicalHeight.value_or(naturalHeight)
+        && now.overridingBorderBoxLogicalWidth.value_or(naturalWidth) == now.logicalWidth
+        && now.overridingBorderBoxLogicalHeight.value_or(naturalHeight) == now.logicalHeight;
+}
+
+static bool summitLayoutReuseEnabled()
+{
+    static bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_LAYOUT_REUSE");
+        return !value || value[0] != '0' || value[1];
+    }();
+    return enabled;
+}
+
+// SUMMIT_LAYOUT_REUSE=verify lays the item out anyway and reports any box in
+// it that the layout moved or resized: the kept layout would have been wrong.
+static bool summitLayoutReuseVerifies()
+{
+    static bool verifies = [] {
+        const char* value = std::getenv("SUMMIT_LAYOUT_REUSE");
+        return value && !strcmp(value, "verify");
+    }();
+    return verifies;
+}
+
+static LayoutRect summitFrameRectInItem(const RenderBlock& item, const RenderBox& box)
+{
+    if (&box == &item)
+        return { 0_lu, 0_lu, box.borderBoxWidth(), box.borderBoxHeight() };
+    return { box.x(), box.y(), box.borderBoxWidth(), box.borderBoxHeight() };
+}
+
+static Vector<LayoutRect> summitFrameRectsInItem(const RenderBlock& item)
+{
+    Vector<LayoutRect> rects;
+    for (const RenderObject* renderer = &item; renderer; renderer = renderer->nextInPreOrder(&item)) {
+        if (auto* box = dynamicDowncast<RenderBox>(*renderer))
+            rects.append(summitFrameRectInItem(item, *box));
+    }
+    return rects;
+}
+
+// How the last item asked about came to keep its layout, for the verification's report.
+static String summitLayoutReuseContext;
+
+static void summitReportLayoutReuseMismatch(const RenderBlock& item, const Vector<LayoutRect>& before)
+{
+    static unsigned verified;
+    static unsigned mismatches;
+    if (!(++verified % 5000))
+        WTFLogAlways("Summit layout reuse: %u kept layouts verified, %u wrong\n", verified, mismatches);
+    size_t index = 0;
+    for (const RenderObject* renderer = &item; renderer; renderer = renderer->nextInPreOrder(&item)) {
+        auto* box = dynamicDowncast<RenderBox>(*renderer);
+        if (!box)
+            continue;
+        auto rect = summitFrameRectInItem(item, *box);
+        if (index >= before.size() || before[index] != rect) {
+            ++mismatches;
+            auto was = index < before.size() ? before[index] : LayoutRect { };
+            WTFLogAlways("Summit layout reuse MISMATCH: item %s in %s (%s; %u boxes): box %u %s was %.2f,%.2f %.2fx%.2f is %.2f,%.2f %.2fx%.2f\n",
+                makeUTF8CString(summitLayoutWhyDescription(item)).legacyCStringPointer(), makeUTF8CString(summitLayoutWhyDescription(*item.parent())).legacyCStringPointer(),
+                makeUTF8CString(summitLayoutReuseContext).legacyCStringPointer(), static_cast<unsigned>(before.size()),
+                static_cast<unsigned>(index), makeUTF8CString(summitLayoutWhyDescription(*box)).legacyCStringPointer(),
+                was.x().toFloat(), was.y().toFloat(), was.width().toFloat(), was.height().toFloat(),
+                rect.x().toFloat(), rect.y().toFloat(), rect.width().toFloat(), rect.height().toFloat());
+            return;
+        }
+        ++index;
+    }
+}
+
+static SingleThreadWeakHashMap<RenderBox, SummitItemLayout>& summitItemLayouts()
+{
+    static NeverDestroyed<SingleThreadWeakHashMap<RenderBox, SummitItemLayout>> layouts;
+    return layouts;
+}
+
+static SingleThreadWeakHashMap<RenderBox, std::unique_ptr<SummitItemLayoutRuns>>& summitItemLayoutRuns()
+{
+    static NeverDestroyed<SingleThreadWeakHashMap<RenderBox, std::unique_ptr<SummitItemLayoutRuns>>> runs;
+    return runs;
+}
+
+static SingleThreadWeakHashSet<RenderBox>& summitItemsMarkedByContainer()
+{
+    static NeverDestroyed<SingleThreadWeakHashSet<RenderBox>> items;
+    return items;
+}
+
+// A container marks an item for layout through these, in place of
+// RenderObject::setNeedsLayout(MarkingBehavior::OnlyThis) and setChildNeedsLayout(MarkingBehavior::OnlyThis).
+// Those marks are also made for changes to the item or inside it (a style
+// change, a percentage height whose base changed), so an item only counts as
+// marked by its container while every mark on it was made here.
+static void summitNoteMarkByContainer(RenderBox& item)
+{
+    if (!summitLayoutReuseEnabled())
+        return;
+    if (!item.needsLayout() || summitItemsMarkedByContainer().contains(item))
+        summitItemsMarkedByContainer().add(item);
+}
+
+static bool summitItemBoundsRepaintEnabled()
+{
+    static bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_ITEM_BOUNDS_REPAINT");
+        return !value || value[0] != '0' || value[1];
+    }();
+    return enabled;
+}
+
+// A box that needs layout itself repaints all it holds after each of its
+// layouts (LayoutRepainter, or its layer after the layout), and the blocks it
+// moves rely on that. A grid or flex container marks its items so to measure
+// them and again to stretch them, whether or not anything about them changed:
+// on Shopify pages, whose <body> is a grid, a change anywhere in the page
+// repainted the whole <main> (the whole page layer, 50,000 pixels high) twice
+// in every frame of an animation, and GemPages' flex columns inside grids
+// likewise (virtualhifi.com: 38 fps in a large window, with tiles repainted
+// at 1.6 gigapixels a second).
+//
+// For a block flow that holds only blocks, or a flex box, that paints nothing
+// of its own whose look depends on its geometry, and whose only such mark in
+// a layout is its container's, that repaint is decided once the whole layout
+// is done: if the box ends where it was before the layout and none of its
+// children moved or appeared, nothing is repainted for it (what changed
+// inside repaints itself, as below any box that is not laid out itself);
+// otherwise all of it is, where it was and where it is. Positions during the
+// layout are not final (a grid places an item after laying it out), so
+// nothing is decided before. SUMMIT_ITEM_BOUNDS_REPAINT=0 turns this off.
+static bool summitItemPaintsNothingOfItsOwnHaiku(const RenderElement& renderer)
+{
+    auto* block = dynamicDowncast<RenderBlock>(renderer);
+    auto* blockFlow = dynamicDowncast<RenderBlockFlow>(renderer);
+    if (!block || (!blockFlow && !is<RenderFlexibleBox>(*block)))
+        return false;
+    if (blockFlow && (blockFlow->childrenInline() || blockFlow->containsFloats()))
+        return false;
+    if (block->isAnonymous() || block->isOutOfFlowPositioned() || !block->everHadLayout())
+        return false;
+    auto& style = block->style();
+    if (Style::hasImageInAnyLayer(style.maskLayers()) || style.border().hasVisibleBorderDecoration() || style.hasOutline() || !style.boxShadow().isNone())
+        return false;
+    if (!style.textDecorationLine().isNone() || style.userModify() != UserModify::ReadOnly || style.specifiesColumns())
+        return false;
+    if (block->hasMask() || block->hasFilter() || block->isDocumentElementRenderer() || block->isBody())
+        return false;
+    return true;
+}
+
+// Items without a layer: where they were before this layout.
+struct SummitDeferredItemRepaintHaiku {
+    SingleThreadWeakPtr<const RenderLayerModelObject> container;
+    RenderObject::RepaintRects oldRects;
+    bool repaintsAll { false };
+};
+
+static SingleThreadWeakHashMap<RenderBox, SummitDeferredItemRepaintHaiku>& summitDeferredItemRepaints()
+{
+    static NeverDestroyed<SingleThreadWeakHashMap<RenderBox, SummitDeferredItemRepaintHaiku>> items;
+    return items;
+}
+
+// Items with a layer: the layer compares its bounds after the layout
+// (RenderLayer's repaint after layout, summitLayerRepaintComparesBoundsOnlyHaiku()).
+struct SummitLayeredItemMarkHaiku {
+    SingleThreadWeakPtr<const RenderElement> renderer;
+    unsigned layoutCount;
+};
+
+static Vector<SummitLayeredItemMarkHaiku>& summitLayeredItemsMarkedByContainer()
+{
+    static NeverDestroyed<Vector<SummitLayeredItemMarkHaiku>> items;
+    return items;
+}
+
+// Items that needed layout themselves for another reason in this layout.
+static SingleThreadWeakHashSet<RenderBox>& summitItemsRepaintedWholeThisLayout()
+{
+    static NeverDestroyed<SingleThreadWeakHashSet<RenderBox>> items;
+    return items;
+}
+
+static void summitForgetLayeredItemMark(const RenderElement& renderer)
+{
+    summitLayeredItemsMarkedByContainer().removeAllMatching([&](auto& mark) {
+        return !mark.renderer || mark.renderer.get() == &renderer;
+    });
+}
+
+void summitSetNeedsLayoutByContainer(RenderBox& item)
+{
+    summitNoteMarkByContainer(item);
+    if (summitLayoutReuseEnabled() && summitItemBoundsRepaintEnabled()) {
+        auto& deferred = summitDeferredItemRepaints();
+        if (item.selfNeedsLayout()) {
+            // Marked for another reason (or by this container, not laid out since).
+            if (!deferred.contains(item))
+                summitItemsRepaintedWholeThisLayout().add(item);
+        } else if (!summitItemsRepaintedWholeThisLayout().contains(item) && summitItemPaintsNothingOfItsOwnHaiku(item)) {
+            if (item.hasLayer()) {
+                // The mark below has the layer repaint all of it after the layout (RenderObject::setNeedsLayout()).
+                if (item.layer()->repaintStatus() == RepaintStatus::NeedsNormalRepaint) {
+                    summitForgetLayeredItemMark(item);
+                    summitLayeredItemsMarkedByContainer().append({ item, item.view().frameView().layoutContext().layoutUpdateCount() });
+                }
+            } else if (!deferred.contains(item)) {
+                SingleThreadWeakPtr<const RenderLayerModelObject> container = item.containerForRepaint().renderer.get();
+                auto rects = item.rectsForRepaintingAfterLayout(container.get(), RepaintOutlineBounds::No);
+                deferred.add(item, SummitDeferredItemRepaintHaiku { WTF::move(container), WTF::move(rects), false });
+            }
+        }
+    }
+    item.setNeedsLayout(MarkingBehavior::OnlyThis);
+}
+
+// For LayoutRepainter: the repaint after this layout of the box is left to the end of the whole layout.
+bool summitItemLayoutComparesBoundsOnlyHaiku(const RenderElement& renderer)
+{
+    auto* box = dynamicDowncast<RenderBox>(renderer);
+    return box && box->selfNeedsLayout() && summitDeferredItemRepaints().contains(*box);
+}
+
+// A child of the box moved or appeared in its layout: the box is repainted whole after all.
+void summitNoteItemChildMovedHaiku(const RenderElement& renderer)
+{
+    auto* box = dynamicDowncast<RenderBox>(renderer);
+    if (!box)
+        return;
+    auto& deferred = summitDeferredItemRepaints();
+    if (!deferred.isEmptyIgnoringNullReferences()) {
+        auto it = deferred.find(*box);
+        if (it != deferred.end())
+            it->value.repaintsAll = true;
+    }
+    if (!summitLayeredItemsMarkedByContainer().isEmpty())
+        summitForgetLayeredItemMark(renderer);
+}
+
+// For the layer of a box: whether the full repaint it asks for after this
+// layout came only from the mark of its container (summitSetNeedsLayoutByContainer()).
+bool summitLayerRepaintComparesBoundsOnlyHaiku(const RenderElement& renderer)
+{
+    auto& marks = summitLayeredItemsMarkedByContainer();
+    if (marks.isEmpty())
+        return false;
+    // Marked in the layout before the count was raised (LocalFrameViewLayoutContext::didLayout()).
+    auto count = renderer.view().frameView().layoutContext().layoutUpdateCount();
+    bool marked = false;
+    marks.removeAllMatching([&](auto& mark) {
+        if (!mark.renderer)
+            return true;
+        if (mark.renderer.get() != &renderer)
+            return false;
+        marked = count == mark.layoutCount + 1;
+        return true;
+    });
+    return marked && summitItemPaintsNothingOfItsOwnHaiku(renderer);
+}
+
+// When the layout of the document is done.
+static void summitRepaintDeferredItems()
+{
+    auto& deferred = summitDeferredItemRepaints();
+    if (deferred.isEmptyIgnoringNullReferences()) {
+        summitItemsRepaintedWholeThisLayout().clear();
+        return;
+    }
+    auto items = WTF::move(deferred);
+    for (auto [item, entry] : items) {
+        SingleThreadWeakPtr<const RenderLayerModelObject> container = item.containerForRepaint().renderer.get();
+        auto rects = item.rectsForRepaintingAfterLayout(container.get(), RepaintOutlineBounds::No);
+        if (!entry.repaintsAll && container == entry.container && rects == entry.oldRects)
+            continue;
+        item.repaintUsingContainer(SingleThreadWeakPtr<const RenderLayerModelObject> { entry.container.get() }, entry.oldRects.clippedOverflowRect);
+        item.repaintUsingContainer(WTF::move(container), rects.clippedOverflowRect);
+    }
+    summitItemsRepaintedWholeThisLayout().clear();
+}
+
+void summitSetChildNeedsLayoutByContainer(RenderBox& item)
+{
+    summitNoteMarkByContainer(item);
+    item.setChildNeedsLayout(MarkingBehavior::OnlyThis);
+}
+
+// In RenderBlockFlow.cpp.
+void summitVerifyPercentHeightChains();
+
+static void summitVerifyStretchedItems(const RenderElement*);
+
+// Called when a layout of the document is finished.
+void summitForgetItemsMarkedByContainer()
+{
+    summitItemsMarkedByContainer().clear();
+    summitRepaintDeferredItems();
+    summitVerifyPercentHeightChains();
+    summitVerifyStretchedItems(nullptr);
+}
+
+// SUMMIT_LAYOUT_REUSE_PERCENT_ITEMS=0: never keep the layout of an item with a percentage height of its own, as before.
+static bool summitLayoutReuseKeepsPercentItems()
+{
+    static bool keeps = [] {
+        const char* value = std::getenv("SUMMIT_LAYOUT_REUSE_PERCENT_ITEMS");
+        return !value || value[0] != '0' || value[1];
+    }();
+    return keeps;
+}
+
+// An item whose height, minimum or maximum height is a percentage (or a calculation with one) and none of them
+// 'stretch'. Its height then comes from its container's only through the base the percentages resolve against,
+// which the inputs record (an item that fills the available height in other ways is not kept).
+static bool summitItemHeightResolvesPercentage(const RenderBox& item)
+{
+    if (!summitLayoutReuseKeepsPercentItems())
+        return false;
+    auto& style = item.style();
+    if (style.logicalHeight().isStretch() || style.logicalMinHeight().isStretch() || style.logicalMaxHeight().isStretch())
+        return false;
+    return style.logicalHeight().isPercentOrCalculated() || style.logicalMinHeight().isPercentOrCalculated() || style.logicalMaxHeight().isPercentOrCalculated();
+}
+
+static SummitItemLayoutInputs summitCurrentItemLayoutInputs(RenderBlock& item)
+{
+    SummitItemLayoutInputs inputs;
+    inputs.overridingBorderBoxLogicalWidth = item.overridingBorderBoxLogicalWidth();
+    inputs.overridingBorderBoxLogicalHeight = item.overridingBorderBoxLogicalHeight();
+    inputs.gridAreaContentLogicalWidth = item.gridAreaContentLogicalWidth();
+    inputs.gridAreaContentLogicalHeight = item.gridAreaContentLogicalHeight();
+    inputs.containingBlockLogicalWidth = item.containingBlockLogicalWidthForContent();
+    inputs.logicalWidth = item.logicalWidth();
+    inputs.logicalHeight = item.logicalHeight();
+    inputs.flexBasisIsImposed = item.overridingLogicalWidthForFlexBasisComputation() || item.overridingLogicalHeightForFlexBasisComputation();
+    auto& style = item.style();
+    if (summitItemHeightResolvesPercentage(item))
+        inputs.percentageHeightBase = item.computePercentageLogicalHeight(Style::Percentage<CSS::NonnegativeLayoutUnitClamped, float> { 100.f }, RenderBox::UpdatePercentageHeightDescendants::No);
+    if (CheckedPtr flexBox = dynamicDowncast<RenderFlexibleBox>(item.parent())) {
+        inputs.percentHeightResolveDisabled = item.view().frameView().layoutContext().isPercentHeightResolveDisabledFor(item);
+        inputs.containerResolvesPercentHeights = flexBox->canUseFlexItemForPercentageResolution(item);
+        // While it computes flex base sizes the container has its items ignore their minimum and maximum sizes.
+        bool hasMinimumOrMaximumSize = !style.logicalMinWidth().isAuto() || !style.logicalMinHeight().isAuto()
+            || !style.logicalMaxWidth().isNone() || !style.logicalMaxHeight().isNone();
+        inputs.containerPhaseChangesSizing = hasMinimumOrMaximumSize && flexBox->isComputingFlexBaseSizes();
+    } else if (CheckedPtr grid = dynamicDowncast<RenderGrid>(item.parent())) {
+        // While it sizes its tracks a grid has its items treat automatic inline margins as zero.
+        bool hasAutomaticInlineMargin = style.marginStart(grid->writingMode()).isAuto() || style.marginEnd(grid->writingMode()).isAuto();
+        inputs.containerPhaseChangesSizing = hasAutomaticInlineMargin && grid->isComputingTrackSizes();
+    }
+    return inputs;
+}
+
+// Why the last item asked about could not keep its layout, for the trace.
+static ASCIILiteral summitLayoutReuseRefusal;
+
+static bool summitItemLayoutIsReusable(RenderBlock& item)
+{
+    auto refuse = [](ASCIILiteral reason) {
+        summitLayoutReuseRefusal = reason;
+        return false;
+    };
+    if (!item.everHadLayout() || item.isOutOfFlowPositioned() || item.document().inQuirksMode())
+        return refuse("first/out-of-flow/quirks"_s);
+    // The block inside a button takes its height from the button without an imposed size.
+    if (item.isAnonymous() || item.parent()->isAnonymous())
+        return refuse("anonymous"_s);
+
+    // What the layout below would redo has to be only what the container asked for.
+    if (!summitItemsMarkedByContainer().remove(item))
+        return refuse("not-container"_s);
+    bool markedByContainer = true;
+    if (item.outOfFlowChildNeedsLayout() || item.needsSimplifiedNormalFlowLayout() || item.needsOutOfFlowMovementLayout()
+        || item.outOfFlowChildNeedsStaticPositionLayout())
+        return refuse("out-of-flow/simplified"_s);
+    for (auto* child = item.firstChild(); child; child = child->nextSibling()) {
+        if (child->needsLayout())
+            return refuse("child"_s);
+    }
+
+    // Sizes that are found outside the item in ways the inputs do not record.
+    if (item.hasRelativeLogicalHeight() && !summitItemHeightResolvesPercentage(item))
+        return refuse("relative-height"_s);
+    if (item.overridingLogicalWidthForFlexBasisComputation() || item.overridingLogicalHeightForFlexBasisComputation())
+        return refuse("flex-basis"_s);
+    if (auto* grid = dynamicDowncast<RenderGrid>(item); grid && grid->isSubgrid())
+        return refuse("subgrid"_s);
+    auto* layoutState = item.view().frameView().layoutContext().layoutState();
+    if (!layoutState || layoutState->isPaginated() || layoutState->lineClamp() || layoutState->legacyLineClamp())
+        return refuse("paginated/line-clamp"_s);
+    if (item.enclosingFragmentedFlow())
+        return refuse("fragmented"_s);
+
+    auto previous = summitItemLayouts().find(item);
+    if (previous == summitItemLayouts().end())
+        return refuse("no-inputs"_s);
+    auto& last = previous->value;
+    auto now = summitCurrentItemLayoutInputs(item);
+    bool equivalent = summitItemLayoutInputsAreEquivalent(item, last, now);
+    if (equivalent && summitLayoutReuseVerifies()) {
+        auto size = [](std::optional<LayoutUnit> value) { return value ? value->toFloat() : -1.f; };
+        summitLayoutReuseContext = makeString(item.selfNeedsLayout() ? "self "_s : ""_s, item.normalChildNeedsLayout() ? "child "_s : ""_s,
+            markedByContainer ? "marked "_s : ""_s, last.inputs == now ? "same"_s : "equivalent"_s,
+            " override "_s, size(last.inputs.overridingBorderBoxLogicalWidth), 'x', size(last.inputs.overridingBorderBoxLogicalHeight),
+            " -> "_s, size(now.overridingBorderBoxLogicalWidth), 'x', size(now.overridingBorderBoxLogicalHeight),
+            " flags "_s, last.inputs.percentHeightResolveDisabled ? '1' : '0', last.inputs.containerResolvesPercentHeights ? '1' : '0',
+            " -> "_s, now.percentHeightResolveDisabled ? '1' : '0', now.containerResolvesPercentHeights ? '1' : '0');
+    }
+    if (summitLayoutWhyTrace().active && summitLayoutWhyTraceFollows(item)) {
+        auto describe = [](const SummitItemLayoutInputs& inputs) {
+            auto size = [](std::optional<LayoutUnit> value) { return value ? value->toFloat() : -1.f; };
+            auto area = [](std::optional<RenderBox::GridAreaSize> value) { return value ? (*value ? (*value)->toFloat() : -2.f) : -1.f; };
+            return makeString("override="_s, size(inputs.overridingBorderBoxLogicalWidth), 'x', size(inputs.overridingBorderBoxLogicalHeight),
+                " area="_s, area(inputs.gridAreaContentLogicalWidth), 'x', area(inputs.gridAreaContentLogicalHeight),
+                " container="_s, inputs.containingBlockLogicalWidth.toFloat(), " size="_s, inputs.logicalWidth.toFloat(), 'x', inputs.logicalHeight.toFloat(),
+                " flags="_s, inputs.percentHeightResolveDisabled ? '1' : '0', inputs.containerResolvesPercentHeights ? '1' : '0', inputs.containerPhaseChangesSizing ? '1' : '0');
+        };
+        WTFLogAlways("Summit layout item: %p %s %s | last: %s | now: %s\n", &item, makeUTF8CString(summitLayoutWhyDescription(item)).legacyCStringPointer(),
+            equivalent ? "kept" : "laid out", makeUTF8CString(describe(last.inputs)).legacyCStringPointer(), makeUTF8CString(describe(now)).legacyCStringPointer());
+        if (auto* descendants = item.percentHeightDescendants()) {
+            unsigned listed = 0;
+            for (auto& descendant : *descendants) {
+                auto& height = descendant.style().logicalHeight();
+                auto percent = [](const auto& length) { auto value = length.tryPercentage(); return value ? static_cast<double>(value->value) : -1.0; };
+                WTFLogAlways("Summit layout item:    percent-height descendant %s in %s height=%.1f%% min=%.1f%% max=%.1f%% size=%.2fx%.2f parentIsItem=%d\n",
+                    makeUTF8CString(summitLayoutWhyDescription(descendant)).legacyCStringPointer(),
+                    descendant.parent() ? makeUTF8CString(summitLayoutWhyDescription(*descendant.parent())).legacyCStringPointer() : "none",
+                    percent(height), percent(descendant.style().logicalMinHeight()), percent(descendant.style().logicalMaxHeight()),
+                    descendant.logicalWidth().toFloat(), descendant.logicalHeight().toFloat(), descendant.parent() == &item);
+                if (++listed == 6)
+                    break;
+            }
+            WTFLogAlways("Summit layout item:    %u percent-height descendants\n", descendants->computeSize());
+        }
+    }
+    if (equivalent) {
+        // The next comparison is with what was asked for now.
+        last.inputs = now;
+        return true;
+    }
+    auto& before = last.inputs;
+    if (before.overridingBorderBoxLogicalHeight != now.overridingBorderBoxLogicalHeight)
+        return refuse("override-height"_s);
+    if (before.overridingBorderBoxLogicalWidth != now.overridingBorderBoxLogicalWidth)
+        return refuse("override-width"_s);
+    if (before.gridAreaContentLogicalWidth != now.gridAreaContentLogicalWidth)
+        return refuse("area-width"_s);
+    if (before.gridAreaContentLogicalHeight != now.gridAreaContentLogicalHeight)
+        return refuse("area-height"_s);
+    if (before.containingBlockLogicalWidth != now.containingBlockLogicalWidth)
+        return refuse("container-width"_s);
+    if (before.logicalWidth != now.logicalWidth)
+        return refuse("width"_s);
+    if (before.logicalHeight != now.logicalHeight)
+        return refuse("height"_s);
+    return refuse("container-phase"_s);
+}
+
+// A grid stretches an item in the block axis by laying it out again at the
+// stretched height, from a height of zero, after it measured the item
+// without one (RenderGrid::stretchBlockSizeForGridItem()); every stretched
+// item is laid out that way in each layout of the grid. When the stretched
+// height is the height the item already took, a block (not a flex box or a
+// grid, whose content is placed by their size) whose own height and minimum
+// and maximum heights are not percentages and that has no percentage heights
+// inside comes out of that layout as it is (the same rule as
+// summitItemLayoutInputsAreEquivalent()). The layout from zero repainted the
+// whole item: on Shopify pages, whose <body> is a grid, the whole <main> of
+// the page in every frame that changed anything in it (virtualhifi.com,
+// 38 fps in a large window). Off with SUMMIT_LAYOUT_REUSE=0.
+bool summitStretchedHeightKeepsGridItemLayout(const RenderBox& item)
+{
+    if (!summitLayoutReuseEnabled() || summitLayoutReuseVerifies())
+        return false;
+    auto* block = dynamicDowncast<RenderBlockFlow>(item);
+    if (!block || !block->everHadLayout() || block->needsLayout() || block->isOutOfFlowPositioned() || block->isAnonymous())
+        return false;
+    if (block->hasPercentHeightDescendants() || block->hasRelativeLogicalHeight())
+        return false;
+    auto& style = block->style();
+    if (style.logicalMinHeight().isPercentOrCalculated() || style.logicalMaxHeight().isPercentOrCalculated())
+        return false;
+    if (block->enclosingFragmentedFlow() || block->document().inQuirksMode())
+        return false;
+    return true;
+}
+#endif
+
+#if USE(SUMMIT)
+// A stretched flex item with percentage heights inside is laid out twice in
+// each layout of its row flex container: once without a height, which gives
+// the content height its line is sized from (kept in the container's content
+// height cache), then again at the stretched height, against which those
+// percentages resolve. Reddit's gallery carousel is such an item: 933 then 540
+// pixels high in every layout, each time with the whole gallery inside.
+//
+// When the item's last two layouts were exactly that pair, nothing in it has
+// changed since and the container measures it as before, the measuring layout
+// would give the content height the cache already holds and leave the item to
+// be stretched again: the container skips it (FlexIntegrationUtils::
+// layoutFlexItemWithMainSize()), its line is sized from the cache, and the
+// item is laid out again only if the stretched height comes out different
+// (FlexFormattingContext::applyStretchAlignmentToFlexItem()).
+// SUMMIT_FLEX_STRETCH_KEEP=0 turns this off; SUMMIT_LAYOUT_REUSE=verify lays
+// the item out anyway and reports any box the two layouts left differently.
+static bool summitFlexStretchKeepEnabled()
+{
+    static bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_FLEX_STRETCH_KEEP");
+        return !value || value[0] != '0' || value[1];
+    }();
+    return enabled && summitLayoutReuseEnabled();
+}
+
+struct SummitStretchedItemToVerify {
+    SingleThreadWeakPtr<RenderBlock> item;
+    SingleThreadWeakPtr<RenderElement> container;
+    Vector<LayoutRect> rects;
+};
+
+// The boxes in the item that its layout places: not those positioned against a box outside it.
+static Vector<LayoutRect> summitStretchedItemRects(const RenderBlock& item)
+{
+    Vector<LayoutRect> rects;
+    for (const RenderObject* renderer = &item; renderer; renderer = renderer->nextInPreOrder(&item)) {
+        auto* box = dynamicDowncast<RenderBox>(*renderer);
+        if (!box)
+            continue;
+        bool placedOutside = false;
+        if (box != &item && box->isOutOfFlowPositioned()) {
+            auto* containingBlock = box->containingBlock();
+            placedOutside = !containingBlock || (containingBlock != &item && !item.isContainingBlockAncestorFor(*containingBlock));
+        }
+        rects.append(placedOutside ? LayoutRect { } : summitFrameRectInItem(item, *box));
+    }
+    return rects;
+}
+
+static Vector<SummitStretchedItemToVerify>& summitStretchedItemsToVerify()
+{
+    static NeverDestroyed<Vector<SummitStretchedItemToVerify>> items;
+    return items;
+}
+
+// SUMMIT_FLEX_STRETCH_TRACE=1 says why stretched items were measured again (the first 300).
+static bool summitFlexStretchRefused(const RenderBox& box, ASCIILiteral reason)
+{
+    static bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_FLEX_STRETCH_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    static unsigned reported;
+    if (enabled && reported++ < 300)
+        WTFLogAlways("Summit flex stretch keep: %s measured again: %s\n", makeUTF8CString(summitLayoutWhyDescription(box)).legacyCStringPointer(), reason.characters());
+    return false;
+}
+
+bool summitFlexItemKeepsStretchedLayout(RenderBox& box)
+{
+    if (!summitFlexStretchKeepEnabled())
+        return false;
+    auto* item = dynamicDowncast<RenderBlock>(box);
+    if (!item)
+        return summitFlexStretchRefused(box, "not a block"_s);
+    if (box.needsLayout()) {
+        if (box.selfNeedsLayout())
+            return summitFlexStretchRefused(box, "needs layout itself"_s);
+        static bool describeInside = std::getenv("SUMMIT_FLEX_STRETCH_TRACE") && std::getenv("SUMMIT_FLEX_STRETCH_TRACE")[0] == '1';
+        if (describeInside) {
+            for (const RenderObject* renderer = box.firstChild(); renderer; renderer = renderer->nextInPreOrder(&box)) {
+                if (!renderer->selfNeedsLayout())
+                    continue;
+                WTFLogAlways("Summit flex stretch keep:   inside needs layout: %s%s in %s\n", makeUTF8CString(summitLayoutWhyDescription(*renderer)).legacyCStringPointer(),
+                    renderer->everHadLayout() ? "" : " (new)", renderer->parent() ? makeUTF8CString(summitLayoutWhyDescription(*renderer->parent())).legacyCStringPointer() : "none");
+                break;
+            }
+        }
+        return summitFlexStretchRefused(box, "something inside needs layout"_s);
+    }
+    if (!item->everHadLayout() || item->isAnonymous() || item->document().inQuirksMode())
+        return summitFlexStretchRefused(box, "first/anonymous/quirks"_s);
+    if (item->hasRelativeLogicalHeight() || item->shouldComputeLogicalHeightFromAspectRatio())
+        return summitFlexStretchRefused(box, "relative height/aspect ratio"_s);
+    auto* layoutState = item->view().frameView().layoutContext().layoutState();
+    if (!layoutState || layoutState->isPaginated() || layoutState->lineClamp() || layoutState->legacyLineClamp() || item->enclosingFragmentedFlow())
+        return summitFlexStretchRefused(box, "paginated/line clamp"_s);
+    auto found = summitItemLayoutRuns().find(*item);
+    if (found == summitItemLayoutRuns().end() || !found->value->before)
+        return summitFlexStretchRefused(box, "no layouts"_s);
+    auto& stretched = found->value->last;
+    auto& measured = *found->value->before;
+    // The last layout run stretched the item to the height it has.
+    if (!stretched.overridingBorderBoxLogicalHeight || *stretched.overridingBorderBoxLogicalHeight != item->logicalHeight() || stretched.logicalWidth != item->logicalWidth())
+        return summitFlexStretchRefused(box, "last layout not stretched to this size"_s);
+    // The one before measured it without a height, at the same width.
+    if (measured.overridingBorderBoxLogicalHeight || measured.flexBasisIsImposed || stretched.flexBasisIsImposed)
+        return summitFlexStretchRefused(box, "layout before not a measurement"_s);
+    if (measured.overridingBorderBoxLogicalWidth != stretched.overridingBorderBoxLogicalWidth
+        || measured.containingBlockLogicalWidth != stretched.containingBlockLogicalWidth || measured.logicalWidth != stretched.logicalWidth)
+        return summitFlexStretchRefused(box, "measured at another width"_s);
+    // And the container asks for that measurement again.
+    auto now = summitCurrentItemLayoutInputs(*item);
+    now.logicalHeight = measured.logicalHeight;
+    if (now != measured)
+        return summitFlexStretchRefused(box, "measurement inputs differ"_s);
+    if (summitLayoutReuseVerifies()) {
+        summitStretchedItemsToVerify().append({ *item, item->parent(), summitStretchedItemRects(*item) });
+        return false;
+    }
+    ++summitStretchedItemsKept;
+    return true;
+}
+
+// Compares the items kept in the layout of a container that has just finished (all of them, at the end of a layout).
+static void summitVerifyStretchedItems(const RenderElement* container)
+{
+    Vector<SummitStretchedItemToVerify> items;
+    if (!container)
+        items = std::exchange(summitStretchedItemsToVerify(), { });
+    else {
+        summitStretchedItemsToVerify().removeAllMatching([&](auto& entry) {
+            if (entry.container.get() != container)
+                return false;
+            items.append(WTF::move(entry));
+            return true;
+        });
+    }
+    static unsigned verified;
+    static unsigned mismatches;
+    for (auto& entry : items) {
+        if (!entry.item)
+            continue;
+        ++verified;
+        auto rects = summitStretchedItemRects(*entry.item);
+        if (rects == entry.rects)
+            continue;
+        // A different stretched height is laid out again whether kept or not.
+        if (!rects.isEmpty() && !entry.rects.isEmpty() && rects[0].size() != entry.rects[0].size())
+            continue;
+        ++mismatches;
+        size_t index = 0;
+        while (index < rects.size() && index < entry.rects.size() && rects[index] == entry.rects[index])
+            ++index;
+        auto was = index < entry.rects.size() ? entry.rects[index] : LayoutRect { };
+        auto is = index < rects.size() ? rects[index] : LayoutRect { };
+        WTFLogAlways("Summit flex stretch keep MISMATCH: item %s (%u boxes): box %u was %.2f,%.2f %.2fx%.2f is %.2f,%.2f %.2fx%.2f\n",
+            makeUTF8CString(summitLayoutWhyDescription(*entry.item)).legacyCStringPointer(), static_cast<unsigned>(rects.size()), static_cast<unsigned>(index),
+            was.x().toFloat(), was.y().toFloat(), was.width().toFloat(), was.height().toFloat(), is.x().toFloat(), is.y().toFloat(), is.width().toFloat(), is.height().toFloat());
+    }
+    if (!items.isEmpty() && !(verified % 200))
+        WTFLogAlways("Summit flex stretch keep: %u checked, %u wrong\n", verified, mismatches);
+}
+#endif
+
 // Query containers that a style-interleaved layout sized without laying out their content.
 struct QueryContainerSkippedByInterleavedLayout {
     LayoutSize borderBoxSizeBeforeInterleavedLayout;
@@ -529,6 +1473,23 @@ void RenderBlock::restoreLayoutBitsAfterInterleavedLayout()
 void RenderBlock::layout()
 {
     StackStats::LayoutCheckPoint layoutCheckPoint;
+#if USE(SUMMIT)
+    bool summitTracksLayoutInputs = summitLayoutReuseEnabled() && (isFlexItem() || isGridItem());
+    summitLayoutReuseRefusal = { };
+    Vector<LayoutRect> summitFrameRectsToVerify;
+    String summitContextToVerify;
+    if (summitTracksLayoutInputs && summitItemLayoutIsReusable(*this)) {
+        if (summitLayoutWhyTrace().active)
+            ++summitLayoutWhyTrace().reusedItemLayouts;
+        if (!summitLayoutReuseVerifies()) {
+            clearNeedsLayout();
+            return;
+        }
+        summitFrameRectsToVerify = summitFrameRectsInItem(*this);
+        summitContextToVerify = summitLayoutReuseContext;
+    }
+    SummitLayoutWhyTraceScope summitLayoutWhyTraceScope(*this, summitLayoutReuseRefusal);
+#endif
 
     auto& layoutContext = this->layoutContext();
 
@@ -574,6 +1535,29 @@ void RenderBlock::layout()
         clearLayoutOverflow();
 
     invalidateBackgroundObscurationStatus();
+
+#if USE(SUMMIT)
+    if (!summitFrameRectsToVerify.isEmpty()) {
+        summitLayoutReuseContext = summitContextToVerify;
+        summitReportLayoutReuseMismatch(*this, summitFrameRectsToVerify);
+    }
+    if (!summitStretchedItemsToVerify().isEmpty())
+        summitVerifyStretchedItems(this);
+    if (summitTracksLayoutInputs) {
+        SummitItemLayout layout { summitCurrentItemLayoutInputs(*this), { } };
+        if (!layout.inputs.overridingBorderBoxLogicalWidth && !layout.inputs.overridingBorderBoxLogicalHeight)
+            layout.naturalLogicalSize = LayoutSize { logicalWidth(), logicalHeight() };
+        if (summitFlexStretchKeepEnabled() && isFlexItem()) {
+            auto result = summitItemLayoutRuns().ensure(*this, [&] { return makeUnique<SummitItemLayoutRuns>(layout.inputs, std::nullopt); });
+            if (!result.isNewEntry) {
+                auto& runs = *result.iterator->value;
+                runs.before = runs.last;
+                runs.last = layout.inputs;
+            }
+        }
+        summitItemLayouts().set(*this, layout);
+    }
+#endif
 }
 
 RenderBlockRareData* RenderBlock::blockRareData() const
@@ -1865,6 +2849,12 @@ std::pair<LayoutUnit, LayoutUnit> RenderBlock::computeIntrinsicLogicalWidthContr
     }
 
     auto [minContentLogicalWidth, maxContentLogicalWidth] = computeIntrinsicLogicalWidths();
+    if (logicalWidth.isAuto() && !shouldApplySizeOrInlineSizeContainment()
+        && (styleToUse.usedAppearance() == StyleAppearance::Checkbox || styleToUse.usedAppearance() == StyleAppearance::Radio)) {
+        auto naturalWidth = adjustContentBoxLogicalWidthForBoxSizing(intrinsicLogicalWidth());
+        minContentLogicalWidth = std::max(minContentLogicalWidth, naturalWidth);
+        maxContentLogicalWidth = std::max(maxContentLogicalWidth, naturalWidth);
+    }
     if (overridingLogicalWidthForFlexBasisComputation() && logicalWidth.isCalcSize() && logicalWidth.isAuto()) {
         // A flex-basis used as the main size, where `auto` means the width property rather than the width this box would otherwise take.
         std::tie(minContentLogicalWidth, maxContentLogicalWidth) = logicalWidthContributionsForSize(styleToUse.logicalWidth(), minContentLogicalWidth, maxContentLogicalWidth);

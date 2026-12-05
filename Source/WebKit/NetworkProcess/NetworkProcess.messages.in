@@ -45,6 +45,10 @@ messages -> NetworkProcess : AuxiliaryProcess WantsAsyncDispatchMessage {
     PrefetchDNS(String hostname)
     SetPersistentCredentialStorageEnabled(PAL::SessionID sessionID, bool enabled)
 #endif
+#if USE(SOUP) && USE(SUMMIT)
+    // A Tor session (#357): NetworkSessionSoup::setTorSettingsSummit's JSON.
+    SetTorSettingsSoup(PAL::SessionID sessionID, String json)
+#endif
 
 #if USE(CURL)
     SetNetworkProxySettings(PAL::SessionID sessionID, WebCore::CurlProxySettings settings)
@@ -322,5 +326,24 @@ messages -> NetworkProcess : AuxiliaryProcess WantsAsyncDispatchMessage {
 
 #if HAVE(ENHANCED_SECURITY_LINKS)
     IsEnhancedSecurityLink(URL url) -> (bool isEnhancedSecurityLink)
+#endif
+
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // Phases (bit per WebExtensionWebRequestPhaseHaiku) with at least one live blocking webRequest listener.
+    SetWebRequestBlockingPhasesHaiku(uint8_t phases)
+    // Extension declarativeNetRequest rule lists, highest precedence first (#366).
+    SetDeclarativeNetRequestOrderHaiku(Vector<std::pair<String, Vector<String>>> lists)
+    // Firefox's webRequest.filterResponseData (#383): the UI process checked
+    // the extension's access to the request.
+    AttachStreamFilterHaiku(uint64_t resourceLoadIdentifier, WebCore::ProcessIdentifier webProcessIdentifier, uint64_t filterIdentifier) -> (bool attached)
+#endif
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // Summit's CNAME uncloaking (#341): the tracker hosts, and the pages
+    // whose blocker is off.
+    SetCloakedTrackerHostsHaiku(Vector<String> hosts)
+    SetCloakedTrackerCheckHaiku(WebKit::WebPageProxyIdentifier pageIdentifier, bool checks)
+    // A session's proxy, secure DNS, partitioning and GPC (#325, #327, #329,
+    // #338): CurlNetworkSettingsHaiku's JSON.
+    SetNetworkSettingsHaiku(PAL::SessionID sessionID, String json)
 #endif
 }

@@ -1,0 +1,6 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+// WebHID (https://wicg.github.io/webhid/) shares the native USB broker.
+[Conditional=WEBUSB]
+partial interface Navigator {
+    [SecureContext, SameObject] readonly attribute HID hid;
+};

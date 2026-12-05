@@ -111,6 +111,7 @@ NonInheritedMiscData::NonInheritedMiscData(const NonInheritedMiscData& o)
     , userDrag(o.userDrag)
     , objectFit(o.objectFit)
     , resize(o.resize)
+    , hasBackdropRootAnimation(o.hasBackdropRootAnimation)
 {
 }
 
@@ -161,7 +162,8 @@ bool NonInheritedMiscData::operator==(const NonInheritedMiscData& o) const
         && userSelect == o.userSelect
         && userDrag == o.userDrag
         && objectFit == o.objectFit
-        && resize == o.resize;
+        && resize == o.resize
+        && hasBackdropRootAnimation == o.hasBackdropRootAnimation;
 }
 
 bool NonInheritedMiscData::hasFilters() const
@@ -223,6 +225,7 @@ void NonInheritedMiscData::dumpDifferences(TextStream& ts, const NonInheritedMis
     LOG_IF_DIFFERENT_WITH_CAST(UserDrag, userDrag);
     LOG_IF_DIFFERENT_WITH_CAST(ObjectFit, objectFit);
     LOG_IF_DIFFERENT_WITH_CAST(Resize, resize);
+    LOG_IF_DIFFERENT_WITH_CAST(bool, hasBackdropRootAnimation);
 }
 #endif // !LOG_DISABLED
 

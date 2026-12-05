@@ -68,6 +68,7 @@ public:
 using TextBoxRange = BoxRange<TextBoxIterator>;
 
 TextBoxIterator lineLeftmostTextBoxFor(const RenderText&);
+TextBoxIterator textBoxForTextOffset(const RenderText&, unsigned);
 TextBox textBoxFor(const LayoutIntegration::InlineContent&, const InlineDisplay::Box&);
 TextBox textBoxFor(const LayoutIntegration::InlineContent&, size_t boxIndex);
 

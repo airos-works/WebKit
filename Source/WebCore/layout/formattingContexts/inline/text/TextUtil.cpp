@@ -52,6 +52,13 @@
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/TextBreakIterator.h>
 
+#if PLATFORM(HAIKU) && USE(SKIA)
+namespace WebCore {
+// In FontCascade.cpp.
+FontCascade::CodePath summitCodePathForSimplifiedMeasuring(const FontCascade&, const TextRun&);
+}
+#endif
+
 namespace WebCore::Layout {
 
 InlineLayoutUnit TextUtil::singleSpaceWidth(const FontCascade& fontCascade, bool canUseSimplifiedContentMeasuring)
@@ -891,8 +898,14 @@ bool TextUtil::canUseSimplifiedTextMeasuring(StringView textContent, const FontC
     // Additional check on the font codepath.
     auto run = TextRun { textContent };
     run.setCharacterScanForCodePath(false);
+#if PLATFORM(HAIKU) && USE(SKIA)
+    // Kerning alone does not rule simplified measuring out; see FontCascade.cpp.
+    if (summitCodePathForSimplifiedMeasuring(fontCascade, run) != FontCascade::CodePath::Simple)
+        return false;
+#else
     if (fontCascade.codePath(run) != FontCascade::CodePath::Simple)
         return false;
+#endif
 
     if (firstLineStyle && fontCascade != firstLineStyle->fontCascade())
         return false;

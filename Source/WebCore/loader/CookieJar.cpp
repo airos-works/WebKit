@@ -61,6 +61,11 @@ IncludeSecureCookies CookieJar::shouldIncludeSecureCookies(const URL& url)
 #if HAVE(LOCALHOST_TIED_TO_LOOPBACK)
     return shouldTreatAsPotentiallyTrustworthy(url) ? IncludeSecureCookies::Yes : IncludeSecureCookies::No;
 #else
+#if USE(SUMMIT)
+    // http://*.onion is a secure context (Summit #331).
+    if (url.protocolIs("http"_s) && url.host().endsWithIgnoringASCIICase(".onion"_s))
+        return IncludeSecureCookies::Yes;
+#endif
     return url.protocolIs("https"_s) ? IncludeSecureCookies::Yes : IncludeSecureCookies::No;
 #endif
 }
@@ -123,7 +128,7 @@ String CookieJar::cookieRequestHeaderFieldValue(Document& document, const URL& u
     return result.first;
 }
 
-#if PLATFORM(COCOA)
+#if PLATFORM(COCOA) || (USE(SUMMIT) && USE(CURL))
 
 String CookieJar::cookies(Document& document, const URL& url) const
 {

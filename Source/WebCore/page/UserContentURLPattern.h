@@ -75,7 +75,7 @@ public:
     WEBCORE_EXPORT String originalHost() const;
 
     WEBCORE_EXPORT bool matchesScheme(const URL&) const;
-    bool matchesHost(const URL& url) const { return matchesHost(url.host().toStringWithoutCopying()); }
+    bool matchesHost(const URL& url) const { return matchesHost(url.host().toStringWithoutCopying()) && matchesPort(url); }
     bool matchesPath(const URL& url) const { return matchesPath(url.path().toStringWithoutCopying()); }
 
     WEBCORE_EXPORT bool matchesScheme(const UserContentURLPattern&) const;
@@ -84,13 +84,29 @@ public:
 
     NODELETE WEBCORE_EXPORT bool operator==(const UserContentURLPattern& other) const;
 
-    static bool matchesPatterns(const URL&, const Vector<String>& allowlist, const Vector<String>& blocklist);
+    // A pattern may name a port (http://localhost:3000/*, as in Chrome); none
+    // or '*' matches every port. Patterns compared with each other ignore it.
+    const String& port() const LIFETIME_BOUND { return m_port; }
+    WEBCORE_EXPORT bool matchesPort(const URL&) const;
+
+    // Besides match patterns, the lists may hold web extension globs, which
+    // match the whole URL ('*' any run of characters, '?' one): an allowlist
+    // entry "summit-include-glob:GLOB" (the URL must also match one of them)
+    // and a blocklist entry "summit-exclude-glob:GLOB". Entries that are not
+    // valid patterns never match, so other markers there are ignored.
+    WEBCORE_EXPORT static bool matchesPatterns(const URL&, const Vector<String>& allowlist, const Vector<String>& blocklist);
+    WEBCORE_EXPORT static bool matchesGlob(StringView glob, StringView test);
+    // Allowlist entries "summit-session:ID" (a session's identifier) and
+    // "summit-session:private" (any ephemeral session) limit a web extension
+    // script to tabs of those cookie stores (Firefox's cookieStoreId).
+    WEBCORE_EXPORT static bool matchesSession(const Vector<String>& allowlist, uint64_t sessionID, bool ephemeral);
 
     WEBCORE_EXPORT static std::optional<RegistrableDomain> siteMatchedByPatterns(const Vector<UserContentURLPattern>&);
 
 private:
     WEBCORE_EXPORT Error parse(StringView pattern);
     void normalizeHostAndSetMatchSubdomains();
+    bool takePort();
 
     NODELETE WEBCORE_EXPORT bool matchesHost(const String&) const;
     NODELETE WEBCORE_EXPORT bool matchesPath(const String&) const;
@@ -98,6 +114,7 @@ private:
     String m_scheme;
     String m_host;
     String m_path;
+    String m_port;
 
     Error m_error { Error::Invalid };
     bool m_matchSubdomains { false };

@@ -1,0 +1,34 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.system.display: the screens. What only ChromeOS can do answers as
+// Chrome does elsewhere ("Function available only on ChromeOS.").
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPISystemDisplay {
+
+    void getInfo([Optional, JSONValue] any flags, [Optional, CallbackHandler] function callback);
+    void getDisplayLayout([Optional, CallbackHandler] function callback);
+    void setDisplayProperties(DOMString id, [JSONValue] any info, [Optional, CallbackHandler] function callback);
+    void setDisplayLayout([ValuesAllowed] any layouts, [Optional, CallbackHandler] function callback);
+    void enableUnifiedDesktop(boolean enabled);
+    void overscanCalibrationStart(DOMString id);
+    void overscanCalibrationAdjust(DOMString id, [JSONValue] any delta);
+    void overscanCalibrationReset(DOMString id);
+    void overscanCalibrationComplete(DOMString id);
+    void showNativeTouchCalibration(DOMString id, [Optional, CallbackHandler] function callback);
+    void startCustomTouchCalibration(DOMString id);
+    void completeCustomTouchCalibration([JSONValue] any pairs, [JSONValue] any bounds);
+    void clearTouchCalibration(DOMString id);
+    void setMirrorMode([JSONValue] any info, [Optional, CallbackHandler] function callback);
+    [ImplementedAs=layoutPositions] readonly attribute any LayoutPosition;
+    [ImplementedAs=mirrorModes] readonly attribute any MirrorMode;
+    [ImplementedAs=activeStates] readonly attribute any ActiveState;
+    readonly attribute WebExtensionAPIEvent onDisplayChanged;
+
+};

@@ -388,6 +388,7 @@
 #include <JavaScriptCore/VM.h>
 #include <JavaScriptCore/WeakInlines.h>
 #include <algorithm>
+#include <cstdlib>
 #include <ctime>
 #include <ranges>
 #include <wtf/ASCIICType.h>
@@ -494,6 +495,25 @@
 
 #define DOCUMENT_RELEASE_LOG(channel, fmt, ...) RELEASE_LOG(channel, "%p - [pageID=%" PRIu64 ", frameID=%" PRIu64 ", isMainFrame=%d] Document::" fmt, this, pageID() ? pageID()->toUInt64() : 0, frameID() ? frameID()->toUInt64() : 0, this->isTopDocument(), ##__VA_ARGS__)
 #define DOCUMENT_RELEASE_LOG_ERROR(channel, fmt, ...) RELEASE_LOG_ERROR(channel, "%p - [pageID=%" PRIu64 ", frameID=%" PRIu64 ", isMainFrame=%d] Document::" fmt, this, pageID() ? pageID()->toUInt64() : 0, frameID() ? frameID()->toUInt64() : 0, this->isTopDocument(), ##__VA_ARGS__)
+
+#if USE(SUMMIT)
+namespace WebCore {
+
+#if USE(SUMMIT)
+// Off-screen animations (KeyframeEffect.cpp).
+void resumeThrottledAnimationsHaiku(Document&, const IntRect* visibleRect, bool onlyMoving = false);
+#endif
+
+bool summitInvalidateElementsWithMissingStyleHaiku(Document&);
+void summitForgetElementsWithMissingStyleHaiku(Document&);
+
+// LocalFrameView.cpp: whether the rendering update's own layout step runs
+// (updateLayoutAndStyleIfNeededRecursive), and the documents whose
+// compositing update after a style change waits for it.
+bool summitInRenderingLayoutHaiku();
+HashSet<const Document*>& summitDeferredStyleCompositingHaiku();
+}
+#endif
 
 namespace WebCore {
 
@@ -845,6 +865,9 @@ Ref<Document> Document::createNonRenderedPlaceholder(LocalFrame& frame, const UR
 Document::~Document()
 {
     ASSERT(activeDOMObjectsAreStopped());
+#if USE(SUMMIT)
+    summitDeferredStyleCompositingHaiku().remove(this);
+#endif
 
     // RejectedPromiseTracker holds a CheckedRef to us, so it must be destroyed while the CheckedPtr counter is still alive.
     removeRejectedPromiseTracker();
@@ -2279,10 +2302,10 @@ RefPtr<CaretPosition> Document::caretPositionFromPoint(double x, double y, Caret
         return nullptr;
 
     RefPtr anchorNode = position.anchorNode();
-    if (CheckedPtr textFormControl = dynamicDowncast<HTMLTextFormControlElement>(anchorNode->shadowHost())) {
+    if (RefPtr textFormControl = dynamicDowncast<HTMLTextFormControlElement>(anchorNode->shadowHost())) {
         anchorNode = textFormControl.get();
-        if ((!anchorNode->isInShadowTree() && !options.shadowRoots.size()) || (anchorNode->isInShadowTree() && options.shadowRoots.contains(Ref(anchorNode->treeScope().rootNode()))))
-            return CaretPosition::create(WTF::move(anchorNode), position.offsetInContainerNode());
+        if (!anchorNode->isInShadowTree() || options.shadowRoots.contains(Ref(anchorNode->treeScope().rootNode())))
+            return CaretPosition::create(WTF::move(anchorNode), textFormControl->indexForVisiblePosition(position));
     }
 
     bool adjustPosition = false;
@@ -2749,6 +2772,17 @@ void Document::updateRenderTree(std::unique_ptr<Style::Update> styleUpdate)
 
 void Document::resolveStyle(ResolveStyleType type)
 {
+#if USE(SUMMIT)
+    static bool summitStyleTraceEnabled = [] {
+        const char* value = std::getenv("SUMMIT_PAGE_UPDATE_TRACE");
+        return value && value[0] == '3' && !value[1];
+    }();
+    auto styleTraceStart = summitStyleTraceEnabled ? MonotonicTime::now() : MonotonicTime { };
+    Seconds treeResolveDuration;
+    Seconds renderTreeDuration;
+    Seconds interleavedLayoutDuration;
+    Seconds styleCompositingDuration;
+#endif
     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
 
     ASSERT(m_deviceScaleFactor == (page() ? page()->deviceScaleFactor() : 1));
@@ -2801,6 +2835,9 @@ void Document::resolveStyle(ResolveStyleType type)
         if (type == ResolveStyleType::Rebuild) {
             // This may get set again during style resolve.
             m_hasNodesWithMissingStyle = false;
+#if USE(SUMMIT)
+            summitForgetElementsWithMissingStyleHaiku(*this);
+#endif
 
             auto newStyle = Style::resolveForDocument(*this);
 
@@ -2820,19 +2857,45 @@ void Document::resolveStyle(ResolveStyleType type)
 
         {
             Style::TreeResolver resolver(*this, WTF::move(m_pendingRenderTreeUpdate));
+#if USE(SUMMIT)
+            auto treeResolveStart = summitStyleTraceEnabled ? MonotonicTime::now() : MonotonicTime { };
+#endif
             auto styleUpdate = resolver.resolve();
+#if USE(SUMMIT)
+            if (summitStyleTraceEnabled)
+                treeResolveDuration += MonotonicTime::now() - treeResolveStart;
+#endif
 
             while (resolver.needsInterleavedLayout()) {
                 if (styleUpdate) {
                     SetForScope interleavedLayoutScope(m_isInStyleInterleavedLayout, true);
 
+#if USE(SUMMIT)
+                    auto renderTreeStart = summitStyleTraceEnabled ? MonotonicTime::now() : MonotonicTime { };
+#endif
                     updateRenderTree(WTF::move(styleUpdate));
+#if USE(SUMMIT)
+                    if (summitStyleTraceEnabled)
+                        renderTreeDuration += MonotonicTime::now() - renderTreeStart;
+                    auto interleavedLayoutStart = summitStyleTraceEnabled ? MonotonicTime::now() : MonotonicTime { };
+#endif
 
                     if (layoutContext->needsLayout())
                         layoutContext->interleavedLayout();
+#if USE(SUMMIT)
+                    if (summitStyleTraceEnabled)
+                        interleavedLayoutDuration += MonotonicTime::now() - interleavedLayoutStart;
+#endif
                 }
 
+#if USE(SUMMIT)
+                auto treeResolveStart = summitStyleTraceEnabled ? MonotonicTime::now() : MonotonicTime { };
+#endif
                 styleUpdate = resolver.resolve();
+#if USE(SUMMIT)
+                if (summitStyleTraceEnabled)
+                    treeResolveDuration += MonotonicTime::now() - treeResolveStart;
+#endif
             }
 
             m_lastStyleUpdateSizeForTesting = styleUpdate ? styleUpdate->size() : 0;
@@ -2847,12 +2910,48 @@ void Document::resolveStyle(ResolveStyleType type)
                 fontLoader->loadPendingFonts();
 
             if (styleUpdate) {
+#if USE(SUMMIT)
+                auto renderTreeStart = summitStyleTraceEnabled ? MonotonicTime::now() : MonotonicTime { };
+#endif
                 updateRenderTree(WTF::move(styleUpdate));
                 frameView->styleAndRenderTreeDidChange();
+#if USE(SUMMIT)
+                if (summitStyleTraceEnabled)
+                    renderTreeDuration += MonotonicTime::now() - renderTreeStart;
+#endif
             }
         }
 
+#if USE(SUMMIT)
+        auto styleCompositingStart = summitStyleTraceEnabled ? MonotonicTime::now() : MonotonicTime { };
+#endif
+#if USE(SUMMIT)
+        // A style change that a script forced (it read scrollY, a box's size)
+        // leaves its compositing update to the rendering update, which makes
+        // one anyway: pages that move things in requestAnimationFrame and
+        // read layout between, as Lenis and github.com do, updated every
+        // layer's compositing several times a frame (a sixth of the main
+        // thread while they scrolled). SUMMIT_DEFER_STYLE_COMPOSITING=0
+        // updates at once again.
+        static const bool defersCompositing = [] {
+            const char* value = getenv("SUMMIT_DEFER_STYLE_COMPOSITING");
+            return !value || strcmp(value, "0");
+        }();
+        if (defersCompositing && !summitInRenderingLayoutHaiku() && page()) {
+            summitDeferredStyleCompositingHaiku().add(this);
+            protect(page())->scheduleRenderingUpdate(RenderingUpdateStep::LayerFlush);
+            updatedCompositingLayers = false;
+        } else {
+            summitDeferredStyleCompositingHaiku().remove(this);
+            updatedCompositingLayers = layoutContext->updateCompositingLayersAfterStyleChange();
+        }
+#else
         updatedCompositingLayers = layoutContext->updateCompositingLayersAfterStyleChange();
+#endif
+#if USE(SUMMIT)
+        if (summitStyleTraceEnabled)
+            styleCompositingDuration += MonotonicTime::now() - styleCompositingStart;
+#endif
 
         if (m_renderView->needsLayout())
             layoutContext->scheduleLayout();
@@ -2879,6 +2978,14 @@ void Document::resolveStyle(ResolveStyleType type)
     // Re-evaluate speculation rules after DOM changes that trigger style recalculation.
     // That helps ensure CSS selector matching works correctly.
     considerSpeculationRules();
+#if USE(SUMMIT)
+    if (summitStyleTraceEnabled) {
+        auto total = MonotonicTime::now() - styleTraceStart;
+        if (total >= 5_ms)
+            WTFLogAlways("Summit style phases: wall=%.3f document=%p total=%.1f resolve=%.1f renderTree=%.1f interleavedLayout=%.1f compositing=%.1f url=%s\n",
+                WallTime::now().secondsSinceEpoch().milliseconds(), this, total.milliseconds(), treeResolveDuration.milliseconds(), renderTreeDuration.milliseconds(), interleavedLayoutDuration.milliseconds(), styleCompositingDuration.milliseconds(), makeUTF8CString(url().string()).legacyCStringPointer());
+    }
+#endif
 }
 
 void Document::updateTextRenderer(Text& text, unsigned offsetOfReplacedText, unsigned lengthOfReplacedText)
@@ -2994,7 +3101,11 @@ bool Document::updateStyleIfNeededIgnoringPendingStylesheets()
     bool oldIgnore = m_ignorePendingStylesheets;
     m_ignorePendingStylesheets = true;
     // FIXME: This should just invalidate elements with missing styles.
+#if USE(SUMMIT)
+    if (m_hasNodesWithMissingStyle && !summitInvalidateElementsWithMissingStyleHaiku(*this))
+#else
     if (m_hasNodesWithMissingStyle)
+#endif
         scheduleFullStyleRebuild();
 
     updateRelevancyOfContentVisibilityElements();
@@ -3027,13 +3138,27 @@ static CheckedPtr<RenderElement> rootForSkippedLayout(RenderElement& rootCandida
 
 auto Document::updateLayout(OptionSet<LayoutOptions> layoutOptions, const Element* context) -> UpdateLayoutResult
 {
+#if USE(SUMMIT)
+    static bool summitLayoutTraceEnabled = [] {
+        const char* value = std::getenv("SUMMIT_PAGE_UPDATE_TRACE");
+        return value && value[0] == '3' && !value[1];
+    }();
+    auto traceStart = summitLayoutTraceEnabled ? MonotonicTime::now() : MonotonicTime { };
+    Seconds styleDuration;
+    Seconds layoutDuration;
+    Seconds compositingDuration;
+#endif
     bool oldIgnore = m_ignorePendingStylesheets;
 
     if (layoutOptions.contains(LayoutOptions::IgnorePendingStylesheets)) {
         if (!haveStylesheetsLoaded()) {
             m_ignorePendingStylesheets = true;
             // FIXME: This should just invalidate elements with missing styles.
+#if USE(SUMMIT)
+            if (m_hasNodesWithMissingStyle && !summitInvalidateElementsWithMissingStyleHaiku(*this))
+#else
             if (m_hasNodesWithMissingStyle)
+#endif
                 scheduleFullStyleRebuild();
         }
 
@@ -3064,8 +3189,15 @@ auto Document::updateLayout(OptionSet<LayoutOptions> layoutOptions, const Elemen
                 result = UpdateLayoutResult::ChangesDone;
         }
 
+#if USE(SUMMIT)
+        auto styleStart = summitLayoutTraceEnabled ? MonotonicTime::now() : MonotonicTime { };
+#endif
         if (updateStyleIfNeeded())
             result = UpdateLayoutResult::ChangesDone;
+#if USE(SUMMIT)
+        if (summitLayoutTraceEnabled)
+            styleDuration += MonotonicTime::now() - styleStart;
+#endif
 
         // LBSE: drain queued transform-attribute updates after style recalc so updateLayerTransform
         // sees post-style geometry and re-enqueues from style callbacks land in this pass.
@@ -3132,6 +3264,9 @@ auto Document::updateLayout(OptionSet<LayoutOptions> layoutOptions, const Elemen
                 return true;
             };
 
+#if USE(SUMMIT)
+            auto layoutStart = summitLayoutTraceEnabled ? MonotonicTime::now() : MonotonicTime { };
+#endif
             auto didRunLayout = runForcedLayoutOnSkippedContentIfNeeded();
             if (!didRunLayout && layoutContext->needsLayout(layoutOptions)) {
                 layoutContext->layout(layoutOptions.contains(LayoutOptions::CanDeferUpdateLayerPositions));
@@ -3139,9 +3274,18 @@ auto Document::updateLayout(OptionSet<LayoutOptions> layoutOptions, const Elemen
             }
 
             result = didRunLayout ? UpdateLayoutResult::ChangesDone : result;
+#if USE(SUMMIT)
+            if (summitLayoutTraceEnabled)
+                layoutDuration += MonotonicTime::now() - layoutStart;
+            auto compositingStart = summitLayoutTraceEnabled ? MonotonicTime::now() : MonotonicTime { };
+#endif
 
             if (layoutOptions.contains(LayoutOptions::UpdateCompositingLayers) && layoutContext->updateCompositingLayersAfterLayoutIfNeeded())
                 result = UpdateLayoutResult::ChangesDone;
+#if USE(SUMMIT)
+            if (summitLayoutTraceEnabled)
+                compositingDuration += MonotonicTime::now() - compositingStart;
+#endif
         }
     }
 
@@ -3149,6 +3293,14 @@ auto Document::updateLayout(OptionSet<LayoutOptions> layoutOptions, const Elemen
         protect(view())->flushAnyPendingPostLayoutTasks();
 
     m_ignorePendingStylesheets = oldIgnore;
+#if USE(SUMMIT)
+    if (summitLayoutTraceEnabled) {
+        auto total = MonotonicTime::now() - traceStart;
+        if (total >= 5_ms)
+            WTFLogAlways("Summit document layout: wall=%.3f document=%p total=%.1f style=%.1f layout=%.1f compositing=%.1f url=%s\n",
+                WallTime::now().secondsSinceEpoch().milliseconds(), this, total.milliseconds(), styleDuration.milliseconds(), layoutDuration.milliseconds(), compositingDuration.milliseconds(), makeUTF8CString(url().string()).legacyCStringPointer());
+    }
+#endif
     return result;
 }
 
@@ -3186,6 +3338,12 @@ std::unique_ptr<Style::ComputedStyle> Document::styleForElementIgnoringPendingSt
 bool Document::updateLayoutIfDimensionsOutOfDate(Element& element, OptionSet<DimensionsCheck> dimensionsCheck, OptionSet<LayoutOptions> layoutOptions)
 {
     ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
+
+#if USE(SUMMIT)
+    // A script asks where an element is: off-screen elements whose transform
+    // animations were held back (KeyframeEffect.cpp) are moved to now.
+    resumeThrottledAnimationsHaiku(*this, nullptr, true);
+#endif
 
     // If the stylesheets haven't loaded, just give up and do a full layout ignoring pending stylesheets.
     if (!haveStylesheetsLoaded()) {
@@ -3464,6 +3622,9 @@ void Document::createRenderTree()
 
     renderView->setIsInWindow(true);
 
+    // Collect injected author styles even when the document has no stylesheet
+    // nodes to trigger an active stylesheet update.
+    styleScope().didChangeActiveStyleSheetCandidates();
     resolveStyle(ResolveStyleType::Rebuild);
 
 #if PLATFORM(MAC)
@@ -3474,6 +3635,7 @@ void Document::createRenderTree()
 
 void Document::didBecomeCurrentDocumentInFrame()
 {
+    IntersectionObserver::documentsMayHaveBecomeFullyActive();
     protect(frame()->script())->updateDocument();
 
     // Many of these functions have event handlers which can detach the frame synchronously, so we must check repeatedly in this function.
@@ -3553,6 +3715,7 @@ void Document::willDetachPage()
 void Document::attachToCachedFrame(CachedFrameBase& cachedFrame)
 {
     RELEASE_ASSERT(cachedFrame.document() == this);
+    IntersectionObserver::documentsMayHaveBecomeFullyActive();
     ASSERT(cachedFrame.view());
     ASSERT(m_backForwardCacheState == Document::InBackForwardCache);
     if (CheckedPtr localFrameView = dynamicDowncast<LocalFrameView>(cachedFrame.view()))
@@ -6234,6 +6397,37 @@ void Document::runScrollSteps()
     if (auto page = this->page(); page && page->shouldDeferScrollEvents())
         return;
 
+#if USE(SUMMIT)
+    static bool summitPageUpdateTraceEnabled = [] {
+        const char* value = std::getenv("SUMMIT_PAGE_UPDATE_TRACE");
+        return value && (value[0] == '1' || value[0] == '2') && !value[1];
+    }();
+    MonotonicTime traceStart;
+    MonotonicTime traceLast;
+    Seconds animationServiceDuration;
+    Seconds anchoringDuration;
+    Seconds targetSetupDuration;
+    Seconds willDispatchDuration;
+    Seconds eventDispatchDuration;
+    Seconds didDispatchDuration;
+    Seconds visualViewportDuration;
+    Seconds maximumEventDispatchDuration;
+    unsigned targetCount = 0;
+    unsigned documentTargetCount = 0;
+    unsigned elementTargetCount = 0;
+    unsigned scrollTargetCount = 0;
+    unsigned scrollendTargetCount = 0;
+    if (summitPageUpdateTraceEnabled)
+        traceStart = traceLast = MonotonicTime::now();
+    auto markTracePhase = [&](Seconds& duration) {
+        if (!summitPageUpdateTraceEnabled)
+            return;
+        auto now = MonotonicTime::now();
+        duration += now - traceLast;
+        traceLast = now;
+    };
+#endif
+
     // Service user scroll animations before scroll event dispatch.
     if (RefPtr frameView = view()) {
         MonotonicTime now = MonotonicTime::now();
@@ -6255,7 +6449,13 @@ void Document::runScrollSteps()
         if (scrollAnimationsInProgress)
             protect(page())->scheduleRenderingUpdate({ RenderingUpdateStep::Scroll });
 
+#if USE(SUMMIT)
+        markTracePhase(animationServiceDuration);
+#endif
         frameView->adjustScrollAnchoringPositionForScrollableAreas();
+#if USE(SUMMIT)
+        markTracePhase(anchoringDuration);
+#endif
     }
 
     // FIXME: The order of dispatching is not specified: https://github.com/WICG/visual-viewport/issues/66.
@@ -6264,6 +6464,15 @@ void Document::runScrollSteps()
         auto currentTargets = WTF::move(m_pendingScrollEventTargetList->targets);
         for (auto& [reachableTarget, type] : currentTargets) {
             Ref target = reachableTarget.get();
+#if USE(SUMMIT)
+            if (summitPageUpdateTraceEnabled) {
+                ++targetCount;
+                documentTargetCount += target->isDocumentNode();
+                elementTargetCount += !target->isDocumentNode();
+                scrollTargetCount += type == ScrollEventType::Scroll;
+                scrollendTargetCount += type == ScrollEventType::Scrollend;
+            }
+#endif
             auto bubbles = target->isDocumentNode() ? Event::CanBubble::Yes : Event::CanBubble::No;
             auto eventName = [&] {
                 switch (type) {
@@ -6285,13 +6494,31 @@ void Document::runScrollSteps()
                 return frameView->scrollableAreaForNode(target);
             }();
 
+#if USE(SUMMIT)
+            markTracePhase(targetSetupDuration);
+#endif
             if (CheckedPtr scrollableArea = targetScrollableArea)
                 scrollableArea->willDispatchScrollEvent();
+#if USE(SUMMIT)
+            markTracePhase(willDispatchDuration);
+            auto eventDispatchStart = summitPageUpdateTraceEnabled ? MonotonicTime::now() : MonotonicTime { };
+#endif
 
             target->dispatchEvent(Event::create(eventName, bubbles, Event::IsCancelable::No));
+#if USE(SUMMIT)
+            if (summitPageUpdateTraceEnabled) {
+                auto duration = MonotonicTime::now() - eventDispatchStart;
+                eventDispatchDuration += duration;
+                maximumEventDispatchDuration = std::max(maximumEventDispatchDuration, duration);
+                traceLast = MonotonicTime::now();
+            }
+#endif
 
             if (CheckedPtr scrollableArea = targetScrollableArea)
                 scrollableArea->didDispatchScrollEvent();
+#if USE(SUMMIT)
+            markTracePhase(didDispatchDuration);
+#endif
         }
     }
     if (m_needsVisualViewportScrollEvent) {
@@ -6300,6 +6527,17 @@ void Document::runScrollSteps()
         if (RefPtr window = this->window())
             protect(window->visualViewport())->dispatchEvent(Event::create(eventNames().scrollEvent, Event::CanBubble::No, Event::IsCancelable::No));
     }
+#if USE(SUMMIT)
+    markTracePhase(visualViewportDuration);
+    if (summitPageUpdateTraceEnabled) {
+        auto total = MonotonicTime::now() - traceStart;
+        if (total >= 33_ms)
+            WTFLogAlways("Summit scroll steps: document=%p total=%.1f animationService=%.1f anchoring=%.1f targetSetup=%.1f willDispatch=%.1f eventDispatch=%.1f didDispatch=%.1f visualViewport=%.1f targets=%u documentTargets=%u elementTargets=%u scrollTargets=%u scrollendTargets=%u maxEventDispatch=%.1f\n",
+                this, total.milliseconds(), animationServiceDuration.milliseconds(), anchoringDuration.milliseconds(), targetSetupDuration.milliseconds(),
+                willDispatchDuration.milliseconds(), eventDispatchDuration.milliseconds(), didDispatchDuration.milliseconds(), visualViewportDuration.milliseconds(),
+                targetCount, documentTargetCount, elementTargetCount, scrollTargetCount, scrollendTargetCount, maximumEventDispatchDuration.milliseconds());
+    }
+#endif
 }
 
 void Document::flushDeferredScrollEvents()
@@ -7985,6 +8223,7 @@ void Document::setBackForwardCacheState(BackForwardCacheState state)
     if (m_backForwardCacheState == state)
         return;
 
+    IntersectionObserver::documentsMayHaveBecomeFullyActive();
     m_backForwardCacheState = state;
 
     RefPtr frameView = view();
@@ -8086,6 +8325,8 @@ void Document::resume(ReasonForSuspension reason)
 {
     if (!m_isSuspended)
         return;
+
+    IntersectionObserver::documentsMayHaveBecomeFullyActive();
 
     for (auto element : copyToVectorOf<Ref<Element>>(m_documentSuspensionCallbackElements))
         element->resumeFromDocumentSuspension();
@@ -9417,6 +9658,14 @@ Variant<Document::SkipTransition, Vector<AtomString>> Document::resolveViewTrans
 {
     if (hidden())
         return SkipTransition { };
+
+#if USE(SUMMIT)
+    // A view transition is drawn by compositing layers (setActiveViewTransition
+    // enters compositing mode). A page painted without compositing asks a
+    // renderer that has no layers for them and the web process stops (#302).
+    if (!settings().acceleratedCompositingEnabled())
+        return SkipTransition { };
+#endif
 
     RefPtr rule = protect(styleScope().resolver())->viewTransitionRule();
     if (rule && rule->computedNavigation() == ViewTransitionNavigation::Auto)
@@ -11016,21 +11265,54 @@ void Document::removeIntersectionObserver(IntersectionObserver& observer)
 static void updateAndNotifyIntersectionObservers(const Vector<WeakPtr<IntersectionObserver>>& intersectionObservers, const Frame& hostFrame)
 {
     Vector<WeakPtr<IntersectionObserver>> intersectionObserversWithPendingNotifications;
+#if USE(SUMMIT)
+    static bool traceIntersectionObservers = [] {
+        const char* value = std::getenv("SUMMIT_PAGE_UPDATE_TRACE");
+        return value && value[0] == '2' && !value[1];
+    }();
+    auto traceStart = traceIntersectionObservers ? MonotonicTime::now() : MonotonicTime { };
+    Seconds updateDuration;
+    Seconds slowestUpdate;
+    unsigned updatedObservers = 0;
+#endif
 
     for (auto& weakObserver : intersectionObservers) {
         RefPtr observer = weakObserver.get();
         if (!observer)
             continue;
 
+#if USE(SUMMIT)
+        auto updateStart = traceIntersectionObservers ? MonotonicTime::now() : MonotonicTime { };
+#endif
         auto needNotify = observer->updateObservations(hostFrame);
+#if USE(SUMMIT)
+        if (traceIntersectionObservers) {
+            auto duration = MonotonicTime::now() - updateStart;
+            updateDuration += duration;
+            slowestUpdate = std::max(slowestUpdate, duration);
+            ++updatedObservers;
+        }
+#endif
         if (needNotify == IntersectionObserver::NeedNotify::Yes)
             intersectionObserversWithPendingNotifications.append(observer);
     }
 
+#if USE(SUMMIT)
+    auto notifyStart = traceIntersectionObservers ? MonotonicTime::now() : MonotonicTime { };
+#endif
     for (auto& weakObserver : intersectionObserversWithPendingNotifications) {
         if (RefPtr observer = weakObserver.get())
             observer->notify();
     }
+#if USE(SUMMIT)
+    if (traceIntersectionObservers) {
+        auto total = MonotonicTime::now() - traceStart;
+        if (total >= 5_ms)
+            WTFLogAlways("Summit intersection observers: frame=%p total=%.1f update=%.1f notify=%.1f observers=%u notified=%zu slowestUpdate=%.1f\n",
+                &hostFrame, total.milliseconds(), updateDuration.milliseconds(), (MonotonicTime::now() - notifyStart).milliseconds(),
+                updatedObservers, intersectionObserversWithPendingNotifications.size(), slowestUpdate.milliseconds());
+    }
+#endif
 }
 
 void Document::updateRemoteIntersectionObservers()
@@ -12174,6 +12456,16 @@ const Style::ComputedStyle& Document::initialStyle() const
         auto initialComputedFontSize = Style::fontSizeForKeyword(CSSValueID::Medium, false, *this);
         auto initialUsedFontSize = Style::usedFontSizeFromComputedSize(initialComputedFontSize, false, zoomForFontDescription, Style::MinimumFontSizeRule::AbsoluteAndRelative, settingsValues());
         auto allowUserInstalledFonts = settings().shouldAllowUserInstalledFonts() ? AllowUserInstalledFonts::Yes : AllowUserInstalledFonts::No;
+#if USE(SUMMIT)
+        // Fingerprinting protection (Summit #323): only fonts every Summit
+        // has. On Haiku and Android nothing else limits the fonts.
+        if (advancedPrivacyProtections().contains(AdvancedPrivacyProtections::FingerprintingProtections))
+            allowUserInstalledFonts = AllowUserInstalledFonts::No;
+#if PLATFORM(HAIKU) || OS(ANDROID)
+        else
+            allowUserInstalledFonts = AllowUserInstalledFonts::Yes;
+#endif
+#endif
 
         FontCascadeDescription fontDescription;
         fontDescription.setComputedLocale(contentLanguage());
@@ -12686,6 +12978,16 @@ std::optional<uint64_t> Document::noiseInjectionHashSalt() const
 {
     if (!page() || !noiseInjectionPolicies())
         return std::nullopt;
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #322): the salt of the page's site
+    // and browsing session, which the embedder gives with the main frame's
+    // navigation. Every frame of the page reads with the top-level site's
+    // salt, as in Brave: a third party's canvas differs between the sites
+    // that embed it, and a site reads the same values in all its tabs.
+    RefPtr mainDocument = mainFrameDocument();
+    if (RefPtr loader = mainDocument ? mainDocument->loader() : nullptr; loader && loader->noiseInjectionHashSalt())
+        return loader->noiseInjectionHashSalt();
+#endif
     return protect(page())->noiseInjectionHashSaltForDomain(RegistrableDomain { m_url });
 }
 
@@ -12819,6 +13121,16 @@ RefPtr<ViewTransition> Document::startViewTransition(StartViewTransitionCallback
         return viewTransition;
     }
 
+#if USE(SUMMIT)
+    // Without compositing there is nothing to draw the transition with (see
+    // resolveViewTransitionRule()): the update callback still runs and the
+    // page shows the new state at once, as if the transition were skipped.
+    if (!settings().acceleratedCompositingEnabled()) {
+        viewTransition->skipViewTransition(Exception { ExceptionCode::InvalidStateError, "View transition was skipped because the page is painted without compositing."_s });
+        return viewTransition;
+    }
+#endif
+
     if (RefPtr activeViewTransition = m_activeViewTransition)
         activeViewTransition->skipViewTransition(Exception { ExceptionCode::AbortError, "Old view transition aborted by new view transition."_s });
 
@@ -12843,7 +13155,7 @@ void Document::performPendingViewTransitions()
     else if (activeViewTransition->phase() == ViewTransitionPhase::Animating)
         activeViewTransition->handleTransitionFrame();
 
-    if (m_activeViewTransition)
+    if (m_activeViewTransition && m_activeViewTransition->phase() != ViewTransitionPhase::PendingDone)
         scheduleRenderingUpdate(RenderingUpdateStep::PerformPendingViewTransitions);
 }
 
@@ -13027,7 +13339,10 @@ void Document::updateCachedSetInnerHTML(const String& sourceString, ContainerNod
 {
     auto& cache = cachedSetInnerHTML();
 
-    if (sourceString.length() < cache.source.length() || sourceString.length() > maxCachedSetInnerHTMLStringSize())
+    // Summit (#284): a shorter string for the same container replaces the cache too (a list that
+    // lost items), so later assignments can still reuse its leading children.
+    bool sameContainer = cache.cachedContainer.get() == &container;
+    if ((!sameContainer && sourceString.length() < cache.source.length()) || sourceString.length() > maxCachedSetInnerHTMLStringSize())
         return;
 
     cache.source = sourceString;

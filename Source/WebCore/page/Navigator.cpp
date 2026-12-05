@@ -23,8 +23,22 @@
 #include "config.h"
 #include "Navigator.h"
 
+#if USE(DAWN)
+#include "Modules/WebGPU/Dawn/WebGPUCreateDawn.h"
+#endif
+#if ENABLE(WEBUSB)
+#include "HID.h"
+#include "USB.h"
+#endif
+#if ENABLE(WEB_BLUETOOTH)
+#include "Bluetooth.h"
+#endif
+
+#include "AdvancedPrivacyProtections.h"
 #include "BadgeClient.h"
 #include "Chrome.h"
+#include "ChromeClient.h"
+#include "ProtocolHandlerUtilities.h"
 #include "CookieJar.h"
 #include "DOMMimeType.h"
 #include "DOMMimeTypeArray.h"
@@ -66,6 +80,29 @@
 #include <wtf/WeakPtr.h>
 
 namespace WebCore {
+#if ENABLE(WEBUSB)
+USB& Navigator::usb()
+{
+    if (!m_usb)
+        m_usb = USB::create(*document());
+    return *m_usb;
+}
+HID& Navigator::hid()
+{
+    if (!m_hid)
+        m_hid = HID::create(*document());
+    return *m_hid;
+}
+#endif
+#if ENABLE(WEB_BLUETOOTH)
+Bluetooth& Navigator::bluetooth()
+{
+    if (!m_bluetooth)
+        m_bluetooth = Bluetooth::create(*document());
+    return *m_bluetooth;
+}
+#endif
+
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Navigator);
 
@@ -130,6 +167,52 @@ bool Navigator::onLine() const
 {
     return platformStrategies()->loaderStrategy()->isOnLine();
 }
+
+#if ENABLE(CUSTOM_PROTOCOL_HANDLERS)
+static ExceptionOr<URL> normalizeProtocolHandler(Document& document, const String& scheme, const String& value)
+{
+    if (!isAllowedProtocolHandlerScheme(scheme))
+        return Exception { ExceptionCode::SecurityError, "This scheme cannot be registered by a website."_s };
+    if (!value.contains("%s"_s))
+        return Exception { ExceptionCode::SyntaxError, "A protocol handler URL must contain %s."_s };
+    auto url = document.encodingParseURL(value);
+    if (!url.isValid())
+        return Exception { ExceptionCode::SyntaxError, "Invalid protocol handler URL."_s };
+    if (!url.protocolIsInHTTPFamily() || !document.securityOrigin().isSameOriginAs(SecurityOrigin::create(url)))
+        return Exception { ExceptionCode::SecurityError, "A protocol handler must be an HTTP(S) URL on this origin."_s };
+    if (!document.isFullyActive())
+        return Exception { ExceptionCode::InvalidStateError, "The registering document is not active."_s };
+    return url;
+}
+
+ExceptionOr<void> Navigator::registerProtocolHandler(const String& scheme, const String& value)
+{
+    RefPtr document = this->document();
+    RefPtr frame = this->frame();
+    if (!document || !frame || !frame->page())
+        return Exception { ExceptionCode::InvalidStateError };
+    auto normalizedScheme = scheme.convertToASCIILowercase();
+    auto result = normalizeProtocolHandler(*document, normalizedScheme, value);
+    if (result.hasException())
+        return result.releaseException();
+    frame->page()->chrome().client().protocolHandlerRequested(*frame, normalizedScheme, result.releaseReturnValue(), false);
+    return { };
+}
+
+ExceptionOr<void> Navigator::unregisterProtocolHandler(const String& scheme, const String& value)
+{
+    RefPtr document = this->document();
+    RefPtr frame = this->frame();
+    if (!document || !frame || !frame->page())
+        return Exception { ExceptionCode::InvalidStateError };
+    auto normalizedScheme = scheme.convertToASCIILowercase();
+    auto result = normalizeProtocolHandler(*document, normalizedScheme, value);
+    if (result.hasException())
+        return result.releaseException();
+    frame->page()->chrome().client().protocolHandlerRequested(*frame, normalizedScheme, result.releaseReturnValue(), true);
+    return { };
+}
+#endif
 
 static std::optional<URL> shareableURLForShareData(ScriptExecutionContext& context, const ShareData& data)
 {
@@ -372,7 +455,7 @@ bool Navigator::standalone() const
 
 #endif
 
-#if HAVE(WEBGPU_IMPLEMENTATION)
+#if HAVE(WEBGPU_IMPLEMENTATION) || USE(DAWN)
 // Used both for the first backing of navigator.gpu and for each one that replaces a lost backing.
 static RefPtr<WebGPUIntegration> createGPUForWebGPU(LocalFrame& frame)
 {
@@ -381,13 +464,19 @@ static RefPtr<WebGPUIntegration> createGPUForWebGPU(LocalFrame& frame)
     RefPtr page = frame.page();
     if (!page)
         return nullptr;
+#if USE(DAWN)
+    // WebGPU on Dawn runs in the web process (as WebGL does on this port), on the main
+    // thread's Dawn instance (Modules/WebGPU/Dawn).
+    return createDawnGPU();
+#else
     return page->chrome().createGPUForWebGPU();
+#endif
 }
 #endif
 
 GPU* Navigator::gpu()
 {
-#if HAVE(WEBGPU_IMPLEMENTATION)
+#if HAVE(WEBGPU_IMPLEMENTATION) || USE(DAWN)
     if (!m_gpuForWebGPU) {
         RefPtr frame = this->frame();
         if (!frame)
@@ -402,6 +491,11 @@ GPU* Navigator::gpu()
                 return nullptr;
             return createGPUForWebGPU(*frame);
         }));
+#if USE(SUMMIT)
+        // Fingerprinting protection (Summit #323): no GPU names.
+        if (RefPtr page = frame->page(); page && page->advancedPrivacyProtections().contains(AdvancedPrivacyProtections::FingerprintingProtections))
+            m_gpuForWebGPU->setHidesAdapterInfo(true);
+#endif
     }
 #endif
 

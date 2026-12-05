@@ -27,6 +27,24 @@
 #include "config.h"
 #include "CurlContext.h"
 
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+#include "CurlNetworkSettingsHaiku.h"
+#endif
+#include <wtf/text/StringToIntegerConversion.h>
+
+#include <cstdlib>
+#include <cstring>
+#if PLATFORM(HAIKU)
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <cstdio>
+#include <sys/socket.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+#include <wtf/Lock.h>
+#endif
+
 #if USE(CURL)
 #include "CertificateInfo.h"
 #include "CurlRequestScheduler.h"
@@ -289,6 +307,140 @@ CURLMsg* CurlMultiHandle::readInfo(int& messagesInQueue)
     return curl_multi_info_read(m_multiHandle, &messagesInQueue);
 }
 
+#if PLATFORM(HAIKU)
+// The connections' sockets, for closing those whose local address went away
+// (NetworkStateNotifierHaiku.cpp): Haiku's TCP never fails them, and libcurl
+// would keep sending requests on them. A connection closes its socket with
+// the callback of the transfer that opened it, after that transfer may be
+// gone: the callbacks take no data.
+static Lock connectionSocketsLockHaiku;
+static Vector<curl_socket_t>& connectionSocketsHaiku() WTF_REQUIRES_LOCK(connectionSocketsLockHaiku)
+{
+    static NeverDestroyed<Vector<curl_socket_t>> sockets;
+    return sockets;
+}
+
+// Whether the OS's TCP sizes a connection's send queue itself (see openSocketHaiku()):
+// air/OS from hrev60207+2648 (its revision counts the commits since hrev60207).
+static bool osSizesSendQueueHaiku()
+{
+    struct utsname name;
+    if (uname(&name))
+        return false;
+    unsigned base = 0;
+    unsigned count = 0;
+    if (sscanf(name.version, "hrev%u+%u", &base, &count) != 2)
+        return false;
+    return base > 60207 || (base == 60207 && count >= 2648);
+}
+
+static curl_socket_t openSocketHaiku(void*, curlsocktype purpose, struct curl_sockaddr* address)
+{
+    // As libcurl opens them, not inherited by programs started.
+    curl_socket_t socket = ::socket(address->family, address->socktype, address->protocol);
+    if (socket != CURL_SOCKET_BAD)
+        fcntl(socket, F_SETFD, FD_CLOEXEC);
+    // Haiku's TCP used to size only its receive buffer to the connection; the
+    // send queue stayed at the 64 KB default, so no more than 64 KB was ever
+    // in flight and an upload moved at most 64 KB per round trip, whatever
+    // the link (#216). To Sydney (22 ms) from the X399: 2.7 MB/s; with 256 KB
+    // 5.6-9.5 MB/s every time (larger queues were erratic then). air/OS's TCP
+    // grows the send queue with the congestion window since hrev60207+2648
+    // (haiku aa3cdec157, with the loss recovery fixes up to +2743), unless
+    // the application sets SO_SNDBUF: there the size is left to it. 10 MB
+    // fetch POSTs to Sydney on +2743: 9.5 MB/s with 256 KB, 25-31 MB/s
+    // without. SUMMIT_TCP_SEND_BUFFER sets the size in bytes, 0 leaves the
+    // OS's. libcurl adds SOCK_CLOEXEC to the type it passes.
+    static const int sendBufferSize = [] {
+        if (const char* value = getenv("SUMMIT_TCP_SEND_BUFFER"))
+            return atoi(value);
+        return osSizesSendQueueHaiku() ? 0 : 256 * 1024;
+    }();
+    if (socket != CURL_SOCKET_BAD && (address->socktype & ~(SOCK_CLOEXEC | SOCK_NONBLOCK)) == SOCK_STREAM && sendBufferSize > 0)
+        setsockopt(socket, SOL_SOCKET, SO_SNDBUF, &sendBufferSize, sizeof(sendBufferSize));
+    if (socket != CURL_SOCKET_BAD && purpose == CURLSOCKTYPE_IPCXN && (address->family == AF_INET || address->family == AF_INET6)) {
+        Locker locker { connectionSocketsLockHaiku };
+        connectionSocketsHaiku().append(socket);
+    }
+    return socket;
+}
+
+static int closeSocketHaiku(void*, curl_socket_t socket)
+{
+    {
+        Locker locker { connectionSocketsLockHaiku };
+        connectionSocketsHaiku().removeFirst(socket);
+    }
+    return ::close(socket);
+}
+
+static String socketAddressHaiku(const sockaddr_storage& address, int* port)
+{
+    char text[INET6_ADDRSTRLEN] = { };
+    if (address.ss_family == AF_INET) {
+        auto& inet = reinterpret_cast<const sockaddr_in&>(address);
+        inet_ntop(AF_INET, &inet.sin_addr, text, sizeof(text));
+        if (port)
+            *port = ntohs(inet.sin_port);
+    } else if (address.ss_family == AF_INET6) {
+        auto& inet6 = reinterpret_cast<const sockaddr_in6&>(address);
+        inet_ntop(AF_INET6, &inet6.sin6_addr, text, sizeof(text));
+        if (port)
+            *port = ntohs(inet6.sin6_port);
+    }
+    return String::fromLatin1(text);
+}
+
+// Ends the connections from the local address (and port, unless 0): each
+// socket is replaced, under its descriptor, with one end of a socket pair
+// whose other end is closed, which reads as ended at once. libcurl fails what
+// was on them and leaves them out of its pool; its close callback then closes
+// the replacement. Shutting the TCP socket down would not do: Haiku's TCP
+// sends the FIN but goes on waiting for the peer's, which never comes from a
+// dead connection. Returns how many there were.
+static unsigned closeConnectionsHaiku(const Function<bool(const String&, int)>& matches)
+{
+    unsigned closed = 0;
+    {
+        Locker locker { connectionSocketsLockHaiku };
+        for (auto socket : connectionSocketsHaiku()) {
+            sockaddr_storage address { };
+            socklen_t length = sizeof(address);
+            if (getsockname(socket, reinterpret_cast<sockaddr*>(&address), &length))
+                continue;
+            int port = 0;
+            if (!matches(socketAddressHaiku(address, &port), port))
+                continue;
+            int pair[2];
+            if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair))
+                continue;
+            ::close(pair[1]);
+            fcntl(pair[0], F_SETFL, fcntl(pair[0], F_GETFL) | O_NONBLOCK);
+            if (dup2(pair[0], socket) == socket) {
+                fcntl(socket, F_SETFD, FD_CLOEXEC);
+                ++closed;
+            }
+            ::close(pair[0]);
+        }
+    }
+    // A worker waiting in poll() for the old socket is not told.
+    if (closed)
+        CurlContext::singleton().scheduler().wakeUpHaiku();
+    return closed;
+}
+
+void closeConnectionsFromHaiku(const Vector<String>& addresses)
+{
+    if (auto closed = closeConnectionsHaiku([&](const String& address, int) { return addresses.contains(address); }))
+        fprintf(stderr, "Summit net: closed %u connection%s whose local address went away\n", closed, closed == 1 ? "" : "s");
+}
+
+bool closeConnectionFromHaiku(const String& address, int port)
+{
+    return port && closeConnectionsHaiku([&](const String& socketAddress, int socketPort) { return socketPort == port && socketAddress == address; });
+}
+#endif
+
 // CurlHandle -------------------------------------------------
 
 CurlHandle::CurlHandle()
@@ -297,6 +449,10 @@ CurlHandle::CurlHandle()
     curl_easy_setopt(m_handle, CURLOPT_ERRORBUFFER, m_errorBuffer);
     curl_easy_setopt(m_handle, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(m_handle, CURLOPT_COOKIEFILE, nullptr);
+#if PLATFORM(HAIKU)
+    curl_easy_setopt(m_handle, CURLOPT_OPENSOCKETFUNCTION, openSocketHaiku);
+    curl_easy_setopt(m_handle, CURLOPT_CLOSESOCKETFUNCTION, closeSocketHaiku);
+#endif
 
     enableShareHandle();
     enableAcceptEncoding();
@@ -359,11 +515,26 @@ void CurlHandle::disableServerTrustEvaluation()
     setSslVerifyHost(CurlHandle::VerifyHost::LooseNameCheck);
 }
 
+#if USE(SUMMIT)
+void CurlHandle::pinServerCertificateHaiku(const Vector<uint8_t>& leafSHA256)
+{
+    m_pinnedCertificateHaiku = leafSHA256;
+    // The chain is still checked, and the verifier accepts only this leaf;
+    // its names were shown to the user, so curl doesn't compare them.
+    setSslVerifyPeer(CurlHandle::VerifyPeer::Enable);
+    setSslVerifyHost(CurlHandle::VerifyHost::LooseNameCheck);
+}
+#endif
+
 CURLcode CurlHandle::willSetupSslCtx(void* sslCtx)
 {
     if (!sslCtx)
         return CURLE_ABORTED_BY_CALLBACK;
 
+#if USE(SUMMIT)
+    if (!m_sslVerifier && !m_pinnedCertificateHaiku.isEmpty())
+        lazyInitialize(m_sslVerifier, makeUnique<CurlSSLVerifier>(sslCtx, m_pinnedCertificateHaiku));
+#endif
     if (!m_sslVerifier)
         lazyInitialize(m_sslVerifier, makeUnique<CurlSSLVerifier>(sslCtx));
 
@@ -495,15 +666,118 @@ void CurlHandle::enableProxyRequestHeaders()
     curl_easy_setopt(m_handle, CURLOPT_PROXYHEADER, headers);
 }
 
+#if PLATFORM(HAIKU)
+// libcurl keeps Alt-Svc in a file each transfer reads when it starts and
+// writes when it ends, so of transfers that overlap the last one to end wins
+// and the others' entries are lost: a page's own origin rarely kept its h3
+// entry, and HTTP/3 was hardly ever used. The network process remembers the
+// origins itself, from the responses' Alt-Svc headers (an h3 alternative on
+// the same port, for its max age, 24 hours by default; "clear" forgets),
+// and asks libcurl for HTTP/3 for them, which falls back to TCP when QUIC
+// does not get through. SUMMIT_HTTP3=0 leaves it to libcurl's own cache.
+static bool usesHttp3OriginsHaiku()
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_HTTP3");
+        return !value || strcmp(value, "0");
+    }();
+    return enabled;
+}
+
+static String http3OriginKeyHaiku(const URL& url, const String& partition = { })
+{
+    if (!partition.isEmpty())
+        return makeString(partition, ' ', url.host(), ':', url.port().value_or(443));
+    return makeString(url.host(), ':', url.port().value_or(443));
+}
+
+void CurlContext::noteAlternativeServiceHaiku(const URL& url, StringView value, const String& partition)
+{
+    if (!m_isHttp3Enabled || !usesHttp3OriginsHaiku() || !url.protocolIs("https"_s))
+        return;
+    auto key = http3OriginKeyHaiku(url, partition);
+    if (value.trim(isASCIIWhitespace<char16_t>) == "clear"_s) {
+        Locker locker { m_http3OriginsLock };
+        m_http3OriginsHaiku.remove(key);
+        return;
+    }
+    const auto samePort = makeString("h3=\":"_s, url.port().value_or(443), '"');
+    for (auto alternative : value.split(',')) {
+        alternative = alternative.trim(isASCIIWhitespace<char16_t>);
+        if (!alternative.startsWith(StringView(samePort)))
+            continue;
+        Seconds maxAge = 24_h;
+        for (auto parameter : alternative.split(';')) {
+            parameter = parameter.trim(isASCIIWhitespace<char16_t>);
+            if (parameter.startsWith("ma="_s)) {
+                if (auto seconds = parseInteger<uint64_t>(parameter.substring(3)))
+                    maxAge = Seconds(std::min<uint64_t>(*seconds, 30 * 24 * 3600));
+            }
+        }
+        Locker locker { m_http3OriginsLock };
+        if (maxAge)
+            m_http3OriginsHaiku.set(key, MonotonicTime::now() + maxAge);
+        else
+            m_http3OriginsHaiku.remove(key);
+        return;
+    }
+}
+
+#if USE(SUMMIT)
+void CurlContext::forgetHttp3OriginsHaiku(uint64_t sessionKey)
+{
+    auto prefix = makeString(sessionKey, ' ');
+    Locker locker { m_http3OriginsLock };
+    m_http3OriginsHaiku.removeIf([&](auto& entry) { return entry.key.startsWith(prefix); });
+}
+#endif
+
+bool CurlContext::prefersHttp3Haiku(const URL& url, const String& partition)
+{
+    if (!m_isHttp3Enabled || !usesHttp3OriginsHaiku() || !url.protocolIs("https"_s))
+        return false;
+    Locker locker { m_http3OriginsLock };
+    auto found = m_http3OriginsHaiku.find(http3OriginKeyHaiku(url, partition));
+    if (found == m_http3OriginsHaiku.end())
+        return false;
+    if (found->value < MonotonicTime::now()) {
+        m_http3OriginsHaiku.remove(found);
+        return false;
+    }
+    return true;
+}
+#endif
+
 void CurlHandle::enableHttp()
 {
     auto isHttp2Enabled = CurlContext::singleton().isHttp2Enabled();
     auto isHttp3Enabled = CurlContext::singleton().isHttp3Enabled();
 
+#if PLATFORM(HAIKU)
+#if USE(SUMMIT)
+    // Through a proxy, QUIC would go around it (#329): TCP only.
+    if (!m_usesProxyHaiku && CurlContext::singleton().prefersHttp3Haiku(m_url, m_http3ScopeHaiku)) {
+#else
+    if (CurlContext::singleton().prefersHttp3Haiku(m_url)) {
+#endif
+        // HTTP/3 first, TCP (h2 or HTTP/1.1) if QUIC fails.
+        curl_easy_setopt(m_handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_3);
+        curl_easy_setopt(m_handle, CURLOPT_PIPEWAIT, 0L);
+        return;
+    }
+#endif
     if (m_url.protocolIs("https"_s) && (isHttp2Enabled || isHttp3Enabled)) {
         // The appropriate HTTP version is selected based on ALPN, Alt-Svc, etc.
         curl_easy_setopt(m_handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_NONE);
+#if PLATFORM(HAIKU)
+        // PIPEWAIT can strand sibling requests behind a streaming response
+        // when a pending TLS connection falls back to HTTP/1.1 without ALPN.
+        // Use curl's default connection policy. Established HTTP/2 connections
+        // still multiplex, and the scheduler's per-host connection limit holds.
+        curl_easy_setopt(m_handle, CURLOPT_PIPEWAIT, 0L);
+#else
         curl_easy_setopt(m_handle, CURLOPT_PIPEWAIT, 1L);
+#endif
 #if LIBCURL_VERSION_NUM <= 0x075500
         curl_easy_setopt(m_handle, CURLOPT_SSL_ENABLE_ALPN, 1L);
         curl_easy_setopt(m_handle, CURLOPT_SSL_ENABLE_NPN, 0L);
@@ -562,6 +836,25 @@ void CurlHandle::enableAltSvc()
 
     if (CurlContext::singleton().alternativeServicesStorageFile().isEmpty())
         return;
+
+#if OS(HAIKU)
+    // CURLOPT_ALTSVC makes libcurl read the cache file when the option is set
+    // and write it back when the handle is cleaned up: two file operations on
+    // BFS for every request, on the transfer thread, which is what kept new
+    // requests waiting behind a queue of set-up tasks (10-15 ms each). The
+    // cache only pays off for HTTP/3 discovery (h2 comes from ALPN), and the
+    // network process keeps its own HTTP/3 origins (usesHttp3OriginsHaiku()),
+    // so the file is used only when HTTP/3 is left to libcurl
+    // (SUMMIT_HTTP3=0) or SUMMIT_CURL_ALTSVC=1 asks for it. (It came back on
+    // every request when the air/OS libcurl gained HTTP/3, #205.)
+    static const bool wanted = [] {
+        const char* value = getenv("SUMMIT_CURL_ALTSVC");
+        return value && !strcmp(value, "1");
+    }();
+    bool libcurlDiscoversHttp3 = CurlContext::singleton().isHttp3Enabled() && !usesHttp3OriginsHaiku();
+    if (!libcurlDiscoversHttp3 && !wanted)
+        return;
+#endif
 
     long altSvcCtrl = CURLALTSVC_H1;
     altSvcCtrl |= CurlContext::singleton().isHttp2Enabled() ? CURLALTSVC_H2 : 0;
@@ -648,6 +941,53 @@ static CURLoption safeTimeValue(double time)
     return static_cast<CURLoption>(value);
 }
 
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+void CurlHandle::setPartitionShareHaiku(Ref<CurlPartitionShareHaiku>&& share)
+{
+    curl_easy_setopt(m_handle, CURLOPT_SHARE, share->handle());
+    m_partitionShareHaiku = WTF::move(share);
+}
+
+void CurlHandle::setProxyHaiku(const String& proxyURL, const String& user, const String& password)
+{
+    curl_easy_setopt(m_handle, CURLOPT_PROXY, makeUTF8CString(proxyURL).legacyCStringPointer());
+    // Not NULL: libcurl would then go around the proxy for the hosts in the
+    // environment's no_proxy. The session's own exceptions are in proxyFor().
+    curl_easy_setopt(m_handle, CURLOPT_NOPROXY, "");
+    if (!user.isEmpty() || !password.isEmpty()) {
+        curl_easy_setopt(m_handle, CURLOPT_PROXYUSERNAME, makeUTF8CString(user).legacyCStringPointer());
+        curl_easy_setopt(m_handle, CURLOPT_PROXYPASSWORD, makeUTF8CString(password).legacyCStringPointer());
+    }
+    curl_easy_setopt(m_handle, CURLOPT_PROXYAUTH, static_cast<long>(kCURLAUTH_ANY));
+    // A proxy reached over TLS (#333) is checked against the sites' CAs.
+    if (proxyURL.startsWith("https://"_s)) {
+        const auto& caInfo = CurlContext::singleton().sslHandle().getCACertInfo();
+        if (auto* path = std::get_if<String>(&caInfo))
+            curl_easy_setopt(m_handle, CURLOPT_PROXY_CAINFO, makeUTF8CString(*path).data());
+        else if (auto* data = std::get_if<CertificateInfo::Certificate>(&caInfo)) {
+            curl_blob blob { const_cast<uint8_t*>(data->span().data()), data->size(), CURL_BLOB_COPY };
+            curl_easy_setopt(m_handle, CURLOPT_PROXY_CAINFO_BLOB, &blob);
+        }
+    }
+    m_proxyURLHaiku = proxyURL;
+    m_usesProxyHaiku = true;
+}
+
+void CurlHandle::setNoProxyHaiku()
+{
+    // An empty proxy: none, whatever the environment says.
+    curl_easy_setopt(m_handle, CURLOPT_PROXY, "");
+    m_proxyURLHaiku = { };
+    m_usesProxyHaiku = false;
+}
+
+void CurlHandle::appendResolveHaiku(UTF8CStringView entry)
+{
+    m_localhostAlias.append(entry);
+    curl_easy_setopt(m_handle, CURLOPT_RESOLVE, m_localhostAlias.head());
+}
+#endif
+
 void CurlHandle::setDnsCacheTimeout(Seconds timeout)
 {
     curl_easy_setopt(m_handle, CURLOPT_DNS_CACHE_TIMEOUT, safeTimeValue(timeout.seconds()));
@@ -688,6 +1028,12 @@ void CurlHandle::setReadCallbackFunction(curl_read_callback callbackFunc, void* 
     curl_easy_setopt(m_handle, CURLOPT_READDATA, userData);
 }
 
+void CurlHandle::setSeekCallbackFunction(curl_seek_callback callbackFunc, void* userData)
+{
+    curl_easy_setopt(m_handle, CURLOPT_SEEKFUNCTION, callbackFunc);
+    curl_easy_setopt(m_handle, CURLOPT_SEEKDATA, userData);
+}
+
 void CurlHandle::setSslCtxCallbackFunction(curl_ssl_ctx_callback callbackFunc, void* userData)
 {
     curl_easy_setopt(m_handle, CURLOPT_SSL_CTX_DATA, userData);
@@ -709,6 +1055,10 @@ void CurlHandle::enableConnectionOnly()
 
 std::optional<String> CurlHandle::getProxyUrl()
 {
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    if (m_usesProxyHaiku)
+        return m_proxyURLHaiku;
+#endif
     auto& proxy = CurlContext::singleton().proxySettings();
     if (proxy.mode() == CurlProxySettings::Mode::Default)
         return std::nullopt;

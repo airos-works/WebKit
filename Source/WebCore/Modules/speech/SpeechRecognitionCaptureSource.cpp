@@ -33,6 +33,10 @@
 #include "SpeechRecognitionUpdate.h"
 #endif
 
+#if ENABLE(MEDIA_STREAM) && PLATFORM(HAIKU)
+#include "HaikuCaptureSources.h"
+#endif
+
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SpeechRecognitionCaptureSource);
@@ -48,6 +52,12 @@ void SpeechRecognitionCaptureSource::mute()
 
 std::optional<CaptureDevice> SpeechRecognitionCaptureSource::findCaptureDevice()
 {
+#if PLATFORM(HAIKU)
+    // For tests without a microphone: a recording stands in for it
+    // (SUMMIT_RECOGNITION_WAV, HaikuSpeechTestAudioSource).
+    if (auto device = HaikuSpeechTestAudioSource::device())
+        return device;
+#endif
     std::optional<CaptureDevice> captureDevice;
     auto devices = RealtimeMediaSourceCenter::singleton().audioCaptureFactory().audioCaptureDeviceManager().captureDevices();
     for (auto device : devices) {
@@ -67,6 +77,10 @@ std::optional<CaptureDevice> SpeechRecognitionCaptureSource::findCaptureDevice()
 
 CaptureSourceOrError SpeechRecognitionCaptureSource::createRealtimeMediaSource(const CaptureDevice& captureDevice, PageIdentifier pageIdentifier)
 {
+#if PLATFORM(HAIKU)
+    if (HaikuSpeechTestAudioSource::isTestDevice(captureDevice))
+        return HaikuSpeechTestAudioSource::create(captureDevice, { "SpeechID"_s, "SpeechID"_s }, pageIdentifier);
+#endif
     return RealtimeMediaSourceCenter::singleton().audioCaptureFactory().createAudioCaptureSource(captureDevice, { "SpeechID"_s, "SpeechID"_s }, { }, pageIdentifier);
 }
 

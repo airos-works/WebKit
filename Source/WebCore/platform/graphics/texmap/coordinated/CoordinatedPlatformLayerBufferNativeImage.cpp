@@ -75,6 +75,10 @@ CoordinatedPlatformLayerBufferNativeImage::CoordinatedPlatformLayerBufferNativeI
 
     auto* grContext = m_image->grContext();
     RELEASE_ASSERT(grContext);
+#if USE(SUMMIT)
+    if (grContext->abandoned() || grContext != display.skiaGrContext())
+        return;
+#endif
     grContext->flushAndSubmit(GLFence::isSupported(display.glDisplay()) ? GrSyncCpu::kNo : GrSyncCpu::kYes);
 
     GrBackendTexture backendTexture;
@@ -85,6 +89,9 @@ CoordinatedPlatformLayerBufferNativeImage::CoordinatedPlatformLayerBufferNativeI
     if (!GrBackendTextures::GetGLTextureInfo(backendTexture, &textureInfo))
         return;
 
+#if USE(SUMMIT)
+    m_bufferContextState = GLContext::currentState();
+#endif
     lazyInitialize(m_buffer, CoordinatedPlatformLayerBufferRGB::create(textureInfo.fID, m_image->size(), m_flags, GLFence::create(display.glDisplay())));
 #endif
 }
@@ -104,8 +111,37 @@ CoordinatedPlatformLayerBufferNativeImage::~CoordinatedPlatformLayerBufferNative
 #endif
 }
 
+#if PLATFORM(HAIKU)
+void CoordinatedPlatformLayerBufferNativeImage::releaseUploadedTextureHaiku()
+{
+#if USE(SKIA)
+    // A texture-backed picture's buffer is the picture's own texture.
+    if (m_image->platformImage()->isTextureBacked())
+        return;
+#endif
+    m_buffer = nullptr;
+    m_bufferContextState = nullptr;
+}
+
+// Uploads the picture, as painting it would.
+bool CoordinatedPlatformLayerBufferNativeImage::coversTargetOpaquelyHaiku()
+{
+    if (m_flags.contains(TextureMapperFlags::ShouldBlend) || m_image->hasAlpha() || !tryEnsureBuffer())
+        return false;
+    return m_buffer->coversTargetOpaquelyHaiku();
+}
+#endif
+
 bool CoordinatedPlatformLayerBufferNativeImage::tryEnsureBuffer()
 {
+#if USE(SUMMIT)
+    auto currentState = GLContext::currentState();
+    if (m_buffer && (!m_bufferContextState || m_bufferContextState->isLost() || !currentState
+        || !m_bufferContextState->sharesObjectsWith(*currentState))) {
+        m_buffer = nullptr;
+        m_bufferContextState = nullptr;
+    }
+#endif
     if (m_buffer)
         return true;
 
@@ -138,6 +174,9 @@ bool CoordinatedPlatformLayerBufferNativeImage::tryEnsureBuffer()
     texture->updateContents(pixmap.addr(), IntRect(IntPoint(), m_size), IntPoint(), image->imageInfo().minRowBytes(), PixelFormat::BGRA8);
 #endif
 
+#if USE(SUMMIT)
+    m_bufferContextState = currentState;
+#endif
     lazyInitialize(m_buffer, CoordinatedPlatformLayerBufferRGB::create(WTF::move(texture), m_flags, nullptr));
     return true;
 }

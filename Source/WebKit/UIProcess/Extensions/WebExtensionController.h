@@ -45,6 +45,7 @@
 #include <WebCore/ContentRuleListResults.h>
 #include <WebCore/Timer.h>
 #include <wtf/Forward.h>
+#include <memory>
 #include <wtf/Identified.h>
 #include <wtf/RunLoop.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -64,8 +65,20 @@ class NavigationAction;
 class WebsitePolicies;
 }
 
+#if USE(SUMMIT_EXTENSIONS)
+namespace WebCore {
+struct ContentRuleListMatchedRule;
+}
+#endif
+
 namespace WebKit {
 
+class BrowserCommandBrokerHaiku;
+class BrowserTabRegistryHaiku;
+class ContextualIdentitiesHaiku;
+class WebExtensionPrivacyControllerHaiku;
+class WebExtensionDownloadsHaiku;
+class ExtensionPermissionPromptHaiku;
 class ContextMenuContextData;
 class WebExtensionContext;
 class WebExtensionDataRecord;
@@ -73,6 +86,9 @@ class WebPageProxy;
 class WebProcessPool;
 class WebsiteDataStore;
 struct WebExtensionContentRuleListBlockedLoadInfo;
+#if USE(SUMMIT_EXTENSIONS)
+struct WebExtensionWebRequestGateResultHaiku;
+#endif
 struct WebExtensionControllerParameters;
 struct WebExtensionFrameParameters;
 
@@ -113,6 +129,16 @@ public:
     enum class ForPrivateBrowsing { No, Yes };
 
     WebExtensionControllerConfiguration& configuration() const LIFETIME_BOUND { return m_configuration.get(); }
+#if USE(SUMMIT_EXTENSIONS)
+    const std::shared_ptr<BrowserTabRegistryHaiku>& nativeBrowserTabs() const { return m_nativeBrowserTabs; }
+    WebExtensionPrivacyControllerHaiku& nativePrivacy();
+    const std::shared_ptr<ExtensionPermissionPromptHaiku>& nativePermissionPrompts() const { return m_nativePermissionPrompts; }
+    const std::shared_ptr<BrowserCommandBrokerHaiku>& nativeBrowserCommands() const { return m_nativeBrowserCommands; }
+    WebExtensionDownloadsHaiku& nativeDownloads();
+    // The profile's containers (contextualIdentities); null without them.
+    const std::shared_ptr<ContextualIdentitiesHaiku>& nativeContainersHaiku() const { return m_nativeContainers; }
+    void setNativeContainersHaiku(std::shared_ptr<ContextualIdentitiesHaiku>);
+#endif
     WebExtensionControllerParameters parameters(const API::PageConfiguration&, WebProcessProxy& destinationProcess) const;
 
     bool operator==(const WebExtensionController& other) const { return (this == &other); }
@@ -133,6 +159,14 @@ public:
 
     std::expected<bool, RefPtr<API::Error>> load(WebExtensionContext&);
     std::expected<bool, RefPtr<API::Error>> unload(WebExtensionContext&);
+
+#if USE(SUMMIT_EXTENSIONS)
+    // Give a context the origin it had when its data was written. A fresh
+    // origin per load would rely on renaming the extension's website data at
+    // every start, and a run that ends before that rename leaves the data
+    // stranded under the previous origin. Call before load().
+    void restoreNativeBaseURL(WebExtensionContext&) const;
+#endif
 
     void unloadAll();
 
@@ -162,6 +196,9 @@ public:
     WebExtensionSet extensions() const;
 
     void cookiesDidChange(API::HTTPCookieStore&);
+#if USE(SUMMIT_EXTENSIONS) && USE(SUMMIT_COOKIE_CHANGES)
+    void cookiesDidChange(API::HTTPCookieStore&, const Vector<WebCore::CookieChange>&);
+#endif
 
     template<typename T>
     void sendToAllProcesses(const T& message, const ObjectIdentifierGenericBase& destinationID);
@@ -190,6 +227,48 @@ public:
     void resourceLoadDidReceiveChallenge(WebPageProxyIdentifier, const ResourceLoadInfo&, const WebCore::AuthenticationChallenge&);
     void resourceLoadDidReceiveResponse(WebPageProxyIdentifier, const ResourceLoadInfo&, const WebCore::ResourceResponse&);
     void resourceLoadDidCompleteWithError(WebPageProxyIdentifier, const ResourceLoadInfo&, const WebCore::ResourceResponse&, const WebCore::ResourceError&);
+#if USE(SUMMIT_EXTENSIONS)
+    // Blocking webRequest (UIProcess/Extensions/haiku/WebExtensionControllerWebRequestBlockingHaiku.cpp).
+    void decideWebRequestHaiku(WebPageProxyIdentifier, uint8_t phase, ResourceLoadInfo&&, WebCore::ResourceRequest&&, std::optional<WebCore::ResourceResponse>&&, std::optional<WebCore::AuthenticationChallenge>&&, CompletionHandler<void(WebExtensionWebRequestGateResultHaiku&&)>&&);
+    void updateWebRequestBlockingPhasesHaiku();
+    // A declarativeNetRequest rule matched a load of the page (WebCore's report).
+    void declarativeNetRequestRuleMatchedHaiku(WebPageProxyIdentifier, const WebCore::ContentRuleListMatchedRule&);
+
+    // webNavigation.onHistoryStateUpdated / onReferenceFragmentUpdated, and the
+    // source of a page opened by another page (onCreatedNavigationTarget).
+    void didSameDocumentNavigationForFrameHaiku(WebPageProxyIdentifier, const WebExtensionFrameParameters&, WebExtensionEventListenerType, WallTime);
+    struct NavigationTargetSourceHaiku {
+        Markable<WebPageProxyIdentifier> sourcePage;
+        WebExtensionFrameIdentifier sourceFrame { WebExtensionFrameConstants::MainFrameIdentifier };
+        URL url;
+        WallTime timestamp;
+    };
+    void didCreateNavigationTargetHaiku(WebPageProxyIdentifier page, NavigationTargetSourceHaiku&&);
+    // tabs.onUpdated for a main-frame title change.
+    void didChangePageTitleHaiku(WebPageProxyIdentifier);
+    void didChangeTabReaderModeHaiku(WebPageProxyIdentifier);
+    // history.onVisited / onVisitRemoved, from the host.
+    void didChangeHistoryHaiku(WebExtensionEventListenerType, const String& json);
+    void didChangeBookmarksHaiku(WebExtensionEventListenerType, const String& identifier, const String& infoJSON);
+    void didChangeSessionsHaiku();
+    // contextualIdentities.onCreated/onUpdated/onRemoved.
+    void didChangeContextualIdentityHaiku(WebExtensionEventListenerType, const String& infoJSON);
+    // A main-frame navigation of page to an extension's identity redirect
+    // address ends that extension's launchWebAuthFlow: true when it did, and
+    // the navigation is to be ignored.
+    bool interceptAuthFlowNavigationHaiku(WebPageProxyIdentifier, const URL&);
+    // tabs.onZoomChange.
+    void didChangePageZoomHaiku(WebPageProxyIdentifier, double oldZoomFactor, double newZoomFactor);
+    // Tab.openerTabId: the page that opened a page (links, window.open(),
+    // tabs.create() with openerTabId), while both are open.
+    void setOpenerPageHaiku(WebPageProxyIdentifier page, WebPageProxyIdentifier opener) { m_openerPagesHaiku.set(page, opener); }
+    std::optional<WebPageProxyIdentifier> openerPageHaiku(WebPageProxyIdentifier page) const
+    {
+        auto entry = m_openerPagesHaiku.find(page);
+        return entry == m_openerPagesHaiku.end() ? std::nullopt : std::optional { entry->value };
+    }
+    const NavigationTargetSourceHaiku* navigationTargetSourceHaiku(WebPageProxyIdentifier page) const;
+#endif
 
 #if ENABLE(CONTENT_EXTENSIONS)
     void resourceLoadWasBlockedByContentRuleList(WebPageProxyIdentifier, const WebExtensionContentRuleListBlockedLoadInfo&);
@@ -233,6 +312,9 @@ private:
     void didCommitLoadForFrame(WebPageProxyIdentifier, const WebExtensionFrameParameters&, WallTime);
     void didFinishLoadForFrame(WebPageProxyIdentifier, const WebExtensionFrameParameters&, WallTime);
     void didFailLoadForFrame(WebPageProxyIdentifier, const WebExtensionFrameParameters&, WallTime);
+#if USE(SUMMIT_EXTENSIONS)
+    void didFinishDocumentLoadForFrameHaiku(WebPageProxyIdentifier, const WebExtensionFrameParameters&, WallTime); // #375
+#endif
 
     void purgeOldMatchedRules();
 
@@ -264,17 +346,35 @@ private:
         {
             // FIXME: <https://webkit.org/b/267514> Add support for changeInfo.
 
-#if PLATFORM(COCOA)
             if (RefPtr extensionController = m_extensionController)
                 extensionController->cookiesDidChange(cookieStore);
-#endif
         }
+
+#if USE(SUMMIT_EXTENSIONS) && USE(SUMMIT_COOKIE_CHANGES)
+        void cookiesDidChange(API::HTTPCookieStore& cookieStore, const Vector<WebCore::CookieChange>& changes) final
+        {
+            if (RefPtr extensionController = m_extensionController)
+                extensionController->cookiesDidChange(cookieStore, changes);
+        }
+#endif
 
         WeakPtr<WebExtensionController> m_extensionController;
     };
 
 
     const Ref<WebExtensionControllerConfiguration> m_configuration;
+#if USE(SUMMIT_EXTENSIONS)
+    std::shared_ptr<BrowserTabRegistryHaiku> m_nativeBrowserTabs;
+    std::unique_ptr<WebExtensionPrivacyControllerHaiku> m_nativePrivacy;
+    std::shared_ptr<ExtensionPermissionPromptHaiku> m_nativePermissionPrompts;
+    std::shared_ptr<BrowserCommandBrokerHaiku> m_nativeBrowserCommands;
+    std::unique_ptr<WebExtensionDownloadsHaiku> m_nativeDownloads;
+    std::shared_ptr<ContextualIdentitiesHaiku> m_nativeContainers;
+    HashMap<WebPageProxyIdentifier, NavigationTargetSourceHaiku> m_navigationTargetSourcesHaiku;
+    HashMap<WebPageProxyIdentifier, WebPageProxyIdentifier> m_openerPagesHaiku;
+    // windows.onBoundsChanged: windows moved or resized in the last 100 ms.
+    Vector<uint64_t> m_pendingBoundsWindowsHaiku;
+#endif
 
 #if PLATFORM(COCOA)
     const RetainPtr<_WKWebExtensionControllerHelper> m_webExtensionControllerHelper;

@@ -64,6 +64,12 @@ HTMLSlotElement::NeedsPostConnectionSteps HTMLSlotElement::insertionSteps(Insert
     auto insertionResult = HTMLElement::insertionSteps(insertionType, parentOfInsertedTree);
     ASSERT_UNUSED(insertionResult, insertionResult == NeedsPostConnectionSteps::No);
 
+    // Element::insertionSteps leaves slots alone because a dir=auto slot needs its assigned
+    // nodes (postConnectionSteps). Any other slot takes its direction from its parent, or
+    // from the shadow host across the shadow boundary, like any other element.
+    if (!selfOrPrecedingNodesAffectDirAuto())
+        updateEffectiveTextDirectionIfNeeded();
+
     if (insertionType.treeScopeChanged && isInShadowTree()) {
         if (RefPtr shadowRoot = containingShadowRoot())
             shadowRoot->addSlotElementByName(attributeWithoutSynchronization(nameAttr), *this);

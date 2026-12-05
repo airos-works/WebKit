@@ -1,0 +1,12 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// devtools.performance: when the Performance panel starts and stops recording.
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPIDevToolsPerformanceHaiku {
+    readonly attribute WebExtensionAPIEvent onProfilingStarted;
+    readonly attribute WebExtensionAPIEvent onProfilingStopped;
+};

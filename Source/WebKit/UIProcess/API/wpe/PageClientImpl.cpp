@@ -173,6 +173,20 @@ void PageClientImpl::didCommitLoadForMainFrame(const String&, bool)
 {
 }
 
+#if USE(SUMMIT) && USE(ATSPI)
+void PageClientImpl::accessibilityChangedHaiku(uint64_t focusedNode, const String& announcement, bool assertive, const String& nodes, bool treeChanged)
+{
+    m_view.summitAccessibilityChanged(focusedNode, announcement, assertive, nodes, treeChanged);
+}
+#endif
+
+#if USE(SUMMIT)
+void PageClientImpl::pageDidScroll(const WebCore::IntPoint& scrollOffset)
+{
+    m_view.summitPageDidScroll(scrollOffset);
+}
+#endif
+
 void PageClientImpl::didChangeContentSize(const WebCore::IntSize&)
 {
 }
@@ -513,6 +527,13 @@ bool PageClientImpl::isFullScreen()
 
 void PageClientImpl::enterFullScreen(WebCore::FloatSize, CompletionHandler<void(bool)>&& completionHandler)
 {
+#if USE(SUMMIT)
+    // Another element going fullscreen while the view already is (the document's
+    // fullscreen stack): the view stays fullscreen and the page swaps elements, as
+    // on air/OS. Refused only while an enter or exit is still in progress.
+    if (m_view.isInFullScreen())
+        return completionHandler(true);
+#endif
     if (isFullScreen())
         return completionHandler(false);
 

@@ -26,7 +26,7 @@
 #include "WebKitWebExtensionContext.h"
 #include <wtf/RefPtr.h>
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
 
 RefPtr<WebKit::WebExtensionContext> webkitWebExtensionContextToImpl(WebKitWebExtensionContext*);
 

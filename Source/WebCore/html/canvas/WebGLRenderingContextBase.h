@@ -276,6 +276,12 @@ public:
     RefPtr<WebGLShaderPrecisionFormat> getShaderPrecisionFormat(GCGLenum shaderType, GCGLenum precisionType);
     String getShaderSource(WebGLShader&);
     virtual std::optional<Vector<String>> getSupportedExtensions() = 0;
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #323): pages see only extensions
+    // that nearly every WebGL implementation has, not the GPU's own list.
+    bool hidesExtensionForFingerprintingProtection(const String& name) const;
+    void removeHiddenExtensions(Vector<String>&) const;
+#endif
     virtual WebGLAny getTexParameter(GCGLenum target, GCGLenum pname);
     WebGLAny getUniform(WebGLProgram&, WebGLUniformLocation&);
     RefPtr<WebGLUniformLocation> getUniformLocation(WebGLProgram&, const String&);
@@ -508,6 +514,9 @@ public:
     void forceContextLost() final;
     void addDebugMessage(GCGLenum, GCGLenum, GCGLenum, std::span<const char8_t>) final;
     void didChangeMemoryCost() final;
+#if USE(SUMMIT)
+    void displayBufferReadySummit() final;
+#endif
 
     void recycleContext();
 
@@ -770,6 +779,11 @@ protected:
     int m_numGLErrorsToConsoleAllowed;
 
     bool m_compositingResultsNeedUpdating { false };
+    // The canvas was told about this frame's drawing already (the first draw
+    // after prepareForDisplay()); later draws in the frame skip
+    // willUpdateCanvasContents(), which cost ~11 % of the main thread in
+    // WebGL Aquarium (#140).
+    bool m_canvasNotifiedOfDrawing { false };
     bool m_memoryCostUpdateScheduled { false };
 
     // Temporary holder for both ImageBuffer and NativeImage requests.

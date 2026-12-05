@@ -43,9 +43,23 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/ParsingUtilities.h>
+#if PLATFORM(HAIKU)
+#include <cstdlib>
+#include <cstring>
+#endif
 
 #if USE(LCMS)
 #include "LCMSUniquePtr.h"
+#endif
+
+#if USE(LCMS)
+namespace WebCore {
+#if PLATFORM(HAIKU)
+static inline void* iccTransformHandle(const RefPtr<SharedLCMSTransformHaiku>& transform) { return transform->get(); }
+#else
+static inline cmsHTRANSFORM iccTransformHandle(const LCMSTransformPtr& transform) { return transform.get(); }
+#endif
+}
 #endif
 
 extern "C" {
@@ -377,7 +391,7 @@ public:
                 return false;
 
             m_decoder->setOrientation(readImageOrientation(info()));
-#if USE(LCMS)
+#if USE(LCMS) && !PLATFORM(HAIKU)
             if (!m_decoder->ignoresGammaAndColorProfile() && m_info.out_color_space == rgbOutputColorSpace())
                 m_decoder->setICCProfile(readICCProfile(&m_info));
 #endif
@@ -386,6 +400,12 @@ public:
             // image is a sequential JPEG.
             m_info.buffered_image = jpeg_has_multiple_scans(&m_info);
 
+#if PLATFORM(HAIKU)
+            if (m_decoder->scaleEighthsHaiku() < 8) {
+                m_info.scale_num = m_decoder->scaleEighthsHaiku();
+                m_info.scale_denom = 8;
+            }
+#endif
             // Used to set up image size so arrays can be allocated.
             jpeg_calc_output_dimensions(&m_info);
 
@@ -406,6 +426,16 @@ public:
             [[fallthrough]];
 
         case JPEG_START_DECOMPRESS:
+#if USE(LCMS) && PLATFORM(HAIKU)
+            // The colour transform is looked up only for a decode, not for
+            // the size probe that runs on the main thread as data arrives
+            // (#211). The saved markers are still there.
+            if (!m_iccProfileRead) {
+                m_iccProfileRead = true;
+                if (!m_decoder->ignoresGammaAndColorProfile() && m_info.out_color_space == rgbOutputColorSpace())
+                    m_decoder->setICCProfile(readICCProfile(&m_info));
+            }
+#endif
             // Set parameters for decompression.
             // FIXME -- Should reset dct_method and dither mode for final pass
             // of progressive JPEG.
@@ -514,6 +544,9 @@ private:
     jpeg_decompress_struct m_info;
     decoder_error_mgr m_err;
     jstate m_state;
+#if USE(LCMS) && PLATFORM(HAIKU)
+    bool m_iccProfileRead { false };
+#endif
 
     JSAMPARRAY m_samples;
 };
@@ -575,10 +608,84 @@ ScalableImageDecoderFrame* JPEGImageDecoder::frameBufferAtIndex(size_t index)
     return &frame;
 }
 
+#if PLATFORM(HAIKU)
+// The decoder made every picture at its full size whatever size it was drawn
+// at: a 4000x3000 photo in a 400x300 box was 48 MB of pixels and a full
+// decode (#212). libjpeg-turbo decodes at 1/2, 1/4 or 1/8 with its SIMD
+// scaled IDCTs; a draw that needs half the size or less gets the smallest of
+// those that covers it, from a decoder of its own, so this decoder's
+// full-size frame is untouched (a larger draw, a canvas or decode() still
+// make that). Only for complete data. SUMMIT_SCALED_JPEG_DECODE=0 turns it
+// off.
+static bool scaledJPEGDecodeHaiku()
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_SCALED_JPEG_DECODE");
+        return !value || strcmp(value, "0");
+    }();
+    return enabled;
+}
+
+PlatformImagePtr JPEGImageDecoder::createFrameImageAtIndex(size_t index, SubsamplingLevel subsamplingLevel, const DecodingOptions& options)
+{
+    if (!index && m_scaleEighthsHaiku == 8 && options.hasSizeForDrawing() && scaledJPEGDecodeHaiku()) {
+        RefPtr<const SharedBuffer> data;
+        IntSize fullSize;
+        {
+            Locker locker { m_lock };
+            bool haveFullFrame = !m_frameBufferCache.isEmpty() && m_frameBufferCache[0].isComplete();
+            if (!haveFullFrame && !failed() && isAllDataReceived() && m_data)
+                data = m_data;
+            fullSize = size();
+        }
+        auto wanted = *options.sizeForDrawing();
+        unsigned eighths = 8;
+        if (data && !fullSize.isEmpty() && wanted.width() > 0 && wanted.height() > 0) {
+            for (unsigned candidate : { 1u, 2u, 4u }) {
+                if ((fullSize.width() * candidate + 7) / 8 >= static_cast<unsigned>(wanted.width())
+                    && (fullSize.height() * candidate + 7) / 8 >= static_cast<unsigned>(wanted.height())) {
+                    eighths = candidate;
+                    break;
+                }
+            }
+        }
+        if (eighths < 8) {
+            Ref scaled = adoptRef(*new JPEGImageDecoder(m_premultiplyAlpha ? AlphaOption::Premultiplied : AlphaOption::NotPremultiplied,
+                ignoresGammaAndColorProfile() ? GammaAndColorProfileOption::Ignored : GammaAndColorProfileOption::Applied));
+            scaled->m_scaleEighthsHaiku = eighths;
+            scaled->setData(*data, true);
+            if (auto image = scaled->ScalableImageDecoder::createFrameImageAtIndex(0, subsamplingLevel, options)) {
+                if (scaled->ScalableImageDecoder::frameIsCompleteAtIndex(0))
+                    m_scaledFrameCompleteHaiku = true;
+                return image;
+            }
+        }
+    }
+    return ScalableImageDecoder::createFrameImageAtIndex(index, subsamplingLevel, options);
+}
+
+bool JPEGImageDecoder::frameIsCompleteAtIndex(size_t index) const
+{
+    if (!index && m_scaledFrameCompleteHaiku)
+        return true;
+    return ScalableImageDecoder::frameIsCompleteAtIndex(index);
+}
+
+bool JPEGImageDecoder::frameHasAlphaAtIndex(size_t index) const
+{
+    // A finished JPEG frame is opaque (jpegComplete()).
+    if (!index && m_scaledFrameCompleteHaiku)
+        return false;
+    return ScalableImageDecoder::frameHasAlphaAtIndex(index);
+}
+#endif
+
 void JPEGImageDecoder::clear()
 {
     m_reader = nullptr;
-#if USE(LCMS)
+#if USE(LCMS) && PLATFORM(HAIKU)
+    m_iccTransform = nullptr;
+#elif USE(LCMS)
     m_iccTransform.reset();
 #endif
 }
@@ -640,7 +747,7 @@ bool JPEGImageDecoder::outputScanlines(ScalableImageDecoderFrame& buffer)
 
 #if USE(LCMS)
         if (m_iccTransform)
-            cmsDoTransform(m_iccTransform.get(), row.data(), row.data(), info->output_width);
+            cmsDoTransform(iccTransformHandle(m_iccTransform), row.data(), row.data(), info->output_width);
 #endif
     }
     return true;
@@ -655,8 +762,17 @@ bool JPEGImageDecoder::outputScanlines()
     // Initialize the framebuffer if needed.
     auto& buffer = m_frameBufferCache[0];
     if (buffer.isInvalid()) {
+#if PLATFORM(HAIKU)
+        // A scaled decode's frame has libjpeg's output size.
+        IntSize frameSize = size();
+        if (m_scaleEighthsHaiku < 8)
+            frameSize = IntSize(m_reader->info()->output_width, m_reader->info()->output_height);
+        if (!buffer.initialize(frameSize, m_premultiplyAlpha))
+            return setFailed();
+#else
         if (!buffer.initialize(size(), m_premultiplyAlpha))
             return setFailed();
+#endif
         buffer.setDecodingStatus(DecodingStatus::Partial);
         // The buffer is transparent outside the decoded area while the image is
         // loading. The completed image will be marked fully opaque in jpegComplete().
@@ -674,7 +790,7 @@ bool JPEGImageDecoder::outputScanlines()
 
 #if USE(LCMS)
             if (m_iccTransform)
-                cmsDoTransform(m_iccTransform.get(), row, row, info->output_width);
+                cmsDoTransform(iccTransformHandle(m_iccTransform), row, row, info->output_width);
 #endif
          }
          return true;
@@ -738,12 +854,16 @@ void JPEGImageDecoder::setICCProfile(RefPtr<SharedBuffer>&& buffer)
         return;
 
     auto span = buffer->span();
+#if PLATFORM(HAIKU)
+    m_iccTransform = sharedICCTransformHaiku(span);
+#else
     auto iccProfile = LCMSProfilePtr(cmsOpenProfileFromMem(span.data(), span.size()));
     if (!iccProfile || cmsGetColorSpace(iccProfile.get()) != cmsSigRgbData)
         return;
 
     auto srgbProfile = LCMSProfilePtr(cmsCreate_sRGBProfile());
     m_iccTransform = LCMSTransformPtr(cmsCreateTransform(iccProfile.get(), TYPE_BGRA_8, srgbProfile.get(), TYPE_BGRA_8, INTENT_RELATIVE_COLORIMETRIC, 0));
+#endif
 }
 #endif
 

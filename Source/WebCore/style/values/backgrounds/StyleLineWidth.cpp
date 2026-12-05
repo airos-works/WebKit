@@ -74,12 +74,12 @@ auto Blending<LineWidth>::blend(const LineWidth& a, const LineWidth& b, const St
 
 // MARK: - Evaluation
 
-auto Evaluation<LineWidth, float>::operator()(const LineWidth& value, ZoomFactor zoom, float deviceScaleFactor) -> float
+float Evaluation<LineWidth, float>::evaluateNonZero(const LineWidth& value, ZoomFactor zoom, float deviceScaleFactor)
 {
     return snapLengthAsBorderWidth(evaluate<float>(value.value, zoom), deviceScaleFactor);
 }
 
-auto Evaluation<LineWidth, LayoutUnit>::operator()(const LineWidth& value, ZoomFactor zoom, float deviceScaleFactor) -> LayoutUnit
+LayoutUnit Evaluation<LineWidth, LayoutUnit>::evaluateNonZero(const LineWidth& value, ZoomFactor zoom, float deviceScaleFactor)
 {
     // NOTE: Using `evaluate<float>`, not `evaluate<LayoutUnit>`, as snapLengthAsBorderWidth takes a `float`.
     return LayoutUnit { snapLengthAsBorderWidth(evaluate<float>(value.value, zoom), deviceScaleFactor) };

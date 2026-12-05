@@ -34,6 +34,8 @@
 #include "WebProcessProxy.h"
 #include <WebCore/ShareableBitmap.h>
 #include <wpe/wpe-platform.h>
+#include <atomic>
+#include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/glib/GLibExtras.h>
 #include <wtf/glib/GSpanExtras.h>
@@ -54,6 +56,29 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
 namespace WebKit {
 
+#if OS(ANDROID) && USE(SUMMIT)
+// What a frame's WPEBuffer carries as "summit-frame-done" (AcceleratedBackingStore::renderPendingBuffer); wpeview's
+// WPEViewAndroid.cpp declares the same layout.
+struct SummitFrameDone {
+    void (*ref)(void*);
+    void (*unref)(void*);
+    void (*send)(void*);
+    void* data;
+};
+
+struct SummitFrameDoneSender : ThreadSafeRefCounted<SummitFrameDoneSender> {
+    SummitFrameDoneSender(Ref<IPC::Connection>&& connection, uint64_t surfaceID)
+        : connection(WTF::move(connection))
+        , surfaceID(surfaceID)
+    {
+    }
+    const Ref<IPC::Connection> connection;
+    const uint64_t surfaceID;
+    std::atomic<bool> sent { false };
+};
+#endif
+
+
 WTF_MAKE_TZONE_ALLOCATED_IMPL(AcceleratedBackingStore);
 
 Ref<AcceleratedBackingStore> AcceleratedBackingStore::create(WebPageProxy& webPage, WPEView* view)
@@ -70,8 +95,17 @@ AcceleratedBackingStore::AcceleratedBackingStore(WebPageProxy& webPage, WPEView*
     })
     , m_legacyMainFrameProcess(webPage.legacyMainFrameProcess())
 {
-    g_signal_connect(m_wpeView.get(), "buffer-rendered", G_CALLBACK(+[](WPEView*, WPEBuffer*, gpointer userData) {
+    g_signal_connect(m_wpeView.get(), "buffer-rendered", G_CALLBACK(+[](WPEView*, WPEBuffer* buffer, gpointer userData) {
         auto& backingStore = *static_cast<AcceleratedBackingStore*>(userData);
+#if OS(ANDROID) && USE(SUMMIT)
+        // Told already, from SurfaceFlinger's callback thread (summitFrameDoneSend()).
+        if (auto* frameDone = static_cast<SummitFrameDone*>(g_object_get_data(G_OBJECT(buffer), "summit-frame-done"))) {
+            if (static_cast<SummitFrameDoneSender*>(frameDone->data)->sent.exchange(true))
+                return;
+        }
+#else
+        UNUSED_PARAM(buffer);
+#endif
         backingStore.bufferRendered();
     }), this);
     g_signal_connect(m_wpeView.get(), "buffer-released", G_CALLBACK(+[](WPEView*, WPEBuffer* buffer, gpointer userData) {
@@ -226,6 +260,11 @@ static std::expected<SkImageInfo, String> getImageInfoFromBuffer(const  GRefPtr<
         SkAlphaType alphaType = kPremul_SkAlphaType;
         return SkImageInfo::Make(width, height, kBGRA_8888_SkColorType, alphaType, SkColorSpace::MakeSRGB());
     }
+#if OS(ANDROID) && USE(SUMMIT)
+    // Read back through GL (WPEBufferAndroid's import_to_pixels): RGBA.
+    if (WPE_IS_BUFFER_ANDROID(buffer.get()))
+        return SkImageInfo::Make(width, height, kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+#endif
     return makeUnexpected("Failed to extract snapshot pixel information"_s);
 }
 
@@ -274,6 +313,22 @@ std::expected<Ref<ViewSnapshot>, String> AcceleratedBackingStore::takeSnapshot(s
     return saveBufferSnapshot(m_committedBuffer ? m_committedBuffer : m_pendingBuffer, WTF::move(clipRect));
 }
 
+#if OS(ANDROID) && USE(SUMMIT)
+// The web process waits for a frame to be shown before it draws the next. On Android the view hears it from
+// SurfaceFlinger's callback thread and the backing store from the main loop after that: 2-4 ms on the Find N2, which
+// a video frame needed to be ready for the refresh after. wpeview (WPEViewAndroid.cpp) sends it from the callback
+// thread instead, through the sender each frame's buffer carries ("summit-frame-done"); IPC::Connection sends from
+// any thread. Whichever side comes first sends it.
+static void summitFrameDoneRef(void* data) { static_cast<SummitFrameDoneSender*>(data)->ref(); }
+static void summitFrameDoneUnref(void* data) { static_cast<SummitFrameDoneSender*>(data)->deref(); }
+static void summitFrameDoneSend(void* data)
+{
+    auto& sender = *static_cast<SummitFrameDoneSender*>(data);
+    if (!sender.sent.exchange(true))
+        sender.connection->send(Messages::AcceleratedSurface::FrameDone(), sender.surfaceID);
+}
+#endif
+
 void AcceleratedBackingStore::renderPendingBuffer()
 {
     if (!wpe_view_get_toplevel(m_wpeView.get()))
@@ -286,6 +341,17 @@ void AcceleratedBackingStore::renderPendingBuffer()
     ASSERT(m_pendingDamageRects.size() <= std::numeric_limits<guint>::max());
     const auto* rects = !m_pendingDamageRects.isEmpty() ? reinterpret_cast<const WPERectangle*>(m_pendingDamageRects.span().data()) : nullptr;
 
+#if OS(ANDROID) && USE(SUMMIT)
+    if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess.get(); legacyMainFrameProcess && legacyMainFrameProcess->hasConnection()) {
+        auto* frameDone = new SummitFrameDone { summitFrameDoneRef, summitFrameDoneUnref, summitFrameDoneSend,
+            &adoptRef(*new SummitFrameDoneSender { legacyMainFrameProcess->connection(), m_surfaceID }).leakRef() };
+        g_object_set_data_full(G_OBJECT(m_pendingBuffer.get()), "summit-frame-done", frameDone, +[](gpointer data) {
+            auto* frameDone = static_cast<SummitFrameDone*>(data);
+            frameDone->unref(frameDone->data);
+            delete frameDone;
+        });
+    }
+#endif
     GUniqueOutPtr<GError> error;
     if (!wpe_view_render_buffer(m_wpeView.get(), m_pendingBuffer.get(), rects, m_pendingDamageRects.size(), &error.outPtr())) {
         g_warning("Failed to render frame: %s", error->message);

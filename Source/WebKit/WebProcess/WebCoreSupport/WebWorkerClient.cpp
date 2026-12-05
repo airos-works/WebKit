@@ -37,6 +37,9 @@
 #include "WebProcess.h"
 #include <WebCore/ImageBuffer.h>
 #include <WebCore/Page.h>
+#if PLATFORM(HAIKU) && ENABLE(WEBGL)
+#include <WebCore/PlatformDisplay.h>
+#endif
 #include <wtf/TZoneMallocInlines.h>
 
 #if ENABLE(WEBGL) && ENABLE(GPU_PROCESS)
@@ -167,6 +170,12 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(WebWorkerClient);
 
 UniqueRef<WebWorkerClient> WebWorkerClient::create(Page& page, SerialFunctionDispatcher& dispatcher)
 {
+#if PLATFORM(HAIKU) && ENABLE(WEBGL)
+    // Initialize the shared display on the main thread before publishing it
+    // to workers; their EGL contexts and virtualization groups are separate.
+    if (auto* display = PlatformDisplay::sharedDisplayIfExists())
+        display->angleEGLDisplay();
+#endif
     ASSERT(isMainRunLoop());
 #if ENABLE(GPU_PROCESS)
     return UniqueRef<GPUProcessWebWorkerClient> { *new GPUProcessWebWorkerClient { dispatcher, page.displayID() } };
@@ -210,6 +219,14 @@ RefPtr<ImageBuffer> WebWorkerClient::createImageBufferFromTransferHandle(const W
 RefPtr<ImageBuffer> WebWorkerClient::createImageBuffer(const FloatSize& size, RenderingMode renderingMode, RenderingPurpose purpose, float resolutionScale, const ColorSpace& colorSpace, ImageBufferFormat pixelFormat) const
 {
     assertIsCurrent(*dispatcher().get());
+#if PLATFORM(HAIKU)
+    // Worker snapshots are transferred to the main thread. A Skia GPU image
+    // belongs to its creating GrDirectContext and cannot be drawn by another
+    // thread's context. Keep these intermediate image buffers in CPU memory;
+    // the worker's WebGL context still renders through ANGLE on the GPU.
+    if (renderingMode == RenderingMode::Accelerated)
+        return ImageBuffer::create(size, RenderingMode::Unaccelerated, purpose, resolutionScale, colorSpace, pixelFormat);
+#endif
     return nullptr;
 }
 
@@ -217,8 +234,14 @@ RefPtr<ImageBuffer> WebWorkerClient::createImageBuffer(const FloatSize& size, Re
 RefPtr<GraphicsContextGL> WebWorkerClient::createGraphicsContextGL(const GraphicsContextGLAttributes& attributes) const
 {
     assertIsCurrent(*dispatcher().get());
-    // ANGLE does not support multithreading, so we cannot create in-process contexts in worker threads.
+#if PLATFORM(HAIKU)
+    if (!PlatformDisplay::sharedDisplayIfExists())
+        return nullptr;
+    return WebCore::createWebProcessGraphicsContextGL(attributes);
+#else
+    // Other ports require their GPU process for worker GL contexts.
     return nullptr;
+#endif
 }
 #endif
 

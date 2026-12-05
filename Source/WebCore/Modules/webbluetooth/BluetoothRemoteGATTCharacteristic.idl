@@ -1,0 +1,17 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+[Conditional=WEB_BLUETOOTH, Exposed=Window, SecureContext, JSCustomMarkFunction, ActiveDOMObject]
+interface BluetoothRemoteGATTCharacteristic : EventTarget {
+    [SameObject] readonly attribute BluetoothRemoteGATTService service;
+    readonly attribute DOMString uuid;
+    [SameObject] readonly attribute BluetoothCharacteristicProperties properties;
+    [CustomGetter] readonly attribute DataView? value;
+    attribute EventHandler oncharacteristicvaluechanged;
+    Promise<BluetoothRemoteGATTDescriptor> getDescriptor((DOMString or unsigned long) descriptor);
+    Promise<sequence<BluetoothRemoteGATTDescriptor>> getDescriptors(optional (DOMString or unsigned long) descriptor);
+    Promise<DataView> readValue();
+    Promise<undefined> writeValue(BufferSource value);
+    Promise<undefined> writeValueWithResponse(BufferSource value);
+    Promise<undefined> writeValueWithoutResponse(BufferSource value);
+    Promise<BluetoothRemoteGATTCharacteristic> startNotifications();
+    Promise<BluetoothRemoteGATTCharacteristic> stopNotifications();
+};

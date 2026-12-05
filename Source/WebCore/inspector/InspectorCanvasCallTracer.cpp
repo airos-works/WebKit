@@ -80,6 +80,12 @@ RefPtr<InspectorCanvas> InspectorCanvasCallTracer::enabledInspectorCanvas(GPUDev
 
 void InspectorCanvasCallTracer::recordAction(CanvasRenderingContext& canvasRenderingContext, String&& name, InspectorCanvasProcessedArguments&& arguments)
 {
+#if ENABLE(CANVAS_HIT_REGIONS)
+    // Recordings replay drawing commands, not canvas interaction metadata.
+    // In particular, their JSON cannot restore a hit region's DOM control.
+    if (name == "addHitRegion"_s || name == "removeHitRegion"_s || name == "clearHitRegions"_s)
+        return;
+#endif
     if (CheckedPtr canvasAgent = enabledCanvasAgent(canvasRenderingContext))
         canvasAgent->recordAction(canvasRenderingContext, WTF::move(name), WTF::move(arguments));
 }

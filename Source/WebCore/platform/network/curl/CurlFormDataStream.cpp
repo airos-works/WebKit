@@ -38,6 +38,7 @@
 
 #include "BlobRegistry.h"
 #include "Logging.h"
+#include "PendingStreamState.h"
 #include <wtf/MainThread.h>
 
 namespace WebCore {
@@ -61,6 +62,18 @@ void CurlFormDataStream::clean()
         m_postData = nullptr;
 
     m_fileHandle = { };
+}
+
+bool CurlFormDataStream::rewind()
+{
+    if (isPendingStream())
+        return false;
+    m_fileHandle = { };
+    m_elementPosition = 0;
+    m_dataOffset = 0;
+    m_totalReadSize = 0;
+    m_wouldBlock = false;
+    return true;
 }
 
 const Vector<uint8_t>* CurlFormDataStream::getPostData()
@@ -90,8 +103,14 @@ unsigned long long CurlFormDataStream::totalSize()
     return m_totalSize;
 }
 
+PendingStreamState* CurlFormDataStream::pendingStream() const
+{
+    return m_formData ? m_formData->pendingStreamState() : nullptr;
+}
+
 std::optional<size_t> CurlFormDataStream::read(char* buffer, size_t size)
 {
+    m_wouldBlock = false;
     if (!m_formData)
         return std::nullopt;
 
@@ -115,9 +134,21 @@ std::optional<size_t> CurlFormDataStream::read(char* buffer, size_t size)
             }, [] (const FormDataElement::EncodedBlobData&) -> std::optional<size_t> {
                 ASSERT_NOT_REACHED();
                 return std::nullopt;
-            }, [] (const FormDataElement::PendingStreamData&) -> std::optional<size_t> {
-                ASSERT_NOT_REACHED();
-                return std::nullopt;
+            }, [&] (const FormDataElement::PendingStreamData&) -> std::optional<size_t> {
+                RefPtr stream = m_formData->pendingStreamState();
+                if (!stream)
+                    return std::nullopt;
+                auto result = stream->readInto(std::span { reinterpret_cast<uint8_t*>(bufferPosition), bufferSize });
+                // The page's stream errored (a chunk that is not a
+                // Uint8Array, a reader that gave up): the request fails.
+                if (!result)
+                    return std::nullopt;
+                auto [bytes, ended] = *result;
+                if (ended)
+                    ++m_elementPosition;
+                else if (!bytes)
+                    m_wouldBlock = true;
+                return bytes;
             }
         );
 
@@ -125,6 +156,9 @@ std::optional<size_t> CurlFormDataStream::read(char* buffer, size_t size)
             return std::nullopt;
 
         totalReadBytes += *readBytes;
+        // A stream gives what it has: the rest comes when the page sends it.
+        if (std::holds_alternative<FormDataElement::PendingStreamData>(element.data))
+            break;
     }
 
     m_totalReadSize += totalReadBytes;

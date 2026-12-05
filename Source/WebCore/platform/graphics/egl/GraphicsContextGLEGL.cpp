@@ -26,6 +26,10 @@
 
 #include "config.h"
 #include "GraphicsContextGLEGL.h"
+#if PLATFORM(HAIKU)
+#include <OS.h>
+#include <wtf/MainThread.h>
+#endif
 
 #if ENABLE(WEBGL) && (USE(GRAPHICS_LAYER_WC) || USE(COORDINATED_GRAPHICS))
 
@@ -38,8 +42,15 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
 
+#if USE(SUMMIT)
+#include "GraphicsContextGLThreadedSummit.h"
+#endif
+
 #if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
 #include "VideoFrame.h"
+#if USE(SUMMIT)
+#include "NativeImage.h"
+#endif
 #if USE(GSTREAMER)
 #include "PixelBufferConversion.h"
 #include "TypedArrayPixelBuffer.h"
@@ -64,12 +75,23 @@
 #include "GraphicsLayerContentsDisplayDelegateCoordinated.h"
 #endif
 
+#if PLATFORM(GTK) || PLATFORM(WPE) || USE(SUMMIT)
+#include "GLFence.h"
+#endif
+
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(GraphicsContextGLEGL);
 
 bool GraphicsContextGLANGLE::makeContextCurrent()
 {
+#if USE(SUMMIT)
+    if (m_nativeSharingContextHaiku && m_nativeSharingContextHaiku->resourceState().isLost()) {
+        if (!m_destroyingContextHaiku && !isContextLost())
+            forceContextLost();
+        return false;
+    }
+#endif
     auto* texmapContext = static_cast<GraphicsContextGLEGL*>(this);
     if (texmapContext->isCurrent())
         return true;
@@ -84,6 +106,38 @@ bool GraphicsContextGLANGLE::makeContextCurrent()
 
 void GraphicsContextGLANGLE::checkGPUStatus()
 {
+#if USE(SUMMIT)
+    // Called on every draw and clear: the extension lookup (a string search)
+    // and the reset status (a call through ANGLE into the driver) took 7-8 %
+    // of the main thread in WebGL Aquarium (#140). The robustness extension is
+    // resolved once and the reset status asked at most every 8 ms; a lost
+    // shared native context is still noticed on every call. Reading the
+    // clock on every call was itself 2.3 % of the Aquarium's main thread with
+    // 30,000 fish (a draw every 5 us), so it is read every 32nd call.
+    GCGLenum resetStatus = GL_NO_ERROR;
+    MonotonicTime now;
+    if (!m_statusChecksBeforeClockHaiku) {
+        m_statusChecksBeforeClockHaiku = 32;
+        now = MonotonicTime::now();
+    }
+    --m_statusChecksBeforeClockHaiku;
+    if (now && now - m_lastResetStatusCheckHaiku >= 8_ms && static_cast<GraphicsContextGLEGL*>(this)->isCurrent()) {
+        m_lastResetStatusCheckHaiku = now;
+        if (!m_robustnessHaiku)
+            m_robustnessHaiku = isExtensionEnabledImpl("GL_KHR_robustness"_s) ? 1 : isExtensionEnabledImpl("GL_EXT_robustness"_s) ? 2 : 3;
+        if (m_robustnessHaiku == 1)
+            resetStatus = GL_GetGraphicsResetStatusKHR();
+        else if (m_robustnessHaiku == 2)
+            resetStatus = GL_GetGraphicsResetStatusEXT();
+    }
+    if (!isContextLost() && ((m_nativeSharingContextHaiku && m_nativeSharingContextHaiku->resourceState().isLost())
+        || resetStatus != GL_NO_ERROR)) {
+        if (m_nativeSharingContextHaiku)
+            m_nativeSharingContextHaiku->resourceState().markLost();
+        forceContextLost();
+        return;
+    }
+#endif
     if (m_failNextStatusCheck) {
         m_failNextStatusCheck = false;
         forceContextLost();
@@ -112,6 +166,17 @@ RefPtr<PixelBuffer> GraphicsContextGLEGL::readCompositedResults()
 
 RefPtr<GraphicsContextGL> createWebProcessGraphicsContextGL(const GraphicsContextGLAttributes& attributes)
 {
+#if USE(SUMMIT) && OS(ANDROID) && USE(COORDINATED_GRAPHICS) && !ENABLE(WEBXR)
+    // The page's WebGL runs on the WebGL thread (#405): the main thread only
+    // records the calls. Workers' contexts stay on their threads.
+    if (isMainThread() && GraphicsContextGLThreadedSummit::isEnabled()) {
+        // The compositor's sharing context is made on the main thread.
+        PlatformDisplay::sharedDisplay().sharingGLContext();
+        return GraphicsContextGLThreadedSummit::create(attributes, [](const GraphicsContextGLAttributes& attributes) -> RefPtr<GraphicsContextGL> {
+            return GraphicsContextGLCoordinated::create(GraphicsContextGLAttributes { attributes });
+        });
+    }
+#endif
 #if OS(ANDROID) && ENABLE(WEBXR)
     const auto& eglExtensions = PlatformDisplay::sharedDisplay().eglExtensions();
     if (eglExtensions.ANDROID_get_native_client_buffer && eglExtensions.ANDROID_image_native_buffer) {
@@ -154,8 +219,15 @@ GraphicsContextGLEGL::GraphicsContextGLEGL(GraphicsContextGLAttributes&& attribu
 
 GraphicsContextGLEGL::~GraphicsContextGLEGL()
 {
+#if USE(SUMMIT)
+    // The GL objects of a context that cannot be made current (lost with
+    // its share group) are left, but its EGL objects are still destroyed.
+    m_destroyingContextHaiku = true;
+    if (makeContextCurrent()) {
+#else
     // A context that cannot be made current is not destroyed.
     if (makeContextCurrent()) {
+#endif
 #if !USE(COORDINATED_GRAPHICS)
         if (m_compositorTexture)
             GL_DeleteTextures(1, &m_compositorTexture);
@@ -167,6 +239,10 @@ GraphicsContextGLEGL::~GraphicsContextGLEGL()
             GL_DeleteTextures(1, &m_texture);
 
         GL_DeleteFramebuffers(1, &m_fbo);
+#if USE(SUMMIT)
+    }
+    {
+#endif
 
         if (m_contextObj) {
             for (auto* image : m_eglImages.values()) {
@@ -254,6 +330,14 @@ RefPtr<VideoFrame> GraphicsContextGLEGL::surfaceBufferToVideoFrame(SurfaceBuffer
     options.rotation = VideoFrameGStreamer::Rotation::UpsideDown;
     options.isMirrored = true;
     return VideoFrameGStreamer::createFromPixelBuffer(pixelBuffer.releaseNonNull(), { }, 30, options);
+#elif USE(SUMMIT)
+    // Canvas capture needs the presented WebGL buffer, including when the
+    // drawing buffer is discarded after presentation. copyNativeImage reads
+    // that buffer and flips GL's bottom-up rows. The native-image conversion
+    // also handles opaque RGBX and unpremultiplies alpha for VideoFrameHaiku.
+    if (RefPtr image = copyNativeImage(buffer))
+        return VideoFrame::fromNativeImage(*image);
+    return nullptr;
 #else
     UNUSED_PARAM(buffer);
     return nullptr;
@@ -290,6 +374,9 @@ bool GraphicsContextGLEGL::platformInitializeContext()
     EGL_ChooseConfig(m_displayObj, configAttributes, &m_configObj, 1, &numberConfigsReturned);
     if (numberConfigsReturned != 1) {
         LOG(WebGL, "EGLConfig Initialization failed.");
+#if USE(SUMMIT)
+        WTFLogAlways("WebGL: no EGL config (EGL error 0x%x)", EGL_GetError());
+#endif
         return false;
     }
     LOG(WebGL, "Got EGLConfig");
@@ -323,6 +410,14 @@ bool GraphicsContextGLEGL::platformInitializeContext()
     eglContextAttributes.append(EGL_CONTEXT_WEBGL_COMPATIBILITY_ANGLE);
     eglContextAttributes.append(EGL_TRUE);
     // WebGL requires that all resources are cleared at creation.
+#if USE(SUMMIT)
+    if (GLContext::isExtensionSupported(displayExtensions, "EGL_EXT_create_context_robustness")) {
+        eglContextAttributes.append(EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT);
+        eglContextAttributes.append(EGL_LOSE_CONTEXT_ON_RESET_EXT);
+        eglContextAttributes.append(EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT);
+        eglContextAttributes.append(EGL_TRUE);
+    }
+#endif
     eglContextAttributes.append(EGL_ROBUST_RESOURCE_INITIALIZATION_ANGLE);
     eglContextAttributes.append(EGL_TRUE);
     // WebGL doesn't allow client arrays.
@@ -331,9 +426,26 @@ bool GraphicsContextGLEGL::platformInitializeContext()
     // WebGL doesn't allow implicit creation of objects on bind.
     eglContextAttributes.append(EGL_CONTEXT_BIND_GENERATES_RESOURCE_CHROMIUM);
     eglContextAttributes.append(EGL_FALSE);
-#if USE(COORDINATED_GRAPHICS)
+#if USE(COORDINATED_GRAPHICS) || USE(SUMMIT)
     eglContextAttributes.append(EGL_CONTEXT_VIRTUALIZATION_GROUP_ANGLE);
+#if USE(SUMMIT)
+    // ANGLE reuses a group's native context even if a different share context
+    // is requested. Give a replacement native root a new group while old
+    // WebGL contexts are still alive, and keep every worker thread separate.
+    static std::atomic<EGLint> nextVirtualizationGroup { 0 };
+    thread_local EGLint virtualizationGroup = ++nextVirtualizationGroup;
+    thread_local std::weak_ptr<GLContext> virtualizationRoot;
+    if (isMainThread() || isWebGLThreadSummit()) {
+        m_nativeSharingContextHaiku = sharedDisplay.sharingGLContext();
+        if (virtualizationRoot.lock() != m_nativeSharingContextHaiku) {
+            virtualizationRoot = m_nativeSharingContextHaiku;
+            virtualizationGroup = ++nextVirtualizationGroup;
+        }
+    }
+    eglContextAttributes.append(virtualizationGroup);
+#else
     eglContextAttributes.append(0);
+#endif
 #endif
 
     if (WTF::contains(unsafeSpan(displayExtensions), "EGL_ANGLE_power_preference"_span)) {
@@ -344,23 +456,47 @@ bool GraphicsContextGLEGL::platformInitializeContext()
     }
     eglContextAttributes.append(EGL_NONE);
 
+#if USE(SUMMIT)
+    if (!isMainThread() && !isWebGLThreadSummit()) {
+        // Worker OffscreenCanvas publishes CPU snapshots/ImageBitmaps. It has
+        // no reason to make the main-thread compositor's sharing context
+        // current here; doing that races the compositor's native context.
+        m_contextObj = EGL_CreateContext(m_displayObj, m_configObj, EGL_NO_CONTEXT, eglContextAttributes.span().data());
+    } else
+#endif
 #if PLATFORM(WIN)
-    m_contextObj = EGL_CreateContext(m_displayObj, m_configObj, sharedDisplay.angleSharingGLContext(), eglContextAttributes.span().data());
+    m_contextObj = EGL_CreateContext(m_displayObj, m_configObj, sharedDisplay.angleSharingGLContext(sharedDisplay.sharingGLContext()), eglContextAttributes.span().data());
 #else
-    m_angleSharingContextObj = sharedDisplay.angleSharingGLContext();
+    {
+#if USE(SUMMIT)
+    auto nativeSharingContext = m_nativeSharingContextHaiku;
+#else
+    auto nativeSharingContext = sharedDisplay.sharingGLContext();
+#endif
+    m_angleSharingContextObj = sharedDisplay.angleSharingGLContext(nativeSharingContext);
     if (m_angleSharingContextObj == EGL_NO_CONTEXT) {
         LOG(WebGL, "ANGLE sharing EGLContext Initialization failed.");
+#if USE(SUMMIT)
+        WTFLogAlways("WebGL: no ANGLE context sharing the compositor's (EGL error 0x%x)", EGL_GetError());
+#endif
         return false;
     }
 
     m_contextObj = EGL_CreateContext(m_displayObj, m_configObj, m_angleSharingContextObj, eglContextAttributes.span().data());
+    }
 #endif
     if (m_contextObj == EGL_NO_CONTEXT) {
         LOG(WebGL, "EGLContext Initialization failed.");
+#if USE(SUMMIT)
+        WTFLogAlways("WebGL: ANGLE made no context (EGL error 0x%x)", EGL_GetError());
+#endif
         return false;
     }
     if (!makeContextCurrent()) {
         LOG(WebGL, "ANGLE makeContextCurrent failed.");
+#if USE(SUMMIT)
+        WTFLogAlways("WebGL: the ANGLE context could not be made current (EGL error 0x%x)", EGL_GetError());
+#endif
         return false;
     }
     LOG(WebGL, "Got EGLContext");
@@ -434,6 +570,10 @@ GLContextWrapper::Type GraphicsContextGLEGL::type() const
 
 bool GraphicsContextGLEGL::makeCurrentImpl()
 {
+#if USE(SUMMIT)
+    if (m_nativeSharingContextHaiku && m_nativeSharingContextHaiku->resourceState().isLost())
+        return false;
+#endif
     return !!EGL_MakeCurrent(m_displayObj, m_surfaceObj, m_surfaceObj, m_contextObj);
 }
 

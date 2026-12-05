@@ -139,6 +139,15 @@
 #include "ModelContext.h"
 #endif
 
+#if USE(SUMMIT)
+#include "GraphicsLayerCoordinated.h"
+#include "KeyframeEffectStack.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <wtf/Box.h>
+#endif
+
 #if USE(SYSTEM_PREVIEW) && ENABLE(MODEL_PROCESS) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
 #include "ARKitBadgeSystemImage.h"
 #endif
@@ -152,6 +161,15 @@
 #endif
 
 namespace WebCore {
+
+#if USE(SUMMIT)
+// Asked on every repaint: getenv() searches the whole environment.
+static bool fullRepaintTraceRenderLayerBackingHaiku()
+{
+    static const bool enabled = getenv("SUMMIT_FULL_REPAINT_TRACE");
+    return enabled;
+}
+#endif
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderLayerBacking);
 
@@ -1028,10 +1046,79 @@ IntOutsets RenderLayerBacking::intersectClipsSampledByFilters(const RenderLayer&
     return accumulatedOutsets;
 }
 
+#if USE(SUMMIT)
+// Small layers (a box of at most 128x128) with only blurs and drop shadows of
+// up to 16 px have their filters painted with their contents instead of by
+// the compositor. The compositor filters each such layer into surfaces of its
+// own, and its filter cache cannot help while the layer's tiles change:
+// YouTube repaints the blur(10px) washes behind a watch page's like, share
+// and save buttons (40x40 to 162x40) in every rendering update for 6-10 s
+// after the load, and on the Cubie A7S's GPU, where each surface switch costs
+// about 10 ms, each of those frames took 90-400 ms (10 blurs into 40
+// surfaces). Painted with the contents, such a blur costs the processor a
+// fraction of a millisecond per repaint. Layers whose filter is animated
+// keep the compositor's filters. SUMMIT_PAINT_SMALL_FILTERS=0 turns this
+// off; SUMMIT_PAINT_SMALL_FILTERS_TRACE=1 prints each decision.
+static bool paintsSmallFiltersHaiku(const FilterOperations& filters, const LayoutSize& size, RenderLayerModelObject& renderer)
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_PAINT_SMALL_FILTERS");
+        return !value || strcmp(value, "0");
+    }();
+    static constexpr float maximumArea = 128 * 128;
+    static constexpr float maximumDeviation = 16;
+    if (!enabled || filters.isEmpty() || size.isEmpty() || size.width().toFloat() * size.height().toFloat() > maximumArea)
+        return false;
+    for (auto& operation : filters) {
+        if (auto* blur = dynamicDowncast<BlurFilterOperation>(operation.get())) {
+            if (blur->stdDeviation() > maximumDeviation)
+                return false;
+        } else if (auto* shadow = dynamicDowncast<DropShadowFilterOperation>(operation.get())) {
+            if (shadow->stdDeviation() > maximumDeviation)
+                return false;
+        } else
+            return false;
+    }
+    if (auto styleable = Styleable::fromRenderer(renderer)) {
+        if (auto* effectsStack = styleable->keyframeEffectStack(); effectsStack && effectsStack->isCurrentlyAffectingProperty(CSSPropertyID::Filter))
+            return false;
+    }
+    return true;
+}
+#endif
+
 void RenderLayerBacking::updateFilters(const Style::ComputedStyle& style)
 {
     bool hasReferenceFilter = style.filter().hasReferenceFilter();
     Ref graphicsLayer = *m_graphicsLayer;
+#if USE(SUMMIT)
+    if (!hasReferenceFilter) {
+        auto filters = Style::toPlatform(style.filter(), style);
+        const bool wasComposited = m_canCompositeFilters;
+        static const bool traces = getenv("SUMMIT_PAINT_SMALL_FILTERS_TRACE");
+        // The box's own size: the composited bounds take in the filters'
+        // outsets once they are painted, and would turn the decision back.
+        auto* box = dynamicDowncast<RenderBox>(renderer());
+        const LayoutSize size = box ? box->borderBoxRect().size() : compositedBounds().size();
+        bool painted = paintsSmallFiltersHaiku(filters, size, renderer());
+        if (traces && !filters.isEmpty()) {
+            auto styleable = Styleable::fromRenderer(renderer());
+            auto* stack = styleable ? styleable->keyframeEffectStack() : nullptr;
+            fprintf(stderr, "Summit small filters: layer %p %s %.0fx%.0f ops=%zu animated=%d painted=%d was=%d\n", graphicsLayer.ptr(), renderer().renderName().characters(),
+                size.width().toFloat(), size.height().toFloat(), filters.size(), stack && stack->isCurrentlyAffectingProperty(CSSPropertyID::Filter), painted, m_canCompositeFilters);
+        }
+        if (painted) {
+            graphicsLayer->setFilters({ });
+            m_canCompositeFilters = false;
+        } else
+            m_canCompositeFilters = graphicsLayer->setFilters(filters);
+        // What was painted so far has the filters in it, or lacks them.
+        if (wasComposited != m_canCompositeFilters && !filters.isEmpty())
+            graphicsLayer->setNeedsDisplay();
+        graphicsLayer->setFilterSamplingOutsets(filterSamplingOutsets(protect(m_owningLayer)));
+        return;
+    }
+#endif
     m_canCompositeFilters = graphicsLayer->setFilters(hasReferenceFilter ? FilterOperations { } : Style::toPlatform(style.filter(), style)) && !hasReferenceFilter;
     graphicsLayer->setFilterSamplingOutsets(filterSamplingOutsets(protect(m_owningLayer)));
 }
@@ -1056,6 +1143,18 @@ void RenderLayerBacking::updateFilterAnimationOutsets()
 
 void RenderLayerBacking::updateBackdropFilters(const Style::ComputedStyle& style)
 {
+#if USE(SUMMIT)
+    // While the element is captured in a view transition, its backdrop-filter
+    // is drawn by its ::view-transition-group, which copies it. Drawing it on
+    // the element's own layer too puts a second backdrop over the group's,
+    // sampled from a different backdrop root, so the group's filter seems to
+    // be missing (#195, backdrop-filter-animated).
+    if (renderer().effectiveCapturedInViewTransition()) {
+        protect(m_graphicsLayer)->setBackdropFilters({ });
+        m_canCompositeBackdropFilters = false;
+        return;
+    }
+#endif
     m_canCompositeBackdropFilters = !style.backdropFilter().hasReferenceFilter() && protect(m_graphicsLayer)->setBackdropFilters(Style::toPlatform(style.backdropFilter(), style));
 }
 
@@ -1259,7 +1358,21 @@ bool RenderLayerBacking::updateCompositedBounds()
 {
     CheckedRef owningLayer = m_owningLayer;
     CheckedRef renderer = this->renderer();
-    LayoutRect layerBounds = owningLayer->calculateLayerBounds(owningLayer.ptr(), { }, RenderLayer::defaultCalculateLayerBoundsFlags() | RenderLayer::ExcludeHiddenDescendants | RenderLayer::DontConstrainForMask);
+    auto flags = RenderLayer::defaultCalculateLayerBoundsFlags() | RenderLayer::ExcludeHiddenDescendants | RenderLayer::DontConstrainForMask;
+    LayoutRect layerBounds = owningLayer->calculateLayerBounds(owningLayer.ptr(), { }, flags);
+#if USE(SUMMIT)
+    // A rasterized clip-path mask also clips the layer's composited children.
+    // Its backing must cover their visible pixels even outside the reference box.
+    if (renderer->hasClipPath() && owningLayer->hasCompositingDescendant()
+        && !GraphicsLayer::supportsLayerType(GraphicsLayer::Type::Shape)
+        && !WTF::holdsAlternative<Style::ReferencePath>(renderer->style().clipPath())) {
+        auto clipBounds = enclosingLayoutRect(Paint::ClipPathScope::computeClipPath(renderer.get(), { }, owningLayer->boundingBox(owningLayer.ptr())).first.boundingRect());
+        if (!layerBounds.contains(clipBounds)) {
+            auto subtreeBounds = owningLayer->calculateLayerBounds(owningLayer.ptr(), { }, flags | RenderLayer::IncludeCompositedDescendants);
+            layerBounds.unite(intersection(clipBounds, subtreeBounds));
+        }
+    }
+#endif
     // Clip to the size of the document or enclosing overflow-scroll layer.
     // If this or an ancestor is transformed, we can't currently compute the correct rect to intersect with.
     // We'd need RenderObject::convertContainerToLocalQuad(), which doesn't yet exist.
@@ -1384,6 +1497,10 @@ void RenderLayerBacking::updateAfterLayout(bool needsClippingUpdate, bool needsF
         m_owningLayer.setNeedsCompositingGeometryUpdate();
     }
     
+#if USE(SUMMIT)
+    if (needsFullRepaint && canIssueSetNeedsDisplay() && fullRepaintTraceRenderLayerBackingHaiku())
+        fprintf(stderr, "Summit full repaint: RenderLayerBacking::updateAfterLayout of %s\n", makeUTF8CString(m_owningLayer.name()).data() ? reinterpret_cast<const char*>(makeUTF8CString(m_owningLayer.name()).data()) : "");
+#endif
     if (needsFullRepaint && canIssueSetNeedsDisplay())
         setContentsNeedDisplay();
 }
@@ -1762,6 +1879,44 @@ private:
 LayoutRect RenderLayerBacking::computePrimaryGraphicsLayerRect(const RenderLayer* compositedAncestor, const LayoutRect& parentGraphicsLayerRect) const
 {
     ComputedOffsets compositedBoundsOffset(m_owningLayer, compositedAncestor, compositedBounds(), parentGraphicsLayerRect, { });
+#if USE(SUMMIT)
+    // Scroll positions are whole CSS pixels, which at a device scale of 1.25,
+    // 1.5 or 1.75 are not whole device pixels. A layer that stays where it is
+    // in the viewport while the page scrolls (fixed, stuck sticky, and what
+    // moves with those) had a different offset within its device pixels after
+    // most scroll steps on the page's pixel grid, and a new offset paints the
+    // whole layer again: at 175 % lenis.darkroom.engineering painted a fixed
+    // 3925x1962 gradient in every frame of a scroll (75 % of all painting).
+    // Such a layer can be placed on the screen's grid instead, snapped where it
+    // is in the viewport. Whichever grid keeps the offset the layer was painted
+    // with is used, so neither kind of layer is painted again for a scroll.
+    // SUMMIT_FIXED_LAYERS_ON_SCREEN_GRID=0 uses the page's grid only.
+    static const bool onScreenGrid = [] {
+        const char* value = getenv("SUMMIT_FIXED_LAYERS_ON_SCREEN_GRID");
+        return !value || strcmp(value, "0");
+    }();
+    if (onScreenGrid && compositedAncestor && compositedAncestor->isRenderViewLayer()) {
+        auto factor = pixelSnappingScaleFactor();
+        auto offset = compositedBoundsOffset.fromParentGraphicsLayer();
+        auto size = compositedBounds().size();
+        LayoutRect pageGrid(encloseRectToDevicePixels(LayoutRect(toLayoutPoint(offset), size), factor));
+        // Where the viewport is in the page, as fixed boxes are laid out: it
+        // is taken off and added back exactly, so a layer that stays in the
+        // viewport keeps its offset.
+        auto viewportOrigin = toLayoutSize(compositedAncestor->renderer().view().frameView().rectForFixedPositionLayout().location());
+        LayoutRect screenGrid(encloseRectToDevicePixels(LayoutRect(toLayoutPoint(offset - viewportOrigin), size), factor));
+        screenGrid.move(viewportOrigin);
+        auto subpixelOffsetOn = [&](const LayoutRect& primaryGraphicsLayerRect) {
+            ComputedOffsets rendererOffset(m_owningLayer, compositedAncestor, { }, parentGraphicsLayerRect, primaryGraphicsLayerRect);
+            return computeOffsetFromRenderer(-rendererOffset.fromPrimaryGraphicsLayer(), factor).m_subpixelOffset;
+        };
+        if (subpixelOffsetOn(pageGrid) == m_subpixelOffsetFromRenderer)
+            return pageGrid;
+        if (subpixelOffsetOn(screenGrid) == m_subpixelOffsetFromRenderer)
+            return screenGrid;
+        return m_owningLayer.behavesAsFixed() ? screenGrid : pageGrid;
+    }
+#endif
     return LayoutRect(encloseRectToDevicePixels(LayoutRect(toLayoutPoint(compositedBoundsOffset.fromParentGraphicsLayer()), compositedBounds().size()),
         pixelSnappingScaleFactor()));
 }
@@ -1872,6 +2027,22 @@ void RenderLayerBacking::updateGeometry(const RenderLayer* compositedAncestor)
 #endif
     updateBlendMode(style);
     updateContentsScalingFilters(style);
+#if PLATFORM(HAIKU)
+    // A layer that stays where it is in the viewport while the page scrolls
+    // gets no tiles ahead of the scroll (CoordinatedBackingStoreProxy): only
+    // what shows is ever painted. Not in a subframe, which the page around it
+    // scrolls, and not while animations run on it: a transform or a
+    // scroll-driven animation moves it to parts it had no tiles for
+    // (scroll-timelines/custom-property.html showed it unpainted).
+    if (auto* coordinatedLayer = dynamicDowncast<GraphicsLayerCoordinated>(m_graphicsLayer.get())) {
+        bool animated = false;
+        if (auto styleable = Styleable::fromRenderer(renderer.get())) {
+            auto* effects = styleable->keyframeEffectStack();
+            animated = effects && effects->hasEffects();
+        }
+        coordinatedLayer->setStaysInViewportHaiku(m_owningLayer.behavesAsFixed() && renderer->frame().isMainFrame() && !animated);
+    }
+#endif
 
 #if ENABLE(VIDEO)
     updateVideoGravity(style);
@@ -2169,8 +2340,18 @@ void RenderLayerBacking::updateGeometry(const RenderLayer* compositedAncestor)
 
     positionOverflowControlsLayers();
 
-    if (subpixelOffsetFromRendererChanged(oldSubpixelOffsetFromRenderer, m_subpixelOffsetFromRenderer, pixelSnappingScaleFactor) && canIssueSetNeedsDisplay())
+    if (subpixelOffsetFromRendererChanged(oldSubpixelOffsetFromRenderer, m_subpixelOffsetFromRenderer, pixelSnappingScaleFactor) && canIssueSetNeedsDisplay()) {
+#if USE(SUMMIT)
+        if (fullRepaintTraceRenderLayerBackingHaiku()) {
+            auto name = makeUTF8CString(m_owningLayer.name());
+            fprintf(stderr, "Summit full repaint: subpixel offset of %s changed from %.4f,%.4f to %.4f,%.4f (layer %.0fx%.0f)\n", name.data() ? reinterpret_cast<const char*>(name.data()) : "",
+                oldSubpixelOffsetFromRenderer.width().toFloat(), oldSubpixelOffsetFromRenderer.height().toFloat(),
+                m_subpixelOffsetFromRenderer.width().toFloat(), m_subpixelOffsetFromRenderer.height().toFloat(),
+                m_graphicsLayer->size().width(), m_graphicsLayer->size().height());
+        }
+#endif
         setContentsNeedDisplay();
+    }
 
 #if ENABLE(MODEL_ELEMENT)
     if (is<RenderModel>(renderer))
@@ -4014,6 +4195,56 @@ void RenderLayerBacking::updateDirectlyCompositedBackgroundColor(PaintedContents
     didUpdateContentsRect = true;
 }
 
+#if USE(SUMMIT)
+enum class CompositedImageDecodeHaiku : uint8_t { Requesting, Waiting, Done };
+
+// A directly composited picture (an <img>, or the background of a simple
+// container) that is not decoded yet is decoded on the decoder's thread and
+// set on the layer when it is ready; the layer shows nothing until then, as
+// a picture still loading does. Taking it in place decoded it on the main
+// thread in the compositing update (github.com: 1100-2300-pixel WebP and PNG
+// pictures, 14-46 ms each, while the page scrolls). Pictures of at most
+// 32 KB decoded and animated ones are still taken in place.
+// SUMMIT_COMPOSITED_IMAGE_ASYNC=0 takes all of them in place.
+static bool decodesDirectlyCompositedImageLaterHaiku(RenderLayerModelObject& renderer, Image& image)
+{
+    static const bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_COMPOSITED_IMAGE_ASYNC");
+        return !value || std::strcmp(value, "0");
+    }();
+    RefPtr bitmapImage = dynamicDowncast<BitmapImage>(image);
+    if (!enabled || !bitmapImage || bitmapImage->isAnimated())
+        return false;
+    if (bitmapImage->size().area() * sizeof(uint32_t) <= 32 * KB)
+        return false;
+
+    // decode() calls back at once when the frame is already decoded.
+    auto state = Box<CompositedImageDecodeHaiku>::create(CompositedImageDecodeHaiku::Requesting);
+    bitmapImage->decode([state, renderer = SingleThreadWeakPtr<RenderLayerModelObject> { renderer }](DecodingStatus status) {
+        bool waited = *state == CompositedImageDecodeHaiku::Waiting;
+        *state = CompositedImageDecodeHaiku::Done;
+        if (!waited || status != DecodingStatus::Complete || !renderer || !renderer->hasLayer())
+            return;
+        CheckedPtr layer = renderer->layer();
+        if (!layer->backing())
+            return;
+        // The configuration update takes the picture again, now decoded.
+        layer->setNeedsCompositingConfigurationUpdate();
+        layer->compositor().scheduleCompositingLayerUpdate();
+    });
+    static const bool trace = [] {
+        const char* value = std::getenv("SUMMIT_IMAGE_DECODE_TRACE");
+        return value && *value && std::strcmp(value, "0");
+    }();
+    if (trace)
+        fprintf(stderr, "summit-image composited %s %dx%d image=%p %.120s\n", *state == CompositedImageDecodeHaiku::Done ? "ready" : "wait", static_cast<int>(bitmapImage->size().width()), static_cast<int>(bitmapImage->size().height()), bitmapImage.get(), bitmapImage->sourceUTF8().data());
+    if (*state == CompositedImageDecodeHaiku::Done)
+        return false;
+    *state = CompositedImageDecodeHaiku::Waiting;
+    return true;
+}
+#endif
+
 // Only bitmap images are directly composited, so the layer shows the image's current frame at its natural size.
 static RefPtr<NativeImage> nativeImageForDirectlyCompositedImage(Image& image)
 {
@@ -4058,7 +4289,14 @@ void RenderLayerBacking::updateDirectlyCompositedBackgroundImage(PaintedContents
     graphicsLayer->setContentsTilePhase(geometry.phase);
     graphicsLayer->setContentsRect(geometry.destinationRect);
     graphicsLayer->setContentsClippingRect(FloatRoundedRect(geometry.destinationRect));
-    if (RefPtr nativeImage = nativeImageForDirectlyCompositedImage(Ref { *protect(backgroundLayer.image().tryStyleImage()->cachedImage())->image() }))
+    Ref backgroundImage = *protect(backgroundLayer.image().tryStyleImage()->cachedImage())->image();
+#if USE(SUMMIT)
+    if (decodesDirectlyCompositedImageLaterHaiku(renderer(), backgroundImage)) {
+        didUpdateContentsRect = true;
+        return;
+    }
+#endif
+    if (RefPtr nativeImage = nativeImageForDirectlyCompositedImage(backgroundImage))
         graphicsLayer->setContentsToNativeImage(nativeImage.get());
 
     didUpdateContentsRect = true;
@@ -4131,6 +4369,11 @@ void RenderLayerBacking::updatePaintingPhases()
 
 static bool supportsDirectlyCompositedBoxDecorations(const RenderLayerModelObject& renderer)
 {
+    // The direct background path needs a rectangular RenderBox. Inline
+    // fragments paint their own backgrounds at each line's position.
+    if (!is<RenderBox>(renderer))
+        return false;
+
     const Style::ComputedStyle& style = renderer.style();
     if (renderer.hasClip())
         return false;
@@ -4451,6 +4694,29 @@ bool RenderLayerBacking::isDirectlyCompositedImage() const
         if (image->currentFrameOrientation() != ImageOrientation::Orientation::None)
             return false;
 
+#if USE(SUMMIT)
+        // A layer of its own showed the picture at its natural size: a 12 Mpx
+        // photo in a carousel was a 48 MB texture, uploaded in one go on the
+        // compositor thread, and minified without mipmaps in every frame
+        // (#212). A picture with more than four times the pixels its box has
+        // on the screen, or a side over 8192, is painted into the layer's
+        // tiles at their scale instead. SUMMIT_DIRECT_IMAGE_LIMIT=0 composites
+        // every picture directly, as before.
+        static const bool limited = [] {
+            const char* value = getenv("SUMMIT_DIRECT_IMAGE_LIMIT");
+            return !value || strcmp(value, "0");
+        }();
+        if (limited) {
+            auto natural = image->size();
+            auto box = imageRenderer->replacedContentRect().size();
+            float scale = deviceScaleFactor();
+            double shownPixels = std::max<double>(1, box.width().toFloat() * scale) * std::max<double>(1, box.height().toFloat() * scale);
+            if (natural.width() > 8192 || natural.height() > 8192
+                || static_cast<double>(natural.width()) * natural.height() > 4 * shownPixels)
+                return false;
+        }
+#endif
+
         return protect(m_graphicsLayer)->canDirectlyCompositeNativeImage();
     }
 
@@ -4596,6 +4862,11 @@ void RenderLayerBacking::updateImageContents(PaintedContentsInfo& contentsInfo)
         if (!cachedImage->isLoaded())
             return;
 
+#if USE(SUMMIT)
+        if (decodesDirectlyCompositedImageLaterHaiku(imageRenderer.get(), *image))
+            return;
+#endif
+
         if (RefPtr nativeImage = nativeImageForDirectlyCompositedImage(*image))
             protect(m_graphicsLayer)->setContentsToNativeImage(nativeImage.get());
 
@@ -4636,7 +4907,11 @@ LayoutRect RenderLayerBacking::contentsBox() const
 #endif
 
     if (CheckedPtr renderViewTransitionCapture = dynamicDowncast<RenderViewTransitionCapture>(*renderBox))
+#if USE(SUMMIT)
+        contentsRect = LayoutRect(renderViewTransitionCapture->snapshotImageRectHaiku()); // #195
+#else
         contentsRect = renderViewTransitionCapture->captureLocalOverflowRect();
+#endif
     else if (CheckedPtr renderReplaced = dynamicDowncast<RenderReplaced>(*renderBox))
         contentsRect = renderReplaced->replacedContentPaintRect();
     else

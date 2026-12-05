@@ -58,6 +58,10 @@ public:
     ExceptionOr<void> setDirection(RTCRtpTransceiverDirection);
     String mid() const;
 
+    Vector<RTCRtpHeaderExtensionCapability> getHeaderExtensionsToNegotiate() const;
+    ExceptionOr<void> setHeaderExtensionsToNegotiate(const Vector<RTCRtpHeaderExtensionCapability>&);
+    Vector<RTCRtpHeaderExtensionCapability> getNegotiatedHeaderExtensions() const;
+
     RTCRtpSender& sender() LIFETIME_BOUND { return m_sender.get(); }
     RTCRtpReceiver& receiver() LIFETIME_BOUND { return m_receiver.get(); }
 

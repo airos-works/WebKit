@@ -26,12 +26,19 @@
 #pragma once
 
 #include "CurlContext.h"
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+#include "CurlNetworkSettingsHaiku.h"
+#endif
 #include <wtf/TZoneMalloc.h>
 #include <wtf/URL.h>
 #include <wtf/UniqueArray.h>
 #include <wtf/Vector.h>
 
 namespace WebCore {
+
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+class CurlNetworkSettingsHaiku;
+#endif
 
 class CurlStreamScheduler;
 class SharedBuffer;
@@ -56,12 +63,28 @@ public:
         virtual void didFail(CurlStreamID, CURLcode, CertificateInfo&&) = 0;
     };
 
-    static std::unique_ptr<CurlStream> create(CurlStreamScheduler& scheduler, CurlStreamID streamID, URL&& url, ServerTrustEvaluation serverTrustEvaluation, LocalhostAlias localhostAlias)
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // The network session's proxy, DNS and partition (#327, #329, #338).
+    struct NetworkHaiku {
+        RefPtr<const CurlNetworkSettingsHaiku> settings;
+        String partition;
+        // The top-level site, for a Tor session's circuit (#330).
+        String topSite;
+        // The certificate the user accepted for this host (its leaf's SHA-256).
+        Vector<uint8_t> pinnedCertificate;
+        // A session that should have settings has none: nothing connects.
+        bool refused; // Value-initialized (false) by the aggregate initializations.
+    };
+#else
+    struct NetworkHaiku { };
+#endif
+
+    static std::unique_ptr<CurlStream> create(CurlStreamScheduler& scheduler, CurlStreamID streamID, URL&& url, ServerTrustEvaluation serverTrustEvaluation, LocalhostAlias localhostAlias, NetworkHaiku&& network = { })
     {
-        return makeUnique<CurlStream>(scheduler, streamID, WTF::move(url), serverTrustEvaluation, localhostAlias);
+        return makeUnique<CurlStream>(scheduler, streamID, WTF::move(url), serverTrustEvaluation, localhostAlias, WTF::move(network));
     }
 
-    CurlStream(CurlStreamScheduler&, CurlStreamID, URL&&, ServerTrustEvaluation, LocalhostAlias);
+    CurlStream(CurlStreamScheduler&, CurlStreamID, URL&&, ServerTrustEvaluation, LocalhostAlias, NetworkHaiku&& = { });
     virtual ~CurlStream();
 
     void send(UniqueArray<uint8_t>&&, size_t);
@@ -78,6 +101,8 @@ private:
     void notifyFailure(CURLcode);
 
     static const size_t kReceiveBufferSize = 16 * 1024;
+    // Most read in one pass before the other streams get their turn.
+    static const size_t kMaxReceivedPerPass = 1024 * 1024;
 
     CurlStreamScheduler& m_scheduler;
     CurlStreamID m_streamID;
@@ -86,6 +111,9 @@ private:
 
     Vector<std::pair<UniqueArray<uint8_t>, size_t>> m_sendBuffers;
     size_t m_sendBufferOffset { 0 };
+    // A pass stopped at kMaxReceivedPerPass: curl may hold data the socket
+    // no longer reports.
+    bool m_mayHaveReceivedData { false };
 };
 
 } // namespace WebCore

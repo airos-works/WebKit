@@ -99,6 +99,16 @@ void WebPageProxy::bindAccessibilityTree(const String& plugID)
 #endif
 }
 
+#if USE(SUMMIT) && USE(ATSPI)
+// The page's accessibility tree changed while Android's screen reader
+// listens (summit#315), as WebPageProxyHaiku.cpp passes it on for air/OS's.
+void WebPageProxy::accessibilityChangedHaiku(uint64_t focusedNode, String&& announcement, bool assertive, String&& nodes, bool treeChanged)
+{
+    if (RefPtr client = pageClient())
+        client->accessibilityChangedHaiku(focusedNode, announcement, assertive, nodes, treeChanged);
+}
+#endif
+
 void WebPageProxy::didUpdateEditorState(const EditorState&, const EditorState& newEditorState)
 {
     if (!newEditorState.shouldIgnoreSelectionChanges) {

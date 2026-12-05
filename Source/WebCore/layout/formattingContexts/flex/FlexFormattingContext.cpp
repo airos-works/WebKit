@@ -760,8 +760,7 @@ void FlexFormattingContext::computeFlexItemRects(const FlexLines& flexLines, Fle
 LayoutUnit FlexFormattingContext::mainAxisFlippedOffsetForRow(const FlexLayoutItem& flexLayoutItem, LayoutUnit flowRelativeOffset) const
 {
     ASSERT(!m_constraints.isColumnFlow);
-    auto leadingScrollbarSize = m_constraints.style->writingMode().isInlineFlipped() && m_constraints.style->writingMode().isVertical() ? m_constraints.mainAxisScrollbarExtent : LayoutUnit();
-    return m_constraints.mainAxisBorderBoxExtent - flowRelativeOffset - flexFormattingUtils().mainAxisExtentForFlexItem(flexLayoutItem) - leadingScrollbarSize;
+    return m_constraints.mainAxisBorderBoxExtent - flowRelativeOffset - flexFormattingUtils().mainAxisExtentForFlexItem(flexLayoutItem);
 }
 
 LayoutUnit FlexFormattingContext::placeFlexItems(LayoutUnit crossAxisOffset, std::span<FlexLayoutItem> flexLayoutItems, std::span<LayoutPoint> positions, LayoutUnit availableFreeSpace)
@@ -777,8 +776,12 @@ LayoutUnit FlexFormattingContext::placeFlexItems(LayoutUnit crossAxisOffset, std
     auto safety = resolvedJustifyContent.overflow();
     LayoutUnit mainAxisOffset = m_constraints.flowAwareBorderAndPaddingStart;
     mainAxisOffset += FlexFormattingUtils::initialContentAlignmentOffset(availableFreeSpace, justifyContentPosition, distribution, safety, flexLayoutItems.size(), m_constraints.isColumnOrRowReverse);
-    if (m_constraints.style->flexDirection() == FlexDirection::RowReverse)
-        mainAxisOffset += m_constraints.mainAxisScrollbarExtent;
+    if (!m_constraints.isColumnFlow) {
+        // A row starts on a physical edge. Reserve the scrollbar only when it occupies that edge.
+        bool scrollbarOnLeftOrTop = m_constraints.isHorizontalFlow && m_flexBox->shouldPlaceVerticalScrollbarOnLeft();
+        if (m_constraints.isLeftToRightFlow == scrollbarOnLeftOrTop)
+            mainAxisOffset += m_constraints.mainAxisScrollbarExtent;
+    }
 
     if (availableFreeSpace < 0) {
         LayoutUnit overflow = FlexFormattingUtils::contentAlignmentStartOverflow(availableFreeSpace, justifyContentPosition, distribution, safety, m_constraints.isColumnOrRowReverse);
@@ -993,6 +996,13 @@ LayoutUnit FlexFormattingContext::computeContentBasedMinMainSize(const FlexLayou
     ASSERT(contentSize >= 0);
     contentSize = std::min(contentSize, maxExtent.value_or(contentSize));
 
+    // Transferred size suggestion: a replaced item's definite cross size converted through its aspect ratio.
+    if (flexLayoutItem.isReplaced() && flexItemHasComputableAspectRatioAndCrossSizeIsConsideredDefinite(flexLayoutItem)) {
+        auto transferredSize = computeMainSizeFromAspectRatioUsing(flexLayoutItem, flexItemCrossSizeLength);
+        transferredSize = adjustFlexItemSizeForAspectRatioCrossAxisMinAndMax(flexLayoutItem, transferredSize);
+        contentSize = std::min(transferredSize, contentSize);
+    }
+
     // Specified size suggestion: if the item's preferred main size is definite, cap the result by that size.
     auto& mainSize = flexFormattingUtils().preferredMainSizeLengthForFlexItem(flexLayoutItem);
     if (integrationUtils().flexItemMainSizeIsDefinite(flexLayoutItem, mainSize)) {
@@ -1000,13 +1010,6 @@ LayoutUnit FlexFormattingContext::computeContentBasedMinMainSize(const FlexLayou
         ASSERT(resolvedMainSize >= 0);
         auto specifiedSize = std::min(resolvedMainSize, maxExtent.value_or(resolvedMainSize));
         return std::min(specifiedSize, contentSize);
-    }
-
-    // Transferred size suggestion: a replaced item's definite cross size converted through its aspect ratio.
-    if (flexLayoutItem.isReplaced() && flexItemHasComputableAspectRatioAndCrossSizeIsConsideredDefinite(flexLayoutItem)) {
-        auto transferredSize = computeMainSizeFromAspectRatioUsing(flexLayoutItem, flexItemCrossSizeLength);
-        transferredSize = adjustFlexItemSizeForAspectRatioCrossAxisMinAndMax(flexLayoutItem, transferredSize);
-        return std::min(transferredSize, contentSize);
     }
 
     return contentSize;

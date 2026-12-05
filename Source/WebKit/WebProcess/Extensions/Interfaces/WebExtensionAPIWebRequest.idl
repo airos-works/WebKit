@@ -69,11 +69,15 @@ dictionary WebExtensionWebRequestDetails {
 
 [
     Conditional=WK_WEB_EXTENSIONS,
+    UseCPPAPI,
     MainWorldOnly,
     ReturnsPromiseWhenCallbackIsOmitted,
 ] interface WebExtensionAPIWebRequest {
 
-    [ImplementedAs=resourceType] readonly attribute any ResourceType;
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumIgnoredActionType] readonly attribute any IgnoredActionType;
+    [Platform=SUMMIT, ImplementedAs=constantMaxHandlerBehaviorChangedCallsPer10Minutes] readonly attribute double MAX_HANDLER_BEHAVIOR_CHANGED_CALLS_PER_10_MINUTES;
+    [Platform=COCOA, ImplementedAs=resourceType] readonly attribute any ResourceType;
 
     readonly attribute WebExtensionAPIWebRequestEvent onBeforeRequest;
     readonly attribute WebExtensionAPIWebRequestEvent onBeforeSendHeaders;
@@ -84,5 +88,23 @@ dictionary WebExtensionWebRequestDetails {
     readonly attribute WebExtensionAPIWebRequestEvent onResponseStarted;
     readonly attribute WebExtensionAPIWebRequestEvent onCompleted;
     readonly attribute WebExtensionAPIWebRequestEvent onErrorOccurred;
+
+    [Platform=SUMMIT] void handlerBehaviorChanged([Optional, CallbackHandler] function callback);
+
+    // Firefox (#383).
+    [Platform=SUMMIT, NeedsFrameIdentifier, NeedsScriptContext, RaisesStringException] any filterResponseData(DOMString requestId);
+    [Platform=SUMMIT, RaisesStringException] void getSecurityInfo(DOMString requestId, [Optional, JSONValue=NullAllowed] any options, [Optional, CallbackHandler] function callback);
+
+    // Chrome's extraInfoSpec enum objects, e.g. OnHeadersReceivedOptions.EXTRA_HEADERS.
+    [ImplementedAs=onBeforeRequestOptions] readonly attribute any OnBeforeRequestOptions;
+    [ImplementedAs=onBeforeSendHeadersOptions] readonly attribute any OnBeforeSendHeadersOptions;
+    [ImplementedAs=onSendHeadersOptions] readonly attribute any OnSendHeadersOptions;
+    [ImplementedAs=onHeadersReceivedOptions] readonly attribute any OnHeadersReceivedOptions;
+    [ImplementedAs=onAuthRequiredOptions] readonly attribute any OnAuthRequiredOptions;
+    [ImplementedAs=onResponseStartedOptions] readonly attribute any OnResponseStartedOptions;
+    [ImplementedAs=onBeforeRedirectOptions] readonly attribute any OnBeforeRedirectOptions;
+    [ImplementedAs=onCompletedOptions] readonly attribute any OnCompletedOptions;
+    [ImplementedAs=onErrorOccurredOptions] readonly attribute any OnErrorOccurredOptions;
+    [ImplementedAs=resourceTypes] readonly attribute any ResourceType;
 
 };

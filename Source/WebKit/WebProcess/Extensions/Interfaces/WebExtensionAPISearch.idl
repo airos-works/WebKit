@@ -1,0 +1,23 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.search and Firefox's browser.search, with the host browser's engines:
+// https://developer.chrome.com/docs/extensions/reference/api/search
+// https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/search
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPISearch {
+
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumDisposition] readonly attribute any Disposition;
+
+    [RaisesStringException] void query([JSONValue] any queryInfo, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void search([JSONValue] any searchProperties, [Optional, CallbackHandler] function callback);
+    void get([Optional, CallbackHandler] function callback);
+
+};

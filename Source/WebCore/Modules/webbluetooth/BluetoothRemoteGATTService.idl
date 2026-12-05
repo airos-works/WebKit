@@ -1,0 +1,12 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+[Conditional=WEB_BLUETOOTH, Exposed=Window, SecureContext]
+interface BluetoothRemoteGATTService : EventTarget {
+    [SameObject] readonly attribute BluetoothDevice device;
+    readonly attribute DOMString uuid;
+    readonly attribute boolean isPrimary;
+    attribute EventHandler oncharacteristicvaluechanged;
+    Promise<BluetoothRemoteGATTCharacteristic> getCharacteristic((DOMString or unsigned long) characteristic);
+    Promise<sequence<BluetoothRemoteGATTCharacteristic>> getCharacteristics(optional (DOMString or unsigned long) characteristic);
+    Promise<BluetoothRemoteGATTService> getIncludedService((DOMString or unsigned long) service);
+    Promise<sequence<BluetoothRemoteGATTService>> getIncludedServices(optional (DOMString or unsigned long) service);
+};

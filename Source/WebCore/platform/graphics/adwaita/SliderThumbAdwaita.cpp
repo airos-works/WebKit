@@ -28,6 +28,10 @@
 #include "config.h"
 #include "SliderThumbAdwaita.h"
 
+#if PLATFORM(HAIKU) && USE(SKIA)
+#include "ControlLookHaiku.h"
+#endif
+
 #include "GraphicsContextStateSaver.h"
 
 #if USE(THEME_ADWAITA)
@@ -40,8 +44,16 @@ SliderThumbAdwaita::SliderThumbAdwaita(ControlPart& part, ControlFactoryAdwaita&
 {
 }
 
-void SliderThumbAdwaita::draw(GraphicsContext& graphicsContext, const FloatRoundedRect& borderRect, float /*deviceScaleFactor*/, const ControlStyle& style)
+void SliderThumbAdwaita::draw(GraphicsContext& graphicsContext, const FloatRoundedRect& borderRect, float deviceScaleFactor, const ControlStyle& style)
 {
+#if PLATFORM(HAIKU) && USE(SKIA)
+    // As BSlider's thumb (#114).
+    if (paintControlLookHaiku(graphicsContext, m_owningPart.get()->type() == StyleAppearance::SliderThumbVertical ? ControlLookPartHaiku::SliderThumbVertical
+        : ControlLookPartHaiku::SliderThumbHorizontal, borderRect.rect(), deviceScaleFactor, style))
+        return;
+#else
+    UNUSED_PARAM(deviceScaleFactor);
+#endif
     GraphicsContextStateSaver stateSaver(graphicsContext);
 
     SRGBA<uint8_t> sliderThumbBackgroundColor;

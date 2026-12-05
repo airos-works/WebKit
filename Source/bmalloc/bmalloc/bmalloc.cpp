@@ -264,3 +264,58 @@ void forceEnablePGM(uint16_t guardMallocRate)
 
 } } // namespace bmalloc::api
 
+
+#if BUSE(MIMALLOC) && defined(__HAIKU__)
+// Haiku: what mimalloc holds, for the browser's diagnostics
+// (WebProcessDiagnosticsHaiku.cpp declares it; no header, so that adding it
+// does not rebuild everything). Fills up to count values, in bytes unless
+// noted: 0 committed by mimalloc (OS level), 1 bytes in blocks in use,
+// 2 bytes the pages hold (their capacity), 3 pages, 4 abandoned pages (count),
+// 5 bytes in use in abandoned pages, then pairs (in use, page capacity) for
+// blocks of up to 1 KiB, up to 16 KiB, up to 512 KiB and larger (6-13).
+// Reading the pages races with other threads' allocations, so the numbers
+// are approximate.
+namespace {
+struct MimallocUsageHaiku {
+    size_t values[14];
+};
+bool visitMimallocAreaHaiku(const mi_heap_t*, const mi_heap_area_t* area, void*, size_t, void* argument)
+{
+    if (!area)
+        return true;
+    auto& usage = *static_cast<MimallocUsageHaiku*>(argument);
+    const size_t used = area->used * area->full_block_size;
+    usage.values[1] += used;
+    usage.values[2] += area->committed;
+    usage.values[3] += 1;
+    const size_t size = area->block_size;
+    const unsigned bucket = size <= 1024 ? 0 : size <= 16384 ? 1 : size <= 524288 ? 2 : 3;
+    usage.values[6 + bucket * 2] += used;
+    usage.values[7 + bucket * 2] += area->committed;
+    return true;
+}
+bool visitAbandonedMimallocAreaHaiku(const mi_heap_t*, const mi_heap_area_t* area, void*, size_t, void* argument)
+{
+    if (!area)
+        return true;
+    auto& usage = *static_cast<MimallocUsageHaiku*>(argument);
+    usage.values[4] += 1;
+    usage.values[5] += area->used * area->full_block_size;
+    return true;
+}
+}
+
+extern "C" __attribute__((visibility("default"))) size_t summitMimallocUsageHaiku(size_t* values, size_t count)
+{
+    MimallocUsageHaiku usage { };
+    size_t elapsed, user, system, rss, peakRSS, commit = 0, peakCommit, faults;
+    mi_process_info(&elapsed, &user, &system, &rss, &peakRSS, &commit, &peakCommit, &faults);
+    usage.values[0] = commit;
+    mi_heap_visit_blocks(mi_heap_main(), false, visitMimallocAreaHaiku, &usage);
+    mi_heap_visit_abandoned_blocks(mi_heap_main(), false, visitAbandonedMimallocAreaHaiku, &usage);
+    const size_t filled = count < 14 ? count : 14;
+    for (size_t i = 0; i < filled; ++i)
+        values[i] = usage.values[i];
+    return filled;
+}
+#endif

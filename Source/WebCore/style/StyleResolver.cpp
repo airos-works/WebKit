@@ -30,6 +30,8 @@
 #include "config.h"
 #include "StyleResolver.h"
 
+#include "AdvancedPrivacyProtections.h"
+
 #include "BlendingKeyframes.h"
 #include "CSSCustomPropertyValue.h"
 #include "CSSFontSelector.h"
@@ -222,9 +224,9 @@ void Resolver::addCurrentSVGFontFaceRules()
     }
 }
 
-void Resolver::appendAuthorStyleSheets(std::span<const Ref<CSSStyleSheet>> styleSheets)
+void Resolver::appendAuthorStyleSheets(std::span<const Ref<CSSStyleSheet>> styleSheets, bool preserveResolverMutatingRules)
 {
-    m_ruleSets.appendAuthorStyleSheets(styleSheets, &m_mediaQueryEvaluator, m_inspectorCSSOMWrappers);
+    m_ruleSets.appendAuthorStyleSheets(styleSheets, &m_mediaQueryEvaluator, m_inspectorCSSOMWrappers, preserveResolverMutatingRules);
 
     if (CheckedPtr renderView = document().renderView())
         renderView->style().fontCascade().update(&protect(document())->fontSelector());
@@ -727,6 +729,16 @@ std::unique_ptr<Style::ComputedStyle> Resolver::defaultStyleForElement(const Ele
     fontDescription.setUsedSize(usedFontSize.size, usedFontSize.zoomFactor);
 
     fontDescription.setShouldAllowUserInstalledFonts(settings().shouldAllowUserInstalledFonts() ? AllowUserInstalledFonts::Yes : AllowUserInstalledFonts::No);
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #323): only fonts every Summit has.
+    // On Haiku and Android nothing else limits the fonts.
+    if (document().advancedPrivacyProtections().contains(AdvancedPrivacyProtections::FingerprintingProtections))
+        fontDescription.setShouldAllowUserInstalledFonts(AllowUserInstalledFonts::No);
+#if PLATFORM(HAIKU) || OS(ANDROID)
+    else
+        fontDescription.setShouldAllowUserInstalledFonts(AllowUserInstalledFonts::Yes);
+#endif
+#endif
     style->setFontDescription(WTF::move(fontDescription));
 
     return style;

@@ -335,9 +335,9 @@ public:
 
     bool isValidExecutableMemory(const AbstractLocker&, void* address);
 
-    static size_t committedByteCount();
+    JS_EXPORT_PRIVATE static size_t committedByteCount();
 
-    Lock& getLock() const;
+    JS_EXPORT_PRIVATE Lock& getLock() const;
 
 #if ENABLE(MPROTECT_RX_TO_RWX)
     void startWriting(const void* start, size_t sizeInBytes);

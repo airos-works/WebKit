@@ -662,13 +662,17 @@ bool HTMLLinkElement::mediaAttributeMatches() const
 void HTMLLinkElement::linkLoaded()
 {
     m_loadedResource = true;
+#if !USE(SUMMIT)
     if (!m_relAttribute.isLinkPrefetch || m_allowPrefetchLoadAndErrorForTesting)
+#endif
         linkLoadEventSenderSingleton().dispatchEventSoon(*this, eventNames().loadEvent);
 }
 
 void HTMLLinkElement::linkLoadingErrored()
 {
+#if !USE(SUMMIT)
     if (!m_relAttribute.isLinkPrefetch || m_allowPrefetchLoadAndErrorForTesting)
+#endif
         linkLoadEventSenderSingleton().dispatchEventSoon(*this, eventNames().errorEvent);
 }
 

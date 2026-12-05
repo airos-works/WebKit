@@ -109,7 +109,7 @@ class TextTrackRepresentation;
 class VideoFrame;
 class VideoTrackPrivate;
 
-#if USE(GSTREAMER) && USE(COORDINATED_GRAPHICS)
+#if (USE(GSTREAMER) || USE(SUMMIT)) && USE(COORDINATED_GRAPHICS)
 class CoordinatedPlatformLayerBufferProxy;
 #endif
 
@@ -173,6 +173,9 @@ enum class MediaPlayerType {
     CocoaWebM,
     GStreamer,
     GStreamerMSE,
+    Haiku,
+    HaikuMSE,
+    HaikuMediaStream,
     HolePunch,
     WirelessPlayback,
     Remote
@@ -680,10 +683,10 @@ public:
 #if USE(GSTREAMER)
     void simulateAudioInterruption();
     bool isGStreamerHolePunchingEnabled();
-#if USE(COORDINATED_GRAPHICS)
+#endif
+#if (USE(GSTREAMER) || USE(SUMMIT)) && USE(COORDINATED_GRAPHICS)
     void setPlatformLayerBufferProxy(Ref<CoordinatedPlatformLayerBufferProxy>&&);
     RefPtr<CoordinatedPlatformLayerBufferProxy> platformLayerBufferProxy() const;
-#endif
 #endif
 
     String languageOfPrimaryAudioTrack() const;

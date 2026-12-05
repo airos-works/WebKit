@@ -43,6 +43,7 @@
 #include "PeerConnectionBackend.h"
 #include "RTCConfiguration.h"
 #include "RTCDataChannel.h"
+#include "RTCIceComponent.h"
 #include "RTCIceConnectionState.h"
 #include "RTCIceGatheringState.h"
 #include "RTCLocalSessionDescriptionInit.h"
@@ -189,6 +190,7 @@ public:
 
     NODELETE Document* document();
 
+    void updateNegotiatedIceRoles();
     void updateDescriptions(PeerConnectionBackend::DescriptionStates&&);
     void updateTransceiversAfterSuccessfulLocalDescription();
     void updateTransceiversAfterSuccessfulRemoteDescription();
@@ -240,6 +242,7 @@ private:
     NODELETE bool virtualHasPendingActivity() const final;
 
     bool updateIceConnectionStateFromIceTransports();
+    bool isIceTransportInUse(const RTCIceTransport&) const;
     RTCIceConnectionState computeIceConnectionStateFromIceTransports();
     RTCPeerConnectionState computeConnectionState();
 
@@ -254,8 +257,8 @@ private:
 
     ExceptionOr<Vector<MediaEndpointConfiguration::IceServerInfo>> iceServersFromConfiguration(RTCConfiguration& newConfiguration, const RTCConfiguration* existingConfiguration, bool isLocalDescriptionSet);
 
-    Ref<RTCIceTransport> getOrCreateIceTransport(UniqueRef<RTCIceTransportBackend>&&);
-    RefPtr<RTCDtlsTransport> getOrCreateDtlsTransport(std::unique_ptr<RTCDtlsTransportBackend>&&);
+    Ref<RTCIceTransport> getOrCreateIceTransport(UniqueRef<RTCIceTransportBackend>&&, RTCIceComponent);
+    RefPtr<RTCDtlsTransport> getOrCreateDtlsTransport(std::unique_ptr<RTCDtlsTransportBackend>&&, RTCIceComponent);
     void updateTransceiverTransports();
 
     void setSignalingState(RTCSignalingState);

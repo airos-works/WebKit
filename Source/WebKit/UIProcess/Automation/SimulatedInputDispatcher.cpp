@@ -36,6 +36,7 @@
 #include "WebAutomationSessionMacros.h"
 #include "WebPageProxy.h"
 #include <WebCore/PointerEventTypeNames.h>
+#include <ranges>
 #include <wtf/Borrow.h>
 
 #if ENABLE(WEBDRIVER_KEYBOARD_GRAPHEME_CLUSTERS)
@@ -158,6 +159,46 @@ SimulatedInputKeyFrame SimulatedInputKeyFrame::keyFrameToResetInputSources(const
     });
 
     return SimulatedInputKeyFrame(WTF::move(entries), IsResetKeyFrame::Yes);
+}
+
+// WebDriver releases held inputs in reverse press order (§17.6 Release Actions), across character
+// keys, virtual keys and mouse buttons together. Record transitions after delivery so a partially
+// executed sequence only releases inputs actually pressed.
+AutomationCompletionHandler SimulatedInputDispatcher::recordInputTransition(SimulatedInputSource& source, PressedInput input, bool pressed, AutomationCompletionHandler&& completionHandler)
+{
+    return [this, protectedThis = Ref { *this }, held = HeldInput { Ref { source }, WTF::move(input) }, pressed, completionHandler = WTF::move(completionHandler)](std::optional<AutomationCommandError> error) mutable {
+        if (!error) {
+            if (!pressed)
+                m_heldInputs.removeFirst(held);
+            else if (!m_heldInputs.contains(held))
+                m_heldInputs.append(WTF::move(held));
+        }
+        completionHandler(error);
+    };
+}
+
+Vector<SimulatedInputKeyFrame> SimulatedInputDispatcher::keyFramesForRelease() const
+{
+    Vector<SimulatedInputKeyFrame> frames;
+    HashMap<SimulatedInputSource*, SimulatedInputSourceState> states;
+    for (const auto& [source, input] : m_heldInputs | std::views::reverse) {
+        auto& state = states.ensure(source.ptr(), [&] { return source->state; }).iterator->value;
+        WTF::switchOn(input, [&](MouseButton button) {
+            // An omitted location uses the pointer's last resolved position.
+            state = { };
+            state.mouseInteraction = MouseInteraction::Up;
+            state.pressedMouseButton = button;
+        }, [&](VirtualKey key) {
+            state.pressedVirtualKeys.remove(key);
+        }, [&](const CharKey& key) {
+            state.pressedCharKeys.remove(key);
+        });
+        state.duration = std::nullopt;
+        Vector<SimulatedInputKeyFrame::StateEntry> entries;
+        entries.append({ source.get(), state });
+        frames.append(SimulatedInputKeyFrame(WTF::move(entries)));
+    }
+    return frames;
 }
 
 SimulatedInputDispatcher::SimulatedInputDispatcher(WebPageProxy& page, SimulatedInputDispatcher::Client& client)
@@ -494,6 +535,8 @@ void SimulatedInputDispatcher::transitionInputSourceToState(SimulatedInputSource
                     LOG_WITH_STREAM(Automation, stream << "SimulatedInputDispatcher["_s << this << "]: simulating "_s << pointerType << " "_s << interactionName << "[button="_s << mouseButtonName << "] @ ("_s << b.location.value().x() << ", "_s << b.location.value().y() << ") for transition to "_s << m_keyframeIndex << "."_s << m_inputSourceStateIndex);
 #endif
 
+                    if (b.mouseInteraction == MouseInteraction::Down || b.mouseInteraction == MouseInteraction::Up)
+                        eventDispatchFinished = recordInputTransition(inputSource.get(), button.value_or(MouseButton::Left), b.mouseInteraction == MouseInteraction::Down, WTF::move(eventDispatchFinished));
                     if (isTouch) {
 #if ENABLE(WEBDRIVER_TOUCH_INTERACTIONS)
                         auto touchInteraction = touchInteractionForMouseInteraction(b.mouseInteraction.value());
@@ -541,6 +584,7 @@ void SimulatedInputDispatcher::transitionInputSourceToState(SimulatedInputSource
         // FIXME: §17.6 requires reverse press order across character and virtual keys together, but
         // pressedVirtualKeys does not record the order of presses, so virtual keys are released last.
         // That is observable: a character key pressed before Shift is reported shifted on release.
+        // Summit: Release Actions use keyFramesForRelease() instead, which keeps that order.
         Vector<KeyboardInteractionSpec> interactions;
 
         for (const auto& iter : b.pressedVirtualKeys) {
@@ -593,7 +637,7 @@ void SimulatedInputDispatcher::transitionInputSourceToState(SimulatedInputSource
         ASSERT_WITH_MESSAGE(m_keyframes[m_keyframeIndex].isResetKeyFrame == SimulatedInputKeyFrame::IsResetKeyFrame::Yes || interactions.size() <= 1,
             "Only one key may differ at a time between two input source states, unless all input sources are being reset.");
 
-        dispatchKeyboardInteractions(WTF::move(interactions), 0, WTF::move(eventDispatchFinished));
+        dispatchKeyboardInteractions(inputSource, WTF::move(interactions), 0, WTF::move(eventDispatchFinished));
 #endif // !ENABLE(WEBDRIVER_KEYBOARD_INTERACTIONS)
         break;
     }
@@ -641,7 +685,7 @@ void SimulatedInputDispatcher::transitionInputSourceToState(SimulatedInputSource
 }
 
 #if ENABLE(WEBDRIVER_KEYBOARD_INTERACTIONS)
-void SimulatedInputDispatcher::dispatchKeyboardInteractions(Vector<KeyboardInteractionSpec>&& interactions, size_t nextIndex, AutomationCompletionHandler&& completionHandler)
+void SimulatedInputDispatcher::dispatchKeyboardInteractions(SimulatedInputSource& inputSource, Vector<KeyboardInteractionSpec>&& interactions, size_t nextIndex, AutomationCompletionHandler&& completionHandler)
 {
     if (nextIndex == interactions.size()) {
         completionHandler(std::nullopt);
@@ -650,15 +694,21 @@ void SimulatedInputDispatcher::dispatchKeyboardInteractions(Vector<KeyboardInter
 
     auto interaction = interactions[nextIndex].first;
     auto key = interactions[nextIndex].second;
+    // Held keys are recorded under the key pressedVirtualKeys uses, for keyFramesForRelease().
+    auto pressedInput = WTF::switchOn(key, [](VirtualKey virtualKey) -> PressedInput {
+        return normalizedVirtualKey(virtualKey);
+    }, [](const CharKey& charKey) -> PressedInput {
+        return charKey;
+    });
 
-    m_client.simulateKeyboardInteraction(protect(m_page), interaction, WTF::move(key), [this, protectedThis = Ref { *this }, interactions = WTF::move(interactions), nextIndex, runCompletionCount = m_runCompletionCount, completionHandler = WTF::move(completionHandler)](std::optional<AutomationCommandError> error) mutable {
+    m_client.simulateKeyboardInteraction(protect(m_page), interaction, WTF::move(key), recordInputTransition(inputSource, WTF::move(pressedInput), interaction == KeyboardInteraction::KeyPress, [this, protectedThis = Ref { *this }, inputSource = Ref { inputSource }, interactions = WTF::move(interactions), nextIndex, runCompletionCount = m_runCompletionCount, completionHandler = WTF::move(completionHandler)](std::optional<AutomationCommandError> error) mutable {
         if (error || runCompletionCount != m_runCompletionCount) {
             completionHandler(error);
             return;
         }
 
-        dispatchKeyboardInteractions(WTF::move(interactions), nextIndex + 1, WTF::move(completionHandler));
-    });
+        dispatchKeyboardInteractions(inputSource.get(), WTF::move(interactions), nextIndex + 1, WTF::move(completionHandler));
+    }));
 }
 #endif // ENABLE(WEBDRIVER_KEYBOARD_INTERACTIONS)
 

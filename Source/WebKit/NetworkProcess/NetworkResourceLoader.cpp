@@ -124,6 +124,14 @@
 #include "WebParentalControlsURLFilter.h"
 #endif
 
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+#include <WebCore/AuthenticationChallenge.h>
+#include <WebCore/Credential.h>
+#include <WebCore/HTTPHeaderMap.h>
+#include <wtf/Box.h>
+#include <wtf/SetForScope.h>
+#endif
+
 #if PLATFORM(COCOA)
 #include "NetworkDataTaskCocoa.h"
 #include "PathsBlockedForSandboxExtensions.h"
@@ -215,6 +223,11 @@ NetworkResourceLoader::NetworkResourceLoader(NetworkResourceLoadParameters&& par
             body->setPendingStreamState(*m_pendingStreamState);
         }
     }
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // filterResponseData() finds the load by its webRequest requestId.
+    if (m_parameters.pageHasLoadedWebExtensions && !isSynchronous())
+        protect(NetworkProcess::singleton())->registerWebExtensionLoadHaiku(m_resourceLoadID.toUInt64(), *this);
+#endif
 }
 
 NetworkResourceLoader::~NetworkResourceLoader()
@@ -231,6 +244,10 @@ NetworkResourceLoader::~NetworkResourceLoader()
 #endif
     while (!m_responseCompletionHandlers.isEmpty())
         m_responseCompletionHandlers.takeFirst()(PolicyAction::Ignore);
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    if (m_parameters.pageHasLoadedWebExtensions && !isSynchronous())
+        protect(NetworkProcess::singleton())->unregisterWebExtensionLoadHaiku(m_resourceLoadID.toUInt64());
+#endif
 }
 
 bool NetworkResourceLoader::canUseCache(const ResourceRequest& request) const
@@ -243,6 +260,11 @@ bool NetworkResourceLoader::canUseCache(const ResourceRequest& request) const
         return false;
     if (originalRequest().cachePolicy() == WebCore::ResourceRequestCachePolicy::DoNotUseAnyCache)
         return false;
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // A filtered body comes from the network, and the cache keeps it as sent.
+    if (m_streamFiltersHaiku)
+        return false;
+#endif
 
     return true;
 }
@@ -310,6 +332,10 @@ void NetworkResourceLoader::startRequest(const ResourceRequest& newRequest)
             },
             [protectedThis](ResourceRequest& request) {
                 LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "start: NetworkLoadChecker::check is done");
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+                protectedThis->continueStartRequestHaiku(WTF::move(request));
+                return;
+#endif
                 if (protectedThis->canUseCache(request)) {
                     protectedThis->retrieveCacheEntry(request);
                     return;
@@ -386,6 +412,13 @@ void NetworkResourceLoader::retrieveCacheEntry(const ResourceRequest& request)
 
         LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "retrieveCacheEntry: Done checking the HTTP disk cache (foundCachedEntry=%d)", !!entry);
         protectedThis->logSlowCacheRetrieveIfNeeded(info);
+#if OS(HAIKU)
+        // SUMMIT_NET_TRACE=1: how long the disk cache took to answer, which on
+        // BFS competes with the cache's own writes during a large load.
+        static const bool netTrace = [] { const char* value = getenv("SUMMIT_NET_TRACE"); return value && !strcmp(value, "1"); }();
+        if (netTrace)
+            fprintf(stderr, "Summit net: cache %s at=%.3f in %.0f ms %s\n", entry ? "hit" : "miss", MonotonicTime::now().secondsSinceEpoch().seconds(), (info.completionTime - info.startTime).milliseconds(), makeUTF8CString(request.url().string().left(160)).legacyCStringPointer());
+#endif
 
         if (!entry) {
             protectedThis->startNetworkLoad(WTF::move(request), FirstLoad::Yes);
@@ -421,6 +454,12 @@ void NetworkResourceLoader::retrieveCacheEntryInternal(std::unique_ptr<NetworkCa
         return;
     }
     LOADER_RELEASE_LOG("retrieveCacheEntryInternal: Cached entry is directly usable");
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    if (m_parameters.pageHasLoadedWebExtensions && !isSynchronous()) {
+        consultWebRequestForCacheHitHaiku(WTF::move(entry), WTF::move(request));
+        return;
+    }
+#endif
     didRetrieveCacheEntry(WTF::move(entry));
 }
 
@@ -558,11 +597,28 @@ void NetworkResourceLoader::continueStartNetworkLoad(ResourceRequest&& request, 
     if (shouldSendResourceLoadMessages()) {
         std::optional<IPC::FormDataReference> httpBody;
         if (RefPtr formData = request.httpBody()) {
-            static constexpr auto maxSerializedRequestSize = 1024 * 1024;
-            if (formData->lengthInBytes() <= maxSerializedRequestSize)
+            // Files travel as their paths: only bytes held in memory count
+            // (#372; was 1 MiB of the whole body, files included).
+            static constexpr size_t maxSerializedRequestSize = 16 * 1024 * 1024;
+            size_t inMemoryBytes = 0;
+            for (auto& element : formData->elements()) {
+                if (auto* bytes = std::get_if<Vector<uint8_t>>(&element.data))
+                    inMemoryBytes += bytes->size();
+            }
+            if (inMemoryBytes <= maxSerializedRequestSize)
                 httpBody = IPC::FormDataReference { WTF::move(formData) };
         }
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+        // The request this load sends (after a webRequest redirect, the new
+        // URL; ResourceLoadDidPerformHTTPRedirection already reported it).
+        auto loadInfo = resourceLoadInfo();
+        loadInfo.originalURL = request.url();
+        loadInfo.originalHTTPMethod = request.httpMethod();
+        if (!std::exchange(m_webRequestRedirectReportedHaiku, false))
+            protect(NetworkProcess::singleton())->parentProcessConnection()->send(Messages::NetworkProcessProxy::ResourceLoadDidSendRequest(webPageProxyID(), loadInfo, request, httpBody), 0);
+#else
         protect(NetworkProcess::singleton())->parentProcessConnection()->send(Messages::NetworkProcessProxy::ResourceLoadDidSendRequest(webPageProxyID(), resourceLoadInfo(), request, httpBody), 0);
+#endif
     }
 
     if (networkSession->shouldSendPrivateTokenIPCForTesting())
@@ -573,6 +629,14 @@ void NetworkResourceLoader::continueStartNetworkLoad(ResourceRequest&& request, 
         if (requestOrigin->isPotentiallyTrustworthy())
             request.addHTTPHeaderFieldIfNotPresent(HTTPHeaderName::SecGPC, "1"_s);
     }
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // Global Privacy Control (#325): the session's choice, on every request
+    // of it (documents, frames, workers, service workers, fetch, downloads),
+    // whatever the page's settings say, as Firefox and Brave send it.
+    if (RefPtr settings = NetworkProcess::singleton().networkSettingsHaiku(sessionID()); settings && settings->sendsGlobalPrivacyControl()
+        && request.url().protocolIsInHTTPFamily())
+        request.addHTTPHeaderFieldIfNotPresent(HTTPHeaderName::SecGPC, "1"_s);
+#endif
 
     parameters.request = WTF::move(request);
     parameters.isNavigatingToAppBoundDomain = m_parameters.isNavigatingToAppBoundDomain;
@@ -588,6 +652,254 @@ void NetworkResourceLoader::continueStartNetworkLoad(ResourceRequest&& request, 
     if (weakThis && networkLoad)
         LOADER_RELEASE_LOG("startNetworkLoad: Going to the network (description=%" PUBLIC_LOG_STRING ")", makeUTF8CString(networkLoad->description()));
 }
+
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+bool NetworkResourceLoader::shouldConsultWebRequestHaiku(uint8_t phase) const
+{
+    // Fast path: no IPC unless this page has extensions and some extension
+    // currently has a blocking listener for this phase. Synchronous loads are
+    // held too (#372): the UI process leaves out listeners in the requester's
+    // own WebProcess, which is blocked.
+    if (!m_parameters.pageHasLoadedWebExtensions)
+        return false;
+    // Listeners see http(s) loads only, as in Chrome and Firefox (WebSockets
+    // have their own gate). A blob: or data: load must start at once: pages
+    // revoke a blob URL right after send(), and waiting for the UI process
+    // let the revocation win, so the load failed (Zoom's media workers, #174).
+    if (!originalRequest().url().protocolIsInHTTPFamily())
+        return false;
+    return NetworkProcess::singleton().webRequestBlockingPhasesHaiku() & webExtensionWebRequestPhaseBitHaiku(phase);
+}
+
+void NetworkResourceLoader::consultWebRequestHaiku(uint8_t phase, const ResourceRequest& request, const ResourceResponse* response, const AuthenticationChallenge* challenge, CompletionHandler<void(WebExtensionWebRequestGateResultHaiku&&)>&& completionHandler)
+{
+    // Listener details describe the request being decided, which differs from
+    // the original request after redirects.
+    auto loadInfo = resourceLoadInfo();
+    loadInfo.originalURL = request.url();
+    loadInfo.originalHTTPMethod = request.httpMethod();
+
+    std::optional<IPC::FormDataReference> httpBody;
+    if (phase == webExtensionWebRequestBeforeRequestPhaseHaiku) {
+        if (RefPtr formData = request.httpBody()) {
+            static constexpr auto maxSerializedRequestSize = 1024 * 1024;
+            if (formData->lengthInBytes() <= maxSerializedRequestSize)
+                httpBody = IPC::FormDataReference { WTF::move(formData) };
+        }
+    }
+
+    RefPtr connection = protect(NetworkProcess::singleton())->parentProcessConnection();
+    if (!connection)
+        return completionHandler({ });
+    // SUMMIT_WEBREQUEST_TRACE=1: how long each blocking decision took (the
+    // request waits for the UI process and every extension's listeners).
+    static const bool traceDecisions = [] {
+        const char* value = getenv("SUMMIT_WEBREQUEST_TRACE");
+        return value && !strcmp(value, "1");
+    }();
+    if (traceDecisions) {
+        completionHandler = [completionHandler = WTF::move(completionHandler), phase, start = MonotonicTime::now(), url = request.url().string().left(100).isolatedCopy()](WebExtensionWebRequestGateResultHaiku&& result) mutable {
+            fprintf(stderr, "Summit webRequest: [%.3f] phase %u %.1f ms%s %s\n", MonotonicTime::now().secondsSinceEpoch().seconds(), phase,
+                (MonotonicTime::now() - start).milliseconds(), result.cancel ? " cancel" : "", makeUTF8CString(url).legacyCStringPointer());
+            completionHandler(WTF::move(result));
+        };
+    }
+    // The UI process always replies, at the latest after its listener timeout;
+    // a closed connection replies with an empty (fail-open) result.
+    connection->sendWithAsyncReply(Messages::NetworkProcessProxy::ResourceLoadWebRequestDecisionHaiku(webPageProxyID(), phase, loadInfo, request, httpBody,
+        response ? std::optional { *response } : std::nullopt, challenge ? std::optional { *challenge } : std::nullopt), WTF::move(completionHandler));
+}
+
+void NetworkResourceLoader::continueStartRequestHaiku(ResourceRequest&& request)
+{
+    applyBeforeRequestWebRequestHaiku(WTF::move(request), [weakThis = WeakPtr { *this }](ResourceRequest&& request) {
+        RefPtr protectedThis = weakThis.get();
+        if (!protectedThis)
+            return;
+        if (protectedThis->canUseCache(request)) {
+            protectedThis->retrieveCacheEntry(request);
+            return;
+        }
+        protectedThis->startNetworkLoad(WTF::move(request), FirstLoad::Yes);
+    }, [] { });
+}
+
+void NetworkResourceLoader::applyBeforeRequestWebRequestHaiku(ResourceRequest&& request, Function<void(ResourceRequest&&)>&& proceed, Function<void()>&& abandon)
+{
+    if (!shouldConsultWebRequestHaiku(webExtensionWebRequestBeforeRequestPhaseHaiku)) {
+        applyBeforeSendHeadersWebRequestHaiku(WTF::move(request), WTF::move(proceed), WTF::move(abandon));
+        return;
+    }
+
+    auto requestForExtensions = request;
+    consultWebRequestHaiku(webExtensionWebRequestBeforeRequestPhaseHaiku, requestForExtensions, nullptr, nullptr, [weakThis = WeakPtr { *this }, request = WTF::move(request), proceed = WTF::move(proceed), abandon = WTF::move(abandon)](WebExtensionWebRequestGateResultHaiku&& result) mutable {
+        RefPtr protectedThis = weakThis.get();
+        if (!protectedThis)
+            return abandon();
+        if (result.cancel) {
+            LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "applyBeforeRequestWebRequestHaiku: cancelled by a blocking webRequest listener");
+            abandon();
+            protectedThis->didFailLoading(blockedByContentBlockerError(request));
+            return;
+        }
+        if (result.surrogate) {
+            LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "applyBeforeRequestWebRequestHaiku: answered with a blocking webRequest listener's surrogate");
+            abandon();
+            protectedThis->serveWebRequestSurrogateHaiku(request, WTF::move(*result.surrogate));
+            return;
+        }
+        if (result.redirectURL) {
+            LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "applyBeforeRequestWebRequestHaiku: redirected by a blocking webRequest listener");
+            abandon();
+            protectedThis->startWebRequestRedirectHaiku(WTF::move(request), *result.redirectURL);
+            return;
+        }
+        protectedThis->applyBeforeSendHeadersWebRequestHaiku(WTF::move(request), WTF::move(proceed), WTF::move(abandon));
+    });
+}
+
+void NetworkResourceLoader::applyBeforeSendHeadersWebRequestHaiku(ResourceRequest&& request, Function<void(ResourceRequest&&)>&& proceed, Function<void()>&& abandon)
+{
+#if PLATFORM(HAIKU) && USE(CURL) && ENABLE(CONTENT_EXTENSIONS)
+    // declarativeNetRequest's Cookie rules need the extensions' rule lists
+    // here (the cookie jar's header is added in this process).
+    if (shouldApplyDeclarativeNetRequestHaiku()) {
+        protect(NetworkProcess::singleton())->networkContentRuleListManager().contentExtensionsBackend(*m_parameters.userContentControllerIdentifier,
+            [weakThis = WeakPtr { *this }, request = WTF::move(request), proceed = WTF::move(proceed), abandon = WTF::move(abandon)](auto& backend) mutable {
+                RefPtr protectedThis = weakThis.get();
+                if (!protectedThis)
+                    return abandon();
+                protectedThis->continueBeforeSendHeadersWebRequestHaiku(&backend, WTF::move(request), WTF::move(proceed), WTF::move(abandon));
+            });
+        return;
+    }
+#endif
+    continueBeforeSendHeadersWebRequestHaiku(nullptr, WTF::move(request), WTF::move(proceed), WTF::move(abandon));
+}
+
+void NetworkResourceLoader::continueBeforeSendHeadersWebRequestHaiku(const ContentExtensions::ContentExtensionsBackend* backend, ResourceRequest&& request, Function<void(ResourceRequest&&)>&& proceed, Function<void()>&& abandon)
+{
+    bool forListeners = shouldConsultWebRequestHaiku(webExtensionWebRequestBeforeSendHeadersPhaseHaiku);
+    prepareRequestHeadersForWebRequestHaiku(backend, request, forListeners);
+    if (!forListeners) {
+        applyWebRequestCookieHeaderHaiku(request);
+        proceed(WTF::move(request));
+        return;
+    }
+
+    auto requestForExtensions = request;
+    consultWebRequestHaiku(webExtensionWebRequestBeforeSendHeadersPhaseHaiku, requestForExtensions, nullptr, nullptr, [weakThis = WeakPtr { *this }, request = WTF::move(request), proceed = WTF::move(proceed), abandon = WTF::move(abandon)](WebExtensionWebRequestGateResultHaiku&& result) mutable {
+        RefPtr protectedThis = weakThis.get();
+        if (!protectedThis)
+            return abandon();
+        if (result.cancel) {
+            LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "applyBeforeSendHeadersWebRequestHaiku: cancelled by a blocking webRequest listener");
+            abandon();
+            protectedThis->didFailLoading(blockedByContentBlockerError(request));
+            return;
+        }
+        if (result.redirectURL) {
+            // Firefox lets onBeforeSendHeaders redirect too.
+            LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "applyBeforeSendHeadersWebRequestHaiku: redirected by a blocking webRequest listener");
+            abandon();
+            protectedThis->startWebRequestRedirectHaiku(WTF::move(request), *result.redirectURL);
+            return;
+        }
+        if (result.headers) {
+            HTTPHeaderMap headers;
+            for (auto& header : *result.headers)
+                headers.add(header.first, header.second);
+            request.setHTTPHeaderFields(WTF::move(headers));
+        }
+        protectedThis->finishRequestHeadersAfterWebRequestHaiku(request, !!result.headers);
+        protectedThis->applyWebRequestCookieHeaderHaiku(request);
+        proceed(WTF::move(request));
+    });
+}
+
+void NetworkResourceLoader::applyWebRequestCookieHeaderHaiku(ResourceRequest& request)
+{
+    // NetworkDataTaskCurl sends a Cookie header it finds instead of the jar's.
+    request.removeHTTPHeaderField(HTTPHeaderName::Cookie);
+    if (m_webRequestCookieHeaderHaiku && m_webRequestCookieHeaderHaiku->first == request.url())
+        request.setHTTPHeaderField(HTTPHeaderName::Cookie, m_webRequestCookieHeaderHaiku->second);
+}
+
+void NetworkResourceLoader::serveWebRequestSurrogateHaiku(const ResourceRequest& request, std::pair<String, Vector<uint8_t>>&& surrogate)
+{
+    // The page receives the surrogate under the URL it asked for, as if the
+    // server had sent it: a redirect to a data: or extension URL would fail
+    // the WebProcess' redirect checks, and Chrome's internal redirect is not
+    // observable to scripts either.
+    auto& [mimeType, body] = surrogate;
+    ResourceResponse response { URL { request.url() }, String { mimeType }, static_cast<long long>(body.size()), { } };
+    response.setHTTPStatusCode(200);
+    response.setHTTPStatusText("OK"_s);
+    response.setHTTPVersion("HTTP/1.1"_s);
+    response.setHTTPHeaderField(HTTPHeaderName::ContentType, mimeType);
+    response.setHTTPHeaderField(HTTPHeaderName::ContentLength, String::number(body.size()));
+    response.setHTTPHeaderField(HTTPHeaderName::CacheControl, "no-store"_s);
+    response.setHTTPHeaderField("Non-Authoritative-Reason"_s, "WebRequest API"_s);
+    if (auto origin = request.httpOrigin(); !origin.isEmpty()) {
+        response.setHTTPHeaderField(HTTPHeaderName::AccessControlAllowOrigin, origin);
+        response.setHTTPHeaderField(HTTPHeaderName::AccessControlAllowCredentials, "true"_s);
+    } else
+        response.setHTTPHeaderField(HTTPHeaderName::AccessControlAllowOrigin, "*"_s);
+    Ref buffer = SharedBuffer::create(WTF::move(body));
+    // Not offered to onHeadersReceived: the extension made this response.
+    SetForScope applying { m_isApplyingWebRequestResponseHaiku, true };
+    didReceiveResponse(WTF::move(response), PrivateRelayed::No, [weakThis = WeakPtr { *this }, buffer = WTF::move(buffer)](PolicyAction action) mutable {
+        RefPtr protectedThis = weakThis.get();
+        if (!protectedThis || action != PolicyAction::Use)
+            return;
+        if (!buffer->isEmpty())
+            protectedThis->didReceiveBuffer(buffer.get());
+        protectedThis->didFinishLoading(NetworkLoadMetrics { });
+    });
+}
+
+void NetworkResourceLoader::startWebRequestRedirectHaiku(ResourceRequest&& request, const URL& destination)
+{
+    // Bound redirect chains even for loads without a NetworkLoadChecker, which
+    // enforces its own limit of 20 in checkRedirection().
+    static constexpr unsigned maximumRedirectCount = 20;
+    if (m_redirectCount >= maximumRedirectCount) {
+        didFailLoading(ResourceError { String { }, 0, request.url(), "Too many redirects"_s, ResourceError::Type::General });
+        return;
+    }
+
+    // Chrome/Firefox model the extension redirect as an internal 307 so that the
+    // method and body are preserved and CORS requests can follow it.
+    ResourceResponse redirectResponse;
+    redirectResponse.setURL(URL { request.url() });
+    redirectResponse.setHTTPStatusCode(307);
+    redirectResponse.setHTTPStatusText("Internal Redirect"_s);
+    redirectResponse.setHTTPVersion("HTTP/1.1"_s);
+    redirectResponse.setHTTPHeaderField(HTTPHeaderName::Location, destination.string());
+    redirectResponse.setHTTPHeaderField(HTTPHeaderName::CacheControl, "no-store"_s);
+    redirectResponse.setHTTPHeaderField("Non-Authoritative-Reason"_s, "WebRequest API"_s);
+    if (auto origin = request.httpOrigin(); !origin.isEmpty()) {
+        redirectResponse.setHTTPHeaderField(HTTPHeaderName::AccessControlAllowOrigin, origin);
+        redirectResponse.setHTTPHeaderField(HTTPHeaderName::AccessControlAllowCredentials, "true"_s);
+    }
+
+    auto redirectRequest = request.redirectedRequest(redirectResponse, parameters().shouldClearReferrerOnHTTPSToHTTPRedirect);
+    // Observers get onBeforeRedirect, then the new request's events (#371);
+    // the restarted load does not report that request again.
+    if (shouldSendResourceLoadMessages()) {
+        auto loadInfo = resourceLoadInfo();
+        loadInfo.originalURL = request.url();
+        loadInfo.originalHTTPMethod = request.httpMethod();
+        protect(NetworkProcess::singleton())->parentProcessConnection()->send(Messages::NetworkProcessProxy::ResourceLoadDidPerformHTTPRedirection(webPageProxyID(), loadInfo, redirectResponse, redirectRequest), 0);
+        m_webRequestRedirectReportedHaiku = true;
+    }
+    // Behaves like a cached redirect: once the WebProcess accepts it the load
+    // restarts through continueWillSendRequest(), which consults webRequest for
+    // the new URL again (redirect count bounds extension redirect loops).
+    m_isWaitingContinueWillSendRequestForCachedRedirect = true;
+    willSendRedirectedRequest(WTF::move(request), WTF::move(redirectRequest), WTF::move(redirectResponse), [](auto) { });
+}
+#endif
 
 ResourceLoadInfo NetworkResourceLoader::resourceLoadInfo()
 {
@@ -680,7 +992,7 @@ ResourceLoadInfo NetworkResourceLoader::resourceLoadInfo()
         return ResourceLoadInfo::Type::Other;
     };
 
-    return {
+    ResourceLoadInfo info {
         m_resourceLoadID,
         m_parameters.webFrameID,
         m_parameters.parentFrameID,
@@ -691,7 +1003,60 @@ ResourceLoadInfo NetworkResourceLoader::resourceLoadInfo()
         loadedFromCache(m_response),
         resourceType(originalRequest().requester(), m_parameters.options.destination)
     };
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    if (m_parameters.pageHasLoadedWebExtensions)
+        fillWebRequestDetailsHaiku(info);
+#endif
+    return info;
 }
+
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+void NetworkResourceLoader::fillWebRequestDetailsHaiku(ResourceLoadInfo& info) const
+{
+    // Observation events describe the request as it is now: after a redirect,
+    // the URL and method of the current hop (#371).
+    if (m_networkLoad) {
+        auto& current = m_networkLoad->currentRequest();
+        if (current.url().isValid()) {
+            info.originalURL = current.url();
+            info.originalHTTPMethod = current.httpMethod();
+        }
+#if PLATFORM(HAIKU)
+        info.remoteIP = m_networkLoad->remoteIPHaiku();
+#endif
+    }
+    bool isDocument = info.type == ResourceLoadInfo::Type::Document;
+    // Who started the request: for a navigation the requesting document, for
+    // a subresource the document it loads into. The browser's own navigations
+    // (address bar, bookmarks) have none.
+    RefPtr<SecurityOrigin> initiator;
+    URL originURL;
+    if (isDocument && m_parameters.navigationRequester) {
+        initiator = m_parameters.navigationRequester->securityOrigin.ptr();
+        originURL = m_parameters.navigationRequester->url;
+    } else if (!isDocument) {
+        initiator = m_parameters.sourceOrigin;
+        originURL = !m_parameters.documentURL.isEmpty() ? m_parameters.documentURL : m_parameters.frameURL;
+    }
+    if (initiator)
+        info.initiatorOrigin = initiator->isOpaque() ? String { "null"_s } : initiator->toString();
+    info.originURL = WTF::move(originURL);
+    // The document the resource loads into: a frame's document loads into its
+    // parent, a main frame's into none.
+    if (isDocument)
+        info.documentURL = m_parameters.parentFrameID ? m_parameters.parentFrameURL : URL { };
+    else
+        info.documentURL = !m_parameters.documentURL.isEmpty() ? m_parameters.documentURL : m_parameters.frameURL;
+    // Third party: another site than the top document's (a main frame
+    // navigation never is).
+    if (!(isDocument && !m_parameters.parentFrameID) && m_parameters.topOrigin && !m_parameters.topOrigin->isOpaque())
+        info.thirdParty = !RegistrableDomain { info.originalURL }.matches(m_parameters.topOrigin->data());
+    info.isSynchronous = isSynchronous();
+    if (RefPtr body = originalRequest().httpBody())
+        info.requestSize = body->lengthInBytes();
+    info.responseSize = m_numBytesReceived;
+}
+#endif
 
 void NetworkResourceLoader::cleanup(LoadResult result)
 {
@@ -1308,7 +1673,7 @@ ResourceRequest NetworkResourceLoader::constructPreconnectRequest(const Resource
 
 void NetworkResourceLoader::startPreconnectTask(const URL& baseURL, const LinkHeader& header, const ContentSecurityPolicy& contentSecurityPolicy)
 {
-#if ENABLE(SERVER_PRECONNECT)
+#if ENABLE(SERVER_PRECONNECT) || PLATFORM(HAIKU)
     if (!parameters().linkPreconnectEarlyHintsEnabled)
         return;
 
@@ -1391,6 +1756,82 @@ void NetworkResourceLoader::startPreconnectTaskIgnoringContentRuleLists(NetworkL
 
 void NetworkResourceLoader::didReceiveResponse(ResourceResponse&& receivedResponse, PrivateRelayed privateRelayed, ResponseCompletionHandler&& completionHandler)
 {
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+#if ENABLE(CONTENT_EXTENSIONS)
+    // declarativeNetRequest's responseHeaders modifications (#366) come first:
+    // onHeadersReceived listeners see the modified headers, as in Chrome.
+    if (!m_isApplyingDeclarativeNetRequestHaiku && !m_isApplyingWebRequestResponseHaiku && !m_cacheEntryForValidation && shouldApplyDeclarativeNetRequestHaiku()) {
+        protect(NetworkProcess::singleton())->networkContentRuleListManager().contentExtensionsBackend(*m_parameters.userContentControllerIdentifier,
+            [weakThis = WeakPtr { *this }, receivedResponse = WTF::move(receivedResponse), privateRelayed, completionHandler = WTF::move(completionHandler)](auto& backend) mutable {
+                RefPtr protectedThis = weakThis.get();
+                if (!protectedThis)
+                    return completionHandler(PolicyAction::Ignore);
+                protectedThis->applyDeclarativeNetRequestResponseHeadersHaiku(backend, receivedResponse);
+                SetForScope applying { protectedThis->m_isApplyingDeclarativeNetRequestHaiku, true };
+                protectedThis->didReceiveResponse(WTF::move(receivedResponse), privateRelayed, WTF::move(completionHandler));
+            });
+        return;
+    }
+#endif
+    // Blocking onHeadersReceived runs before anything observes the response.
+    // Revalidation responses (304 for a cache entry) are not offered.
+    if (!m_isApplyingWebRequestResponseHaiku && !m_cacheEntryForValidation && shouldConsultWebRequestHaiku(webExtensionWebRequestHeadersReceivedPhaseHaiku)) {
+        auto request = m_networkLoad ? m_networkLoad->currentRequest() : originalRequest();
+        auto responseForExtensions = receivedResponse;
+        auto continuation = [weakThis = WeakPtr { *this }, receivedResponse = WTF::move(receivedResponse), privateRelayed, completionHandler = WTF::move(completionHandler)](WebExtensionWebRequestGateResultHaiku&& result) mutable {
+            RefPtr protectedThis = weakThis.get();
+            if (!protectedThis)
+                return completionHandler(PolicyAction::Ignore);
+            if (result.cancel) {
+                LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "didReceiveResponse: cancelled by a blocking webRequest listener");
+                auto error = blockedByContentBlockerError(protectedThis->m_networkLoad ? protectedThis->m_networkLoad->currentRequest() : protectedThis->originalRequest());
+                completionHandler(PolicyAction::Ignore);
+                RunLoop::mainSingleton().dispatch([protectedThis, error = WTF::move(error)] {
+                    if (protectedThis->m_networkLoad)
+                        protectedThis->didFailLoading(error);
+                });
+                return;
+            }
+            if (result.redirectURL) {
+                // Chrome and Firefox: onHeadersReceived may redirect; the
+                // response is dropped and the load restarts at the new URL.
+                LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "didReceiveResponse: redirected by a blocking webRequest listener");
+                auto request = protectedThis->m_networkLoad ? protectedThis->m_networkLoad->currentRequest() : protectedThis->originalRequest();
+                completionHandler(PolicyAction::Ignore);
+                RunLoop::mainSingleton().dispatch([protectedThis, request = WTF::move(request), url = *result.redirectURL]() mutable {
+                    RefPtr networkLoad = std::exchange(protectedThis->m_networkLoad, nullptr);
+                    if (!networkLoad)
+                        return;
+                    networkLoad->cancel();
+                    protectedThis->startWebRequestRedirectHaiku(WTF::move(request), url);
+                });
+                return;
+            }
+            if (result.headers) {
+                auto originalContentType = receivedResponse.httpHeaderField(HTTPHeaderName::ContentType);
+                HTTPHeaderMap headers;
+                for (auto& header : *result.headers)
+                    headers.add(header.first, header.second);
+                receivedResponse.setHTTPHeaderFields(WTF::move(headers));
+                // Keep the derived MIME type and charset in step with a replaced Content-Type.
+                auto contentType = receivedResponse.httpHeaderField(HTTPHeaderName::ContentType);
+                if (contentType != originalContentType && !contentType.isEmpty()) {
+                    receivedResponse.setMimeType(extractMIMETypeFromMediaType(contentType));
+                    receivedResponse.setTextEncodingName(extractCharsetFromMediaType(contentType).toString());
+                }
+            }
+            SetForScope applying { protectedThis->m_isApplyingWebRequestResponseHaiku, true };
+            protectedThis->didReceiveResponse(WTF::move(receivedResponse), privateRelayed, WTF::move(completionHandler));
+        };
+        consultWebRequestHaiku(webExtensionWebRequestHeadersReceivedPhaseHaiku, request, &responseForExtensions, nullptr, WTF::move(continuation));
+        return;
+    }
+    // A StreamFilter may change the body's length.
+    if (m_streamFiltersHaiku) {
+        receivedResponse.removeHTTPHeaderField(HTTPHeaderName::ContentLength);
+        receivedResponse.setExpectedContentLength(-1);
+    }
+#endif
 #if HAVE(BROKEN_MULTIPART_RESPONSE_FLOW_CONTROL)
     if (m_isProcessingResponse) {
         m_deferredMessages.append(DeferredResponse { WTF::move(receivedResponse), privateRelayed, WTF::move(completionHandler) });
@@ -1792,6 +2233,14 @@ void NetworkResourceLoader::didReceiveBuffer(const WebCore::FragmentedSharedBuff
         else
             m_bufferedDataForCache.reset();
     }
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // The body passes the extensions' StreamFilters (#383); what they write
+    // reaches deliverStreamFilterOutputHaiku().
+    if (m_streamFiltersHaiku) {
+        m_streamFiltersHaiku->receive(buffer);
+        return;
+    }
+#endif
     if (isCrossOriginPrefetch())
         return;
 
@@ -1812,6 +2261,14 @@ void NetworkResourceLoader::didFinishLoading(const NetworkLoadMetrics& originalN
     }
 #endif
 
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // The page's body ends when the StreamFilters have handled all of it.
+    if (m_streamFiltersHaiku && !m_cacheEntryForValidation && !m_streamFilterFinishedLoadHaiku) {
+        m_streamFilterMetricsHaiku = originalNetworkLoadMetrics;
+        m_streamFiltersHaiku->networkFinished();
+        return;
+    }
+#endif
     // https://fetch.spec.whatwg.org/#navigation-tao-check
     std::optional<NetworkLoadMetrics> navigationMetrics;
     if (parameters().options.mode == FetchOptions::Mode::Navigate && originalNetworkLoadMetrics.hasCrossOriginRedirect
@@ -1915,6 +2372,12 @@ void NetworkResourceLoader::didFailLoading(const ResourceError& error)
     ASSERT(!error.isNull());
 
     m_cacheEntryForValidation = nullptr;
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    if (m_streamFiltersHaiku && !m_streamFilterFinishedLoadHaiku) {
+        m_streamFilterFinishedLoadHaiku = true;
+        m_streamFiltersHaiku->networkFailed(error.localizedDescription());
+    }
+#endif
     m_requestForCacheEntryValidation = { };
 
     if (isSynchronous()) {
@@ -1951,6 +2414,32 @@ void NetworkResourceLoader::didReceiveChallenge(const AuthenticationChallenge& c
     if (shouldSendResourceLoadMessages())
         protect(NetworkProcess::singleton())->parentProcessConnection()->send(Messages::NetworkProcessProxy::ResourceLoadDidReceiveChallenge(webPageProxyID(), resourceLoadInfo(), challenge), 0);
 }
+
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+void NetworkResourceLoader::decideAuthenticationChallengeHaiku(const AuthenticationChallenge& challenge, CompletionHandler<void(std::optional<Credential>&&)>&& completionHandler)
+{
+    auto statusCode = challenge.failureResponse().httpStatusCode();
+    if ((statusCode != 401 && statusCode != 407)
+        || m_webRequestCredentialAttemptsHaiku >= webExtensionWebRequestMaximumCredentialAttemptsHaiku
+        || !shouldConsultWebRequestHaiku(webExtensionWebRequestAuthRequiredPhaseHaiku))
+        return completionHandler(std::nullopt);
+
+    auto request = m_networkLoad ? m_networkLoad->currentRequest() : originalRequest();
+    consultWebRequestHaiku(webExtensionWebRequestAuthRequiredPhaseHaiku, request, &challenge.failureResponse(), &challenge, [weakThis = WeakPtr { *this }, completionHandler = WTF::move(completionHandler)](WebExtensionWebRequestGateResultHaiku&& result) mutable {
+        RefPtr protectedThis = weakThis.get();
+        if (!protectedThis)
+            return completionHandler(std::nullopt);
+        // Like Chrome, cancelling authentication exposes the 401/407 response.
+        if (result.cancel)
+            return completionHandler(Credential { });
+        if (result.credentials) {
+            ++protectedThis->m_webRequestCredentialAttemptsHaiku;
+            return completionHandler(Credential { result.credentials->first, result.credentials->second, CredentialPersistence::ForSession });
+        }
+        completionHandler(std::nullopt);
+    });
+}
+#endif
 
 std::optional<Seconds> NetworkResourceLoader::validateCacheEntryForMaxAgeCapValidation(const ResourceRequest& request, const ResourceRequest& redirectRequest, const ResourceResponse& redirectResponse)
 {
@@ -2011,7 +2500,11 @@ void NetworkResourceLoader::continueWillSendRedirectedRequestAfterContentFilteri
 {
     // A redirect never reaches didReceiveResponse, so this hop needs its own check, judged against the
     // connection that served the 302 rather than the one the request started on.
-    checkLocalNetworkAccess(redirectRequest, redirectRequest.url(), redirectResponse.ipAddressSpace(), [this, protectedThis = Ref { *this }, request = WTF::move(request), redirectRequest = WTF::move(redirectRequest), redirectResponse = WTF::move(redirectResponse), isFromServiceWorker, completionHandler = WTF::move(completionHandler)](std::optional<ResourceError> localNetworkAccessError) mutable {
+    // The check gets a copy: the completion moves redirectRequest, which the
+    // check would otherwise read moved-from (with GCC even before it ran).
+    auto checkedRequest = redirectRequest;
+    auto connectionAddressSpace = redirectResponse.ipAddressSpace();
+    checkLocalNetworkAccess(checkedRequest, checkedRequest.url(), connectionAddressSpace, [this, protectedThis = Ref { *this }, request = WTF::move(request), redirectRequest = WTF::move(redirectRequest), redirectResponse = WTF::move(redirectResponse), isFromServiceWorker, completionHandler = WTF::move(completionHandler)](std::optional<ResourceError> localNetworkAccessError) mutable {
         if (localNetworkAccessError) {
             LOADER_RELEASE_LOG_ERROR("willSendRedirectedRequest: Blocked by Local Network Access check");
             didFailLoading(*localNetworkAccessError);
@@ -2204,6 +2697,15 @@ void NetworkResourceLoader::restartNetworkLoad(WebCore::ResourceRequest&& newReq
 
     completionHandler({ });
 
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    if (!newRequest.isEmpty()) {
+        applyBeforeRequestWebRequestHaiku(WTF::move(newRequest), [weakThis = WeakPtr { *this }](ResourceRequest&& request) {
+            if (RefPtr protectedThis = weakThis.get())
+                protectedThis->startNetworkLoad(WTF::move(request), FirstLoad::No);
+        }, [] { });
+    }
+    return;
+#endif
     if (!newRequest.isEmpty())
         startNetworkLoad(WTF::move(newRequest), FirstLoad::No);
 }
@@ -2297,6 +2799,18 @@ void NetworkResourceLoader::continueWillSendRequest(ResourceRequest&& newRequest
         LOG(NetworkCache, "(NetworkProcess) Retrieving cached redirect");
         LOADER_RELEASE_LOG("continueWillSendRequest: m_isWaitingContinueWillSendRequestForCachedRedirect was set");
 
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+        applyBeforeRequestWebRequestHaiku(WTF::move(newRequest), [weakThis = WeakPtr { *this }](ResourceRequest&& request) {
+            RefPtr protectedThis = weakThis.get();
+            if (!protectedThis)
+                return;
+            if (protectedThis->canUseCachedRedirect(request))
+                protectedThis->retrieveCacheEntry(request);
+            else
+                protectedThis->startNetworkLoad(WTF::move(request), FirstLoad::Yes);
+        }, [] { });
+        return completionHandler({ });
+#endif
         if (canUseCachedRedirect(newRequest))
             retrieveCacheEntry(newRequest);
         else
@@ -2307,6 +2821,27 @@ void NetworkResourceLoader::continueWillSendRequest(ResourceRequest&& newRequest
     if (m_networkLoad) {
         LOADER_RELEASE_LOG("continueWillSendRequest: Telling NetworkLoad to proceed with the redirect");
 
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+        if (!newRequest.isNull()) {
+            // Exactly one of the two continuations below runs.
+            auto redirectCompletion = Box<CompletionHandler<void(WebCore::ResourceRequest&&)>>::create(WTF::move(completionHandler));
+            applyBeforeRequestWebRequestHaiku(WTF::move(newRequest), [weakThis = WeakPtr { *this }, redirectCompletion](ResourceRequest&& request) {
+                RefPtr protectedThis = weakThis.get();
+                if (!protectedThis || !protectedThis->m_networkLoad)
+                    return (*redirectCompletion)({ });
+                if (protectedThis->shouldSendResourceLoadMessages())
+                    protect(NetworkProcess::singleton())->parentProcessConnection()->send(Messages::NetworkProcessProxy::ResourceLoadDidPerformHTTPRedirection(protectedThis->webPageProxyID(), protectedThis->resourceLoadInfo(), protectedThis->m_redirectResponse, request), 0);
+                (*redirectCompletion)(WTF::move(request));
+            }, [weakThis = WeakPtr { *this }, redirectCompletion] {
+                if (RefPtr protectedThis = weakThis.get()) {
+                    if (RefPtr networkLoad = std::exchange(protectedThis->m_networkLoad, nullptr))
+                        networkLoad->clearClient();
+                }
+                (*redirectCompletion)({ });
+            });
+            return;
+        }
+#endif
         if (shouldSendResourceLoadMessages() && !newRequest.isNull())
             protect(NetworkProcess::singleton())->parentProcessConnection()->send(Messages::NetworkProcessProxy::ResourceLoadDidPerformHTTPRedirection(webPageProxyID(), resourceLoadInfo(), m_redirectResponse, newRequest), 0);
 
@@ -2470,6 +3005,12 @@ void NetworkResourceLoader::sendBuffer(const FragmentedSharedBuffer& buffer)
 
 void NetworkResourceLoader::tryStoreAsCacheEntry()
 {
+    // Responses made in this process (a blocking webRequest listener's
+    // surrogate) have no network load and are never cached.
+    if (!m_networkLoad) {
+        LOADER_RELEASE_LOG("tryStoreAsCacheEntry: Not storing cache entry because there is no network load");
+        return;
+    }
     if (!canUseCache(m_networkLoad->currentRequest())) {
         LOADER_RELEASE_LOG("tryStoreAsCacheEntry: Not storing cache entry because request is not eligible");
         return;
@@ -2480,6 +3021,10 @@ void NetworkResourceLoader::tryStoreAsCacheEntry()
     }
 
     if (isCrossOriginPrefetch()) {
+        // The transient prefetch cache must honor no-store just as the normal
+        // HTTP cache does; it otherwise retains the body for a later navigation.
+        if (m_response.cacheControlContainsNoStore())
+            return;
         if (CheckedPtr session = protect(NetworkProcess::singleton())->networkSession(sessionID())) {
             LOADER_RELEASE_LOG("tryStoreAsCacheEntry: Storing entry in prefetch cache");
             session->prefetchCache().store(m_networkLoad->currentRequest().url(), WTF::move(m_response), m_privateRelayed, m_bufferedDataForCache.takeBuffer());
@@ -2557,6 +3102,10 @@ void NetworkResourceLoader::didRetrieveCacheEntry(std::unique_ptr<NetworkCache::
 {
     LOADER_RELEASE_LOG("didRetrieveCacheEntry:");
     auto response = entry->response();
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    if (m_cachedResponseOverrideHaiku)
+        response = *m_cachedResponseOverrideHaiku;
+#endif
 
     // A cached response still carries Use-As-Dictionary, and re-fetching a dictionary is how a page
     // renews its registration, so a cache hit has to register it just as a network response does.
@@ -2589,6 +3138,11 @@ void NetworkResourceLoader::didRetrieveCacheEntry(std::unique_ptr<NetworkCache::
 void NetworkResourceLoader::continueDidRetrieveCacheEntryAfterLocalNetworkAccessCheck(std::unique_ptr<NetworkCache::Entry> entry)
 {
     auto response = entry->response();
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // onHeadersReceived changed the cached response's headers (#372).
+    if (m_cachedResponseOverrideHaiku)
+        response = *m_cachedResponseOverrideHaiku;
+#endif
     recordLocalNetworkAccessFrame(protect(connectionToWebProcess()), response);
     if (!m_firstResponseURL.isValid())
         m_firstResponseURL = response.url();
@@ -2650,8 +3204,17 @@ void NetworkResourceLoader::sendResultForCacheEntry(std::unique_ptr<NetworkCache
         metrics.responseBodyDecodedSize = 0;
         send(Messages::WebResourceLoader::DidFinishResourceLoad(WTF::move(metrics)));
 
-        if (shouldSendResourceLoadMessages())
+        if (shouldSendResourceLoadMessages()) {
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+            // Subresources keep no m_response: onCompleted reports the cached one.
+            auto loadInfo = resourceLoadInfo();
+            loadInfo.loadedFromCache = true;
+            auto completedResponse = m_response.isNull() ? (m_cachedResponseOverrideHaiku ? *m_cachedResponseOverrideHaiku : entry->response()) : m_response;
+            protect(NetworkProcess::singleton())->parentProcessConnection()->send(Messages::NetworkProcessProxy::ResourceLoadDidCompleteWithError(webPageProxyID(), loadInfo, completedResponse, { }), 0);
+#else
             protect(NetworkProcess::singleton())->parentProcessConnection()->send(Messages::NetworkProcessProxy::ResourceLoadDidCompleteWithError(webPageProxyID(), resourceLoadInfo(), m_response, { }), 0);
+#endif
+        }
     };
 
     LOADER_RELEASE_LOG("sendResultForCacheEntry:");

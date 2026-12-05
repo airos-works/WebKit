@@ -37,6 +37,10 @@
 #include "StyleContain.h"
 #include "StyleObjectViewBox.h"
 #include <wtf/HexNumber.h>
+#if USE(SUMMIT)
+#include <cstdlib>
+#include <cstring>
+#endif
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -51,8 +55,32 @@ RenderViewTransitionCapture::RenderViewTransitionCapture(Type type, Document& do
 
 RenderViewTransitionCapture::~RenderViewTransitionCapture() = default;
 
+#if USE(SUMMIT)
+// SUMMIT_VIEW_TRANSITION_LIVE_ROOT=0: ::view-transition-new(root) is painted
+// again into a new snapshot every frame of the transition, as upstream does.
+static bool liveRootCaptureEnabledHaiku()
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_VIEW_TRANSITION_LIVE_ROOT");
+        return !value || strcmp(value, "0");
+    }();
+    return enabled;
+}
+#endif
+
 bool RenderViewTransitionCapture::canUseExistingLayers() const
 {
+#if USE(SUMMIT)
+    // The clip forced on ::view-transition-new(root) is made by its descendant
+    // clipping layer, which RenderLayerCompositor::clipsCompositingDescendants()
+    // gives every clipped ::view-transition-new for the layers it hosts, so the
+    // root can keep its live layers. Upstream falls back to painting a snapshot of
+    // the whole page every frame for it: with the CPU tiles here, and filters
+    // (YouTube's blurred ambient mode) painted in software when flattened,
+    // that took 130-250 ms a frame.
+    if (m_hostsClippedRootLayersHaiku)
+        return style().objectViewBox().isNone();
+#endif
     return !hasNonVisibleOverflow() && style().objectViewBox().isNone();
 }
 
@@ -113,6 +141,26 @@ void RenderViewTransitionCapture::intrinsicSizeChanged()
     setNeedsLayout();
 }
 
+#if USE(SUMMIT)
+FloatRect RenderViewTransitionCapture::snapshotImageRectHaiku() const
+{
+    FloatRect rect = m_localOverflowRect;
+    RefPtr image = m_oldImage;
+    if (!image)
+        return rect;
+    // The snapshot painted enclosingIntRect(overflow rect): its origin is the
+    // overflow rect's, floored, and its size whole CSS pixels.
+    FloatRect overflow = m_overflowRect;
+    FloatSize inset { overflow.x() - std::floor(overflow.x()), overflow.y() - std::floor(overflow.y()) };
+    inset.scale(m_scale.width(), m_scale.height());
+    FloatSize size = image->logicalSize();
+    size.scale(m_scale.width(), m_scale.height());
+    rect.move(-inset);
+    rect.setSize(size);
+    return rect;
+}
+#endif
+
 void RenderViewTransitionCapture::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
     auto& context = paintInfo.context();
@@ -130,7 +178,13 @@ void RenderViewTransitionCapture::paintReplaced(PaintInfo& paintInfo, const Layo
 
     // dstRect: where to draw on screen.
     // srcRect: which portion of the snapshot to draw (defaults to the full image).
+#if USE(SUMMIT)
+    // The whole image where it belongs, not squeezed into the overflow rect
+    // (half a CSS pixel narrower at 2x: a 200 px box came out 199, #195).
+    FloatRect dstRect = snapshotImageRectHaiku();
+#else
     FloatRect dstRect = m_localOverflowRect;
+#endif
     FloatRect srcRect = FloatRect { { }, FloatSize(oldImage->logicalSize()) };
 
     if (viewBox) {
@@ -182,10 +236,14 @@ void RenderViewTransitionCapture::updateFromStyle()
     // effectiveOverflowX/Y checks paintContainmentApplies(), which requires element() != null and
     // therefore always returns false for pseudo-elements. Check usedContain() directly so that
     // contain: paint on ::view-transition-old/new correctly triggers overflow clipping.
-    if (effectiveOverflowX() != Overflow::Visible || effectiveOverflowY() != Overflow::Visible
-        || style().usedContain().contains(Style::ContainValue::Paint)
-        || (m_isRootElementCapture && style().pseudoElementType() == PseudoElementType::ViewTransitionNew))
+    bool clipsByStyle = effectiveOverflowX() != Overflow::Visible || effectiveOverflowY() != Overflow::Visible
+        || style().usedContain().contains(Style::ContainValue::Paint);
+    bool isNewRootCapture = m_isRootElementCapture && style().pseudoElementType() == PseudoElementType::ViewTransitionNew;
+    if (clipsByStyle || isNewRootCapture)
         setHasNonVisibleOverflow();
+#if USE(SUMMIT)
+    m_hostsClippedRootLayersHaiku = isNewRootCapture && !clipsByStyle && liveRootCaptureEnabledHaiku();
+#endif
 }
 
 void RenderViewTransitionCapture::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)

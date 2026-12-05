@@ -108,6 +108,15 @@ messages -> NetworkProcessProxy WantsDispatchMessage {
     ReportConsoleMessage(PAL::SessionID sessionID, URL scriptURL, WebCore::SecurityOriginData serviceWorkerOrigin, enum:uint8_t JSC::MessageSource messageSource, enum:uint8_t JSC::MessageLevel messageLevel, String message, uint64_t requestIdentifier)
 
     CookiesDidChange(PAL::SessionID sessionID)
+#if USE(SUMMIT_COOKIE_CHANGES)
+    CookiesDidChangeWithDetails(PAL::SessionID sessionID, Vector<WebCore::CookieChange> changes)
+#endif
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    ProtectionEventHaiku(WebKit::WebPageProxyIdentifier pageIdentifier, String kind, URL url, String canonicalName, String type)
+#endif
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    ResourceLoadWebRequestDecisionHaiku(WebKit::WebPageProxyIdentifier pageIdentifier, uint8_t phase, struct WebKit::ResourceLoadInfo resourceLoadInfo, WebCore::ResourceRequest request, std::optional<IPC::FormDataReference> httpBody, std::optional<WebCore::ResourceResponse> response, std::optional<WebCore::AuthenticationChallenge> challenge) -> (struct WebKit::WebExtensionWebRequestGateResultHaiku result)
+#endif
 
     DeleteWebsiteDataInWebProcessesForOrigin(OptionSet<WebKit::WebsiteDataType> websiteDataTypes, struct WebCore::ClientOrigin origin, PAL::SessionID sessionID, WebKit::WebPageProxyIdentifier webPageProxyID) -> ()
     ReloadExecutionContextsForOrigin(struct WebCore::ClientOrigin origin, PAL::SessionID sessionID, std::optional<WebCore::FrameIdentifier> triggeringFrame) -> ()

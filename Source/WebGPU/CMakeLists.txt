@@ -1,4 +1,5 @@
-if (ENABLE_WEBGPU)
+# Haiku's WebGPU is Dawn (WebCore/Modules/WebGPU/Dawn), which compiles WGSL itself.
+if (ENABLE_WEBGPU AND NOT PORT STREQUAL "Haiku")
     add_subdirectory(WGSL)
 endif ()
 

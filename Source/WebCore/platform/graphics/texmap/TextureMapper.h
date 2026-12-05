@@ -31,6 +31,7 @@
 #include "TextureMapperGPUBuffer.h"
 #include "TransformationMatrix.h"
 #include <array>
+#include <wtf/Function.h>
 #include <wtf/OptionSet.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
@@ -77,6 +78,10 @@ public:
     WEBCORE_EXPORT void drawTexture(const BitmapTexture&, const FloatRect& target, const TransformationMatrix& modelViewMatrix = TransformationMatrix(), float opacity = 1.0f, AllEdgesExposed = AllEdgesExposed::Yes);
     void drawTextureWithPhysicalSize(const BitmapTexture&, const FloatRect& target, const TransformationMatrix& modelViewMatrix = TransformationMatrix(), float opacity = 1.0f, AllEdgesExposed = AllEdgesExposed::Yes);
 
+#if ENABLE(DAMAGE_TRACKING)
+    // Damage tracking in the TextureMapper compositor (air/OS).
+    void drawTextureFragment(const BitmapTexture& sourceTexture, const FloatRect& sourceRect, const FloatRect& targetRect);
+#endif
     void drawTexture(GLuint texture, OptionSet<TextureMapperFlags>, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, AllEdgesExposed = AllEdgesExposed::Yes);
     void drawTexturePlanarYUV(const std::array<GLuint, 3>& textures, const std::array<GLfloat, 16>& yuvToRgbMatrix, OptionSet<TextureMapperFlags>, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, std::optional<GLuint> alphaPlane, TransferFunction, AllEdgesExposed = AllEdgesExposed::Yes);
     void drawTextureSemiPlanarYUV(const std::array<GLuint, 2>& textures, bool uvReversed, const std::array<GLfloat, 16>& yuvToRgbMatrix, OptionSet<TextureMapperFlags>, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, TransferFunction, AllEdgesExposed = AllEdgesExposed::Yes);
@@ -97,6 +102,43 @@ public:
     void endClip();
     void endClipWithoutApplying();
     IntRect clipBounds();
+#if USE(SUMMIT)
+    WEBCORE_EXPORT void warmShaderProgramsHaiku();
+    // Draws add to what is there (mix-blend-mode: plus-lighter) while set.
+    void setAdditiveBlendingHaiku(bool additive) { m_additiveBlendingHaiku = additive; }
+    // What one composition drew, counted on the compositor thread while
+    // SUMMIT_COMPOSITOR_TIMING_TRACE asks for it.
+    struct DrawStatsHaiku {
+        unsigned draws { 0 };
+        unsigned blendedDraws { 0 };
+        unsigned drawsIntoSurfaces { 0 };
+        unsigned surfaceBinds { 0 };
+        unsigned blurPasses { 0 };
+        double megapixels { 0 };
+        double blendedMegapixels { 0 };
+        // Processor time in draw() (the GL calls), and clips that went to
+        // the stencil (each clears it with a draw over the whole target).
+        double drawMs { 0 };
+        unsigned stencilClips { 0 };
+        // Draws left out because what the composition draws later hides
+        // them (TextureMapperLayer's occlusion), and the megapixels of the
+        // target they would have drawn (an intermediate surface's counts
+        // once, for the draw that puts it into the target).
+        unsigned culled { 0 };
+        double culledMegapixels { 0 };
+        // Backdrop filters drawn from TextureMapperLayer's cache, and made.
+        unsigned backdropCacheHits { 0 };
+        unsigned backdropCacheMisses { 0 };
+    };
+    WEBCORE_EXPORT static void setCountsDrawsHaiku(bool);
+    WEBCORE_EXPORT static DrawStatsHaiku takeDrawStatsHaiku();
+    static void noteCulledHaiku(const FloatRect& drawnInTarget);
+    static void noteBackdropCacheHaiku(bool hit);
+    // The layer whose draws follow, for SUMMIT_DRAW_TRACE, and whether the
+    // composition being drawn is one it traces.
+    static void setTraceLayerHaiku(unsigned id);
+    static bool tracesDrawsHaiku();
+#endif
     IntSize maxTextureSize() const;
     void setDepthRange(double zNear, double zFar);
     std::pair<double, double> depthRange() const;
@@ -104,7 +146,7 @@ public:
     void setWrapMode(WrapMode m) { m_wrapMode = m; }
     void setPatternTransform(const TransformationMatrix& p) { m_patternTransform = p; }
 
-    RefPtr<BitmapTexture> applyFilters(RefPtr<BitmapTexture>&, const FilterOperations&, bool defersLastPass);
+    RefPtr<BitmapTexture> applyFilters(RefPtr<BitmapTexture>&, const FilterOperations&, bool defersLastPass, bool isBackdrop = false);
 
 #if USE(GRAPHICS_LAYER_WC)
     WEBCORE_EXPORT void releaseUnusedTexturesNow();
@@ -112,19 +154,25 @@ public:
 
     Ref<TextureMapperGPUBuffer> acquireBufferFromPool(size_t, TextureMapperGPUBuffer::Type);
 
+#if ENABLE(DAMAGE_TRACKING)
+    void setDamage(const std::optional<Damage>& damage) { m_damage = damage; }
+    const std::optional<Damage>& damage() const LIFETIME_BOUND { return m_damage; }
+#endif
+
 private:
     bool isInMaskMode() const { return m_isMaskMode; }
     const TransformationMatrix& patternTransform() const LIFETIME_BOUND { return m_patternTransform; }
 
     enum class Direction { X, Y };
+    enum class BlurMode { Normal, Backdrop, Alpha };
 
-    RefPtr<BitmapTexture> applyFilter(RefPtr<BitmapTexture>&, const Ref<const FilterOperation>&, bool defersLastPass);
-    RefPtr<BitmapTexture> applyBlurFilter(RefPtr<BitmapTexture>&, const BlurFilterOperation&);
+    RefPtr<BitmapTexture> applyFilter(RefPtr<BitmapTexture>&, const Ref<const FilterOperation>&, bool defersLastPass, bool isBackdrop);
+    RefPtr<BitmapTexture> applyBlurFilter(RefPtr<BitmapTexture>&, const BlurFilterOperation&, bool isBackdrop);
     RefPtr<BitmapTexture> applyDropShadowFilter(RefPtr<BitmapTexture>&, const DropShadowFilterOperation&);
     RefPtr<BitmapTexture> applySinglePassFilter(RefPtr<BitmapTexture>&, const Ref<const FilterOperation>&, bool shouldDefer);
 
     void drawTextureCopy(const BitmapTexture& sourceTexture, const FloatRect& sourceRect, const FloatRect& targetRect);
-    void drawBlurred(const BitmapTexture& sourceTexture, const FloatRect&, float radius, Direction, bool alphaBlur = false);
+    void drawBlurred(const BitmapTexture& sourceTexture, const FloatRect&, float radius, Direction, BlurMode);
     void drawTexturedQuadWithProgram(TextureMapperShaderProgram&, uint32_t texture, OptionSet<TextureMapperFlags>, const FloatRect&, const TransformationMatrix& modelViewMatrix, float opacity);
     void drawTexturedQuadWithProgram(TextureMapperShaderProgram&, const Vector<std::pair<GLuint, GLuint> >& texturesAndSamplers, OptionSet<TextureMapperFlags>, const FloatRect&, const TransformationMatrix& modelViewMatrix, float opacity);
     void draw(const FloatRect&, const TransformationMatrix& modelViewMatrix, TextureMapperShaderProgram&, GLenum drawingMode, OptionSet<TextureMapperFlags>);
@@ -140,12 +188,20 @@ private:
     void updateProjectionMatrix();
 
     bool m_isMaskMode { false };
+#if USE(SUMMIT)
+    bool drawSplittingRoundedClipHaiku(const FloatRect& drawnBounds, const Function<void()>& drawPart);
+    bool m_splittingRoundedClipHaiku { false };
+    bool m_additiveBlendingHaiku { false };
+#endif
     TransformationMatrix m_patternTransform;
     WrapMode m_wrapMode { WrapMode::Stretch };
     std::optional<FloatSize> m_uvClampMax;
     std::optional<FloatSize> m_uvClampTexelSize;
     TextureMapperGLData* m_data;
     ClipStack m_clipStack;
+#if ENABLE(DAMAGE_TRACKING)
+    std::optional<Damage> m_damage;
+#endif
 };
 
 } // namespace WebCore

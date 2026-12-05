@@ -29,13 +29,47 @@
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 
+#include "NetworkProcessProxy.h"
 #include "WebExtensionConstants.h"
+#include "WebExtensionController.h"
 #include "WebExtensionDeclarativeNetRequestSQLiteStore.h"
 #include "WebExtensionPermission.h"
+#include "WebUserContentControllerProxy.h"
 #include <wtf/Borrow.h>
 #include <wtf/JSONValues.h>
 
 namespace WebKit {
+
+void WebExtensionContext::unloadDeclarativeNetRequestState()
+{
+#if USE(SUMMIT_EXTENSIONS)
+    clearNativeDeclarativeNetRequestRules();
+#else
+    removeDeclarativeNetRequestRules();
+#endif
+
+    m_sessionRulesIDs.clear();
+    m_dynamicRulesIDs.clear();
+    m_matchedRules.clear();
+    m_enabledStaticRulesetIDs.clear();
+
+    m_declarativeNetRequestDynamicRulesStore = nullptr;
+    m_declarativeNetRequestSessionRulesStore = nullptr;
+}
+
+void WebExtensionContext::removeDeclarativeNetRequestRules()
+{
+    if (!isLoaded())
+        return;
+
+#if USE(SUMMIT_EXTENSIONS)
+    NetworkProcessProxy::setDeclarativeNetRequestOrderHaiku(uniqueIdentifier(), std::nullopt);
+#endif
+    // Use all user content controllers in case the extension was briefly allowed in private browsing
+    // and content was injected into any of those content controllers.
+    for (Ref userContentController : extensionController()->allUserContentControllers())
+        userContentController->removeContentRuleList(uniqueIdentifier());
+}
 
 bool WebExtensionContext::isDeclarativeNetRequestMessageAllowed(IPC::Decoder& message)
 {
@@ -123,7 +157,12 @@ void WebExtensionContext::updateDeclarativeNetRequestRulesInStorage(RefPtr<WebEx
                                     return;
                                 }
 
+#if USE(SUMMIT_EXTENSIONS)
+                                // The update was rolled back; it must not be reported as applied.
+                                completionHandler(toWebExtensionError(apiName, nullString(), "Failed to apply rules."_s));
+#else
                                 completionHandler({ });
+#endif
                             });
                         });
 
@@ -166,11 +205,18 @@ void WebExtensionContext::declarativeNetRequestUpdateDynamicRules(String&& rules
 {
     static constexpr auto apiName = "declarativeNetRequest.updateDynamicRules()"_s;
 
-    HashSet<double> ruleIDsToDelete;
+    // Only IDs known to exist count against the limit, but every requested ID
+    // goes to the store. m_dynamicRulesIDs learns of an addition only once the
+    // store has written it, so a second update that removes and re-adds the
+    // same rule (Ghostery does this for its GPC rule) would otherwise skip the
+    // removal and fail the addition as a duplicate. The store applies updates
+    // in order, removals first, and ignores IDs it does not have.
+    HashSet<double> existingRuleIDsToDelete;
     for (auto ruleID : borrow(ruleIDsToDeleteVector)) {
         if (m_dynamicRulesIDs.contains(ruleID))
-            ruleIDsToDelete.add(ruleID);
+            existingRuleIDsToDelete.add(ruleID);
     }
+    auto ruleIDsToDelete = WTF::move(ruleIDsToDeleteVector);
 
     Ref rulesToAdd = JSON::Array::create();
     if (!rulesToAddJSON.isEmpty()) {
@@ -185,13 +231,23 @@ void WebExtensionContext::declarativeNetRequestUpdateDynamicRules(String&& rules
         return;
     }
 
-    auto updatedDynamicRulesCount = m_dynamicRulesIDs.size() + rulesToAdd->length() - ruleIDsToDelete.size();
+#if USE(SUMMIT_EXTENSIONS)
+    // Reject a rule the native content-rule translator cannot enforce before
+    // storing it, with the translator's reason for that rule. It also checks
+    // the dynamic and session rule limit.
+    if (auto valid = validateNativeDeclarativeNetRequestUpdate(apiName, rulesToAdd.get(), ruleIDsToDelete, false); !valid) {
+        completionHandler(makeUnexpected(valid.error()));
+        return;
+    }
+#else
+    auto updatedDynamicRulesCount = m_dynamicRulesIDs.size() + rulesToAdd->length() - existingRuleIDsToDelete.size();
     if (updatedDynamicRulesCount + m_sessionRulesIDs.size() > webExtensionDeclarativeNetRequestMaximumNumberOfDynamicAndSessionRules) {
         completionHandler(toWebExtensionError(apiName, nullString(), "Failed to add dynamic rules. Maximum number of dynamic and session rules exceeded."_s));
         return;
     }
+#endif
 
-    updateDeclarativeNetRequestRulesInStorage(declarativeNetRequestDynamicRulesStore(), "dynamic"_s, apiName, rulesToAdd, copyToVector(ruleIDsToDelete), WTF::move(completionHandler));
+    updateDeclarativeNetRequestRulesInStorage(declarativeNetRequestDynamicRulesStore(), "dynamic"_s, apiName, rulesToAdd, ruleIDsToDelete, WTF::move(completionHandler));
 }
 
 void WebExtensionContext::declarativeNetRequestGetSessionRules(Vector<double>&& filter, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&& completionHandler)
@@ -236,11 +292,21 @@ void WebExtensionContext::declarativeNetRequestUpdateSessionRules(String&& rules
         return;
     }
 
+#if USE(SUMMIT_EXTENSIONS)
+    // Reject a rule the native content-rule translator cannot enforce before
+    // storing it, with the translator's reason for that rule. It also checks
+    // the dynamic and session rule limit.
+    if (auto valid = validateNativeDeclarativeNetRequestUpdate(apiName, rulesToAdd.get(), copyToVector(ruleIDsToDelete), true); !valid) {
+        completionHandler(makeUnexpected(valid.error()));
+        return;
+    }
+#else
     auto updatedSessionRulesCount = m_sessionRulesIDs.size() + rulesToAdd->length() - ruleIDsToDelete.size();
     if (updatedSessionRulesCount + m_dynamicRulesIDs.size() > webExtensionDeclarativeNetRequestMaximumNumberOfDynamicAndSessionRules) {
         completionHandler(toWebExtensionError(apiName, nullString(), "Failed to add session rules. Maximum number of dynamic and session rules exceeded."_s));
         return;
     }
+#endif
 
     updateDeclarativeNetRequestRulesInStorage(declarativeNetRequestSessionRulesStore(), "session"_s, apiName, rulesToAdd, copyToVector(ruleIDsToDelete), WTF::move(completionHandler));
 }

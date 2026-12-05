@@ -516,6 +516,7 @@ JS_BINDING_IDLS := \
     $(WebCore)/Modules/mediastream/RTCErrorEvent.idl \
     $(WebCore)/Modules/mediastream/RTCIceCandidate.idl \
     $(WebCore)/Modules/mediastream/RTCIceCandidateInit.idl \
+    $(WebCore)/Modules/mediastream/RTCIceCandidatePair.idl \
     $(WebCore)/Modules/mediastream/RTCIceCandidateType.idl \
     $(WebCore)/Modules/mediastream/RTCIceComponent.idl \
     $(WebCore)/Modules/mediastream/RTCIceConnectionState.idl \
@@ -543,6 +544,7 @@ JS_BINDING_IDLS := \
     $(WebCore)/Modules/mediastream/RTCRtpCodingParameters.idl \
     $(WebCore)/Modules/mediastream/RTCRtpContributingSource.idl \
     $(WebCore)/Modules/mediastream/RTCRtpEncodingParameters.idl \
+    $(WebCore)/Modules/mediastream/RTCRtpHeaderExtensionCapability.idl \
     $(WebCore)/Modules/mediastream/RTCRtpHeaderExtensionParameters.idl \
     $(WebCore)/Modules/mediastream/RTCRtpParameters.idl \
     $(WebCore)/Modules/mediastream/RTCRtpReceiver.idl \

@@ -48,7 +48,6 @@
 #include "ScrollTimeline.h"
 #include "Settings.h"
 #include "StyleOriginatedTimelinesController.h"
-#include "ViewTimeline.h"
 #include "WebAnimation.h"
 #include <ranges>
 #include <wtf/HashSet.h>
@@ -97,6 +96,12 @@ void AnimationTimelinesController::detachFromDocument()
         timeline->detachFromDocument();
 }
 
+void AnimationTimelinesController::scheduleAnimationUpdate()
+{
+    if (RefPtr page = m_document->page())
+        page->scheduleRenderingUpdate(RenderingUpdateStep::Animations);
+}
+
 void AnimationTimelinesController::addPendingAnimation(WebAnimation& animation)
 {
     m_pendingAnimations.add(animation);
@@ -135,7 +140,6 @@ void AnimationTimelinesController::updateAnimationsAndSendEvents(ReducedResoluti
     auto shouldDispatchProgressEvents = protect(document->settings())->webAnimationsCustomEffectsEnabled() ? WebAnimation::ShouldDispatchProgressEvent::Yes : WebAnimation::ShouldDispatchProgressEvent::No;
 
     // 1. Update the current time of all timelines associated with document passing now as the timestamp.
-    ASSERT(m_updatedScrollTimelines.isEmpty());
     Vector<Ref<AnimationTimeline>> timelinesToUpdate;
     Vector<Ref<WebAnimation>> animationsToRemove;
     Vector<Ref<CSSTransition>> completedTransitions;
@@ -146,10 +150,6 @@ void AnimationTimelinesController::updateAnimationsAndSendEvents(ReducedResoluti
             continue;
 
         timelinesToUpdate.append(timeline.copyRef());
-
-        // https://drafts.csswg.org/scroll-animations-1/#event-loop
-        if (RefPtr scrollTimeline = dynamicDowncast<ScrollTimeline>(timeline))
-            m_updatedScrollTimelines.append(*scrollTimeline);
 
         for (auto& animation : copyToVector(timeline->relevantAnimations())) {
             if (animation->isSkippedContentAnimation())
@@ -271,9 +271,18 @@ void AnimationTimelinesController::updateAnimationsAndSendEvents(ReducedResoluti
 void AnimationTimelinesController::updateStaleScrollTimelines()
 {
     // https://drafts.csswg.org/scroll-animations-1/#event-loop
-    auto scrollTimelines = std::exchange(m_updatedScrollTimelines, { });
-    for (auto scrollTimeline : scrollTimelines)
-        scrollTimeline->updateCurrentTimeIfStale();
+    // Layout and resize observers may have registered new timelines or made an inactive timeline usable.
+    Vector<Ref<ScrollTimeline>, 4> scrollTimelines;
+    for (auto& timeline : m_timelines) {
+        if (RefPtr scrollTimeline = dynamicDowncast<ScrollTimeline>(timeline))
+            scrollTimelines.append(scrollTimeline.releaseNonNull());
+    }
+
+    bool needsStyleUpdate = false;
+    for (auto& timeline : scrollTimelines)
+        needsStyleUpdate |= timeline->updateCurrentTimeIfStale();
+    if (needsStyleUpdate)
+        m_document->updateStyleIfNeeded();
 }
 
 bool AnimationTimelinesController::hasProgressBasedScrollDrivenAnimation() const

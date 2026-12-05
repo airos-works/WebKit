@@ -329,8 +329,15 @@ std::expected<RedirectAction, std::error_code> RedirectAction::parse(const JSON:
         return RedirectAction { ExtensionPathAction { WTF::move(extensionPath) }, priority };
     }
 
-    if (auto regexSubstitution = redirect->getString("regex-substitution"_s); !!regexSubstitution)
+    if (auto regexSubstitution = redirect->getString("regex-substitution"_s); !!regexSubstitution) {
+#if PLATFORM(HAIKU)
+        // Summit's declarativeNetRequest splits a regexFilter with alternatives
+        // into several url-filters and gives the whole expression here.
+        if (auto regexFilter = redirect->getString("regex-filter"_s); !!regexFilter)
+            return RedirectAction { RegexSubstitutionAction { WTF::move(regexSubstitution), WTF::move(regexFilter) }, priority };
+#endif
         return RedirectAction { RegexSubstitutionAction { WTF::move(regexSubstitution), urlFilter }, priority };
+    }
 
     if (auto transform = redirect->getObject("transform"_s)) {
         auto parsedTransform = URLTransformAction::parse(*transform);

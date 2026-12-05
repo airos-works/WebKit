@@ -133,7 +133,8 @@ public:
     LayoutUnit minContentSize() const { return m_minContentSize; };
     LayoutUnit maxContentSize() const { return m_maxContentSize; };
 
-    LayoutUnit baselineOffsetForGridItem(const RenderBox&, Style::GridTrackSizingDirection alignmentContextType) const;
+    std::optional<LayoutUnit> baselineOffsetForGridItem(const RenderBox&, Style::GridTrackSizingDirection alignmentContextType, std::optional<LayoutUnit> contribution = std::nullopt) const;
+    void refreshBaselineAlignmentAfterLayout();
 
     // The estimated grid area should be use pre-layout versus the grid area, which should be used once
     // layout is complete.
@@ -237,11 +238,10 @@ private:
 
     void computeBaselineAlignmentContext();
     void updateBaselineAlignmentContext(const RenderBox&, Style::GridTrackSizingDirection alignmentContextType);
-    ItemPosition baselineAlignmentPositionForGridItem(const RenderBox&, Style::GridTrackSizingDirection alignmentContextType) const;
     bool canParticipateInBaselineAlignment(const RenderBox&, Style::GridTrackSizingDirection alignmentContextType) const;
     bool participateInBaselineAlignment(const RenderBox&, Style::GridTrackSizingDirection alignmentContextType) const;
 
-    bool isIntrinsicSizedGridArea(const RenderBox&, Style::GridTrackSizingDirection gridAreaDirection) const;
+    bool isIntrinsicSizedGridArea(const RenderBox&, Style::GridTrackSizingDirection gridAreaDirection, bool flexibleMaximumIsIntrinsic) const;
     void computeGridContainerIntrinsicSizes();
 
     // Helper methods for step 4. Stretch flexible tracks.

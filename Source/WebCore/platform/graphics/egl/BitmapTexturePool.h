@@ -51,6 +51,17 @@ public:
     ~BitmapTexturePool() = default;
 
     WEBCORE_EXPORT Ref<BitmapTexture> acquireTexture(const IntSize&, OptionSet<BitmapTexture::Flags>);
+#if PLATFORM(HAIKU)
+    // For a caller that samples only the part of the texture it asked for
+    // (BitmapTexture::size(), within allocatedSize()): a free texture up to
+    // a bucket larger is reused, and a new one is made in a bucket's size,
+    // so a size that changes by a pixel or two does not make a new GPU
+    // texture each time. SUMMIT_TEXTURE_BUCKETS=0 gives exact sizes.
+    WEBCORE_EXPORT Ref<BitmapTexture> acquireBucketedTextureHaiku(const IntSize&, OptionSet<BitmapTexture::Flags>);
+    // A texture used at the given size whose storage is exactly
+    // allocatedSize (several textures sampled with one set of coordinates).
+    Ref<BitmapTexture> acquireTextureWithAllocationHaiku(const IntSize&, const IntSize& allocatedSize, OptionSet<BitmapTexture::Flags>);
+#endif
 #if !PLATFORM(PLAYSTATION)
     Ref<BitmapTexture> createTextureForImage(EGLImage, const IntSize&, OptionSet<BitmapTexture::Flags>);
 #endif
@@ -77,6 +88,10 @@ private:
         MonotonicTime lastUsedTime;
     };
 
+#if PLATFORM(HAIKU)
+    enum class SizeMatchHaiku : uint8_t { Exact, Bucketed, Allocation };
+    Ref<BitmapTexture> acquireTextureHaiku(const IntSize&, const IntSize& allocatedSize, OptionSet<BitmapTexture::Flags>, SizeMatchHaiku);
+#endif
     void scheduleReleaseUnusedTextures();
     void enterLimitExceededModeIfNeeded();
     void exitLimitExceededModeIfNeeded();
@@ -86,6 +101,9 @@ private:
     Vector<Entry> m_textures WTF_GUARDED_BY_LOCK(m_lock);
     Vector<Ref<BitmapTexture>> m_imageTextures WTF_GUARDED_BY_LOCK(m_lock);
     RunLoop::Timer m_releaseUnusedTexturesTimer WTF_GUARDED_BY_LOCK(m_lock);
+    bool m_releaseTimerActive WTF_GUARDED_BY_LOCK(m_lock) { false };
+    bool m_releaseTimerSchedulePending WTF_GUARDED_BY_LOCK(m_lock) { false };
+    bool m_releaseTimerImmediate WTF_GUARDED_BY_LOCK(m_lock) { false };
     uint64_t m_poolSizeInBytes WTF_GUARDED_BY_LOCK(m_lock) { 0 };
     bool m_onLimitExceededMode WTF_GUARDED_BY_LOCK(m_lock) { false };
     Seconds m_releaseUnusedSecondsTolerance WTF_GUARDED_BY_LOCK(m_lock);

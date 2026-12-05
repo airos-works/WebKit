@@ -31,6 +31,11 @@
 #include "ScrollExtents.h"
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
+#if OS(ANDROID) && USE(SUMMIT)
+#include <array>
+#include <cmath>
+#include <ranges>
+#endif
 
 /*
  * PerAxisData is a port of GtkKineticScrolling as of GTK+ 3.20,
@@ -75,6 +80,69 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ScrollAnimationKinetic);
 
+#if OS(ANDROID) && USE(SUMMIT)
+// Android's fling physics (android.widget.OverScroller's SplineOverScroller),
+// which Chrome and Firefox follow on Android: a flick of the same speed glides
+// as far, for as long, along the same curve. In CSS pixels, taken as dp.
+namespace AndroidFling {
+static constexpr double inflexion = 0.35;
+static constexpr double startTension = 0.5;
+static constexpr double endTension = 1.0;
+static constexpr double scrollFriction = 0.015; // ViewConfiguration.getScrollFriction()
+static const double decelerationRate = std::log(0.78) / std::log(0.9);
+static constexpr double gravityEarth = 9.80665;
+static constexpr double inchesPerMeter = 39.37;
+static constexpr double dpPerInch = 160;
+static constexpr double physicalCoefficient = gravityEarth * inchesPerMeter * dpPerInch * 0.84;
+static constexpr int samples = 100;
+
+static const std::array<double, samples + 1>& splinePositions()
+{
+    static const auto positions = [] {
+        std::array<double, samples + 1> positions;
+        constexpr double p1 = startTension * inflexion;
+        constexpr double p2 = 1.0 - endTension * (1.0 - inflexion);
+        double xMin = 0;
+        for (int i = 0; i < samples; ++i) {
+            double alpha = static_cast<double>(i) / samples;
+            double xMax = 1;
+            double x, coefficient;
+            while (true) {
+                x = xMin + (xMax - xMin) / 2;
+                coefficient = 3 * x * (1 - x);
+                double tx = coefficient * ((1 - x) * p1 + x * p2) + x * x * x;
+                if (std::abs(tx - alpha) < 1e-5)
+                    break;
+                if (tx > alpha)
+                    xMax = x;
+                else
+                    xMin = x;
+            }
+            positions[i] = coefficient * ((1 - x) * startTension + x) + x * x * x;
+        }
+        positions[samples] = 1;
+        return positions;
+    }();
+    return positions;
+}
+
+static double deceleration(double velocity)
+{
+    return std::log(inflexion * std::abs(velocity) / (scrollFriction * physicalCoefficient));
+}
+
+static double distance(double velocity)
+{
+    return scrollFriction * physicalCoefficient * std::exp(decelerationRate / (decelerationRate - 1) * deceleration(velocity));
+}
+
+static Seconds duration(double velocity)
+{
+    return Seconds(std::exp(deceleration(velocity) / (decelerationRate - 1)));
+}
+} // namespace AndroidFling
+#endif
+
 ScrollAnimationKinetic::PerAxisData::PerAxisData(double lower, double upper, double initialOffset, double initialVelocity)
     : m_lower(lower)
     , m_upper(upper)
@@ -83,13 +151,56 @@ ScrollAnimationKinetic::PerAxisData::PerAxisData(double lower, double upper, dou
     , m_offset(clampTo(initialOffset, lower, upper))
     , m_velocity(initialOffset < lower || initialOffset > upper ? 0 : initialVelocity)
 {
+#if OS(ANDROID) && USE(SUMMIT)
+    m_initialOffset = m_offset;
+    if (m_velocity) {
+        m_splineDistance = std::copysign(AndroidFling::distance(m_velocity), m_velocity);
+        m_splineDuration = AndroidFling::duration(m_velocity);
+    }
+#endif
 }
 
 bool ScrollAnimationKinetic::PerAxisData::animateScroll(Seconds elapsedTime)
 {
+#if PLATFORM(HAIKU)
+    // Haiku samples scroll animations at the time the next frame is due,
+    // and a rendering update can sample that same time again: no time
+    // passed, so nothing moved, which the test below took for a glide that
+    // had come to rest. The kinetic scroll after a touchpad gesture ended
+    // one frame after it began.
+    if (m_elapsedTime > 0_s && elapsedTime <= m_elapsedTime)
+        return m_velocity;
+#endif
     auto lastOffset = m_offset;
     auto lastTime = m_elapsedTime;
     m_elapsedTime = elapsedTime;
+
+#if OS(ANDROID) && USE(SUMMIT)
+    if (!m_velocity || m_splineDuration <= 0_s)
+        return false;
+    double t = m_elapsedTime / m_splineDuration;
+    double distanceCoefficient = 1;
+    double velocityCoefficient = 0;
+    if (int index = static_cast<int>(AndroidFling::samples * t); index < AndroidFling::samples) {
+        auto& positions = AndroidFling::splinePositions();
+        double tInf = static_cast<double>(index) / AndroidFling::samples;
+        double tSup = static_cast<double>(index + 1) / AndroidFling::samples;
+        velocityCoefficient = (positions[index + 1] - positions[index]) / (tSup - tInf);
+        distanceCoefficient = positions[index] + (t - tInf) * velocityCoefficient;
+    }
+    m_offset = m_initialOffset + distanceCoefficient * m_splineDistance;
+    m_velocity = velocityCoefficient * m_splineDistance / m_splineDuration.value();
+    // A glide stops at the end of the page.
+    if (m_offset <= m_lower || m_offset >= m_upper) {
+        m_offset = clampTo(m_offset, m_lower, m_upper);
+        m_velocity = 0;
+    }
+    if (t >= 1)
+        m_velocity = 0;
+    UNUSED_VARIABLE(lastOffset);
+    UNUSED_VARIABLE(lastTime);
+    return m_velocity;
+#endif
 
     double exponentialPart = exp(-decelFriction * m_elapsedTime.value());
     m_offset = m_coef1 + m_coef2 * exponentialPart;
@@ -148,9 +259,55 @@ FloatSize ScrollAnimationKinetic::computeVelocity()
         accumDelta += FloatPoint(scrollEvent.deltaX(), scrollEvent.deltaY());
 
     // FIXME: It's odd that computeVelocity() has the side effect of clearing history.
+#if OS(ANDROID) && USE(SUMMIT)
+    // As Android's VelocityTracker: the finger's speed over its last 100 ms
+    // of movement, not counting the lift (which does not move it); a finger
+    // that rested 40 ms before lifting does not fling.
+    {
+        auto history = std::exchange(m_scrollHistory, { });
+        std::optional<MonotonicTime> lastMove;
+        for (auto& event : history | std::views::reverse) {
+            if (event.deltaX() || event.deltaY()) {
+                lastMove = event.timestamp();
+                break;
+            }
+        }
+        if (!lastMove || last - *lastMove > 40_ms)
+            return { };
+        FloatPoint moved;
+        std::optional<MonotonicTime> firstInWindow;
+        for (auto& event : history) {
+            if (event.timestamp() > *lastMove || *lastMove - event.timestamp() > 100_ms)
+                continue;
+            if (!firstInWindow) {
+                // The first event's movement happened before its time.
+                firstInWindow = event.timestamp();
+                continue;
+            }
+            moved += FloatPoint(event.deltaX(), event.deltaY());
+        }
+        if (!firstInWindow || *lastMove <= *firstInWindow)
+            return { };
+        auto span = (*lastMove - *firstInWindow).value();
+        return FloatSize(moved.x() * -1 / span, moved.y() * -1 / span);
+    }
+#elif PLATFORM(HAIKU)
+    // The movement of the last 150 ms over the time it took. A gesture that
+    // began before then moved all that time, also where no event came: a
+    // slow touchpad scroll sends one every few hundred milliseconds, and its
+    // last step and the gesture's end, 30 ms apart, made a speed ten times
+    // the finger's (a 10 pixel step glided on 70 pixels). A gesture that
+    // began within it (a flick) is measured from its start.
+    const bool beganInHistory = m_scrollHistory[0].phase() == PlatformWheelEventPhase::Began;
+    const Seconds span = beganInHistory ? last - first : std::max(last - first, scrollCaptureThreshold);
+    m_scrollHistory.clear();
+
+    return FloatSize(accumDelta.x() * -1 / span.value(), accumDelta.y() * -1 / span.value());
+#else
     m_scrollHistory.clear();
 
     return FloatSize(accumDelta.x() * -1 / (last - first).value(), accumDelta.y() * -1 / (last - first).value());
+#endif
 }
 
 bool ScrollAnimationKinetic::startAnimatedScrollWithInitialVelocity(const FloatPoint& initialOffset, const FloatSize& velocity, const FloatSize& previousVelocity, bool mayHScroll, bool mayVScroll)

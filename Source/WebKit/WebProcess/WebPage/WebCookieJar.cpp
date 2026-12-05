@@ -98,7 +98,14 @@ static BlockCookies shouldBlockCookies(WebFrame* frame, const URL& firstPartyFor
     if (WebProcess::singleton().thirdPartyCookieBlockingMode() != ThirdPartyCookieBlockingMode::All)
         return BlockCookies::WillDecideInNetworkProcess;
 
+#if USE(SUMMIT)
+    // The network process also keeps a blocked frame's partitioned (CHIPS)
+    // cookies and knows the sites where the user allows cross-site cookies
+    // (Summit #141): it decides.
+    return BlockCookies::WillDecideInNetworkProcess;
+#else
     return BlockCookies::Yes;
+#endif
 }
 
 bool WebCookieJar::isEligibleForCache(WebFrame& frame, const URL& firstPartyForCookies, const URL& resourceURL) const

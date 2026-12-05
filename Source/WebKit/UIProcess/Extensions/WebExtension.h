@@ -29,6 +29,7 @@
 
 #include "APIData.h"
 #include "APIObject.h"
+#include "WebExtensionCommandShortcut.h"
 #include "WebExtensionContentWorldType.h"
 #include "WebExtensionLocalization.h"
 #include "WebExtensionMatchPattern.h"
@@ -56,6 +57,8 @@ OBJC_CLASS WKWebExtension;
 
 namespace WebKit {
 
+class WebExtensionPackageSnapshotHaiku;
+
 class WebExtension : public API::ObjectImpl<API::Object::Type::WebExtension>, public CanMakeWeakPtr<WebExtension> {
     WTF_MAKE_NONCOPYABLE(WebExtension);
 
@@ -75,8 +78,11 @@ public:
 #if PLATFORM(COCOA)
     explicit WebExtension(NSBundle *appExtensionBundle, NSURL *resourceURL, RefPtr<API::Error>&);
     explicit WebExtension(NSDictionary *manifest, Resources&& = { });
-#else
+#elif USE(GLIB) && !USE(SUMMIT_EXTENSIONS)
     explicit WebExtension(GFile *resourcesFile, RefPtr<API::Error>&);
+#elif USE(SUMMIT_EXTENSIONS)
+    explicit WebExtension(const String& resourcePath, RefPtr<API::Error>&);
+    explicit WebExtension(WebExtensionPackageSnapshotHaiku&&, RefPtr<API::Error>&);
 #endif
     explicit WebExtension(const JSON::Value& manifest, Resources&& = { });
 
@@ -148,12 +154,7 @@ public:
     using MatchPatternSet = HashSet<Ref<WebExtensionMatchPattern>>;
 
     // Needs to match UIKeyModifierFlags and NSEventModifierFlags.
-    enum class ModifierFlags : uint32_t {
-        Shift   = 1 << 17,
-        Control = 1 << 18,
-        Option  = 1 << 19,
-        Command = 1 << 20
-    };
+    using ModifierFlags = WebExtensionCommandModifier;
 
     static constexpr OptionSet<ModifierFlags> allModifierFlags()
     {
@@ -187,6 +188,16 @@ public:
 
         Vector<String> scriptPaths;
         Vector<String> styleSheetPaths;
+#if USE(SUMMIT_EXTENSIONS)
+        // userScripts: (URL path, source text) of each script, injected after
+        // scriptPaths.
+        Vector<std::pair<String, String>> scriptSources;
+        // Firefox's cookieStoreId: the stores whose tabs it runs in, one per
+        // line (none: all), and userScripts' worldId. Strings, not a Vector:
+        // hash map values of this struct must stay under 150 bytes.
+        String cookieStoreIdentifiers;
+        String userScriptWorldIdentifier;
+#endif
 
         Vector<String> includeGlobPatternStrings;
         Vector<String> excludeGlobPatternStrings;
@@ -200,6 +211,10 @@ public:
     struct WebAccessibleResourceData {
         MatchPatternSet matchPatterns;
         Vector<String> resourcePathPatterns;
+#if USE(SUMMIT_EXTENSIONS)
+        // Chrome: other extensions that may load the resources, "*" for all.
+        Vector<String> extensionIdentifiers;
+#endif
     };
 
     struct DeclarativeNetRequestRulesetData {
@@ -242,11 +257,21 @@ public:
     NSData *bundleHash() const;
 #endif
 
+#if USE(SUMMIT_EXTENSIONS)
+    const String& nativeResourceFingerprint() const { return m_nativeResourceFingerprint; }
+    const String& nativeVerifiedCRXIdentifier() const { return m_nativeVerifiedCRXIdentifier; }
+#endif
+
 #if PLATFORM(MAC)
     bool validateResourceData(NSURL *, NSData *, NSError **);
 #endif
 
+#if USE(SUMMIT_EXTENSIONS)
+    // requestingExtensionIdentifier: the extension whose page asks, if one does.
+    bool isWebAccessibleResource(const URL& resourceURL, const URL& pageURL, const String& requestingExtensionIdentifier = { });
+#else
     bool isWebAccessibleResource(const URL& resourceURL, const URL& pageURL);
+#endif
 
     bool hasResourceForPath(const String&);
     String resourceMIMETypeForPath(const String&);
@@ -346,6 +371,11 @@ public:
     // Permission patterns requested by the extension in their manifest.
     // These determine which websites the extension can communicate with.
     const MatchPatternSet& externallyConnectableMatchPatterns() LIFETIME_BOUND;
+#if USE(SUMMIT_EXTENSIONS)
+    // Whether another extension may message this one: any extension without
+    // externally_connectable, else one named in its ids ("*" for all).
+    bool acceptsExternalMessagesFrom(const String& extensionIdentifier);
+#endif
 
     // Combined pattern set that includes permission patterns and injected content patterns from the manifest.
     MatchPatternSet allRequestedMatchPatterns();
@@ -411,10 +441,20 @@ private:
     PermissionsSet m_optionalPermissions;
 
     MatchPatternSet m_externallyConnectableMatchPatterns;
+#if USE(SUMMIT_EXTENSIONS)
+    std::optional<Vector<String>> m_externallyConnectableIdentifiers;
+#endif
 
 #if PLATFORM(COCOA)
     const RetainPtr<NSBundle> m_bundle;
     mutable RetainPtr<SecStaticCodeRef> m_bundleStaticCode;
+#endif
+
+#if USE(SUMMIT_EXTENSIONS)
+    void initializeNativeResourceSnapshot();
+    void initializeNativeResourceSnapshot(WebExtensionPackageSnapshotHaiku&&, RefPtr<API::Error>&);
+    String m_nativeResourceFingerprint;
+    String m_nativeVerifiedCRXIdentifier;
 #endif
 
     URL m_resourceBaseURL;

@@ -98,6 +98,11 @@ public:
 
     void increaseNoiseInjectionMultiplier(float amount = 0.001) { m_noiseInjectionMultiplier += amount; }
     float noiseInjectionMultiplier() const { return m_noiseInjectionMultiplier; }
+#if USE(SUMMIT)
+    // Fingerprinting protection's salt (Summit #322), from the context that
+    // renders into the buffer.
+    void setNoiseInjectionSalt(std::optional<uint64_t> salt) { m_noiseInjectionSalt = salt; }
+#endif
 
 private:
     AudioBuffer(unsigned numberOfChannels, size_t length, float sampleRate, LegacyPreventDetaching = LegacyPreventDetaching::No);
@@ -121,6 +126,9 @@ private:
     bool m_isDetachable { true };
     mutable Lock m_channelsLock;
     float m_noiseInjectionMultiplier { 0 };
+#if USE(SUMMIT)
+    std::optional<uint64_t> m_noiseInjectionSalt;
+#endif
 };
 
 NODELETE WebCoreOpaqueRoot root(AudioBuffer*);

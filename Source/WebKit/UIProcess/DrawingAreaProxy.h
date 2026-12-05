@@ -51,6 +51,7 @@ class MachSendRight;
 #endif
 
 namespace WebCore {
+class ShareableBitmapHandle;
 enum class DelegatedScrollingMode : uint8_t;
 using FramesPerSecond = unsigned;
 using PlatformDisplayID = uint32_t;
@@ -172,6 +173,10 @@ private:
     // FIXME: These should be pure virtual.
     virtual void enterAcceleratedCompositingMode(uint64_t /* backingStoreStateID */, const LayerTreeContext&) { }
     virtual void updateAcceleratedCompositingMode(uint64_t /* backingStoreStateID */, const LayerTreeContext&) { }
+#endif
+
+#if PLATFORM(HAIKU)
+    virtual void updateBitmapHaiku(uint64_t, uint64_t, const WebCore::IntSize&, float, WebCore::ShareableBitmapHandle&&) { }
 #endif
 
 #if !USE(ACCELERATED_SURFACE) && (USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER))

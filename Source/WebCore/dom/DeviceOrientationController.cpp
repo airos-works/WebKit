@@ -82,6 +82,13 @@ RefPtr<Event> DeviceOrientationController::getLastEvent()
 
 #endif // PLATFORM(IOS_FAMILY)
 
+#if !PLATFORM(IOS_FAMILY)
+void DeviceOrientationController::provideTo(Page& page, DeviceOrientationClient& client)
+{
+    Supplement<Page>::provideTo(&page, supplementName(), makeUnique<DeviceOrientationController>(client));
+}
+#endif
+
 DeviceOrientationController* DeviceOrientationController::from(Page* page)
 {
     return downcast<DeviceOrientationController>(Supplement<Page>::from(page, supplementName()));

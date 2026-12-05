@@ -63,6 +63,11 @@ public:
     SkiaRecordingData endRecording();
 
     void replayStateOnCanvas(SkCanvas&) const;
+#if USE(SUMMIT)
+    // Whether the recording since the last call drew GPU images of this
+    // thread's context (summit#307).
+    bool takeRecordedTextureImages() { return std::exchange(m_recordedTextureImages, false); }
+#endif
 
     void setLineCap(LineCap) final;
     void setLineDash(const DashArray&, float) final;
@@ -131,6 +136,10 @@ private:
     };
 
     bool makeGLContextCurrentIfNeeded() const;
+#if USE(TEXTURE_MAPPER)
+    void trackAcceleratedRenderingFenceIfNeeded(const sk_sp<SkImage>&, GrDirectContext*);
+    void trackAcceleratedRenderingFenceIfNeeded(const Pattern&);
+#endif
     sk_sp<SkImage> imageForCurrentThread(const sk_sp<SkImage>&) const;
 
     void setupFillSource(SkPaint&);
@@ -141,10 +150,22 @@ private:
 
     enum class ShadowStyle : uint8_t { Outset, Inset };
     sk_sp<SkImageFilter> createDropShadowFilterIfNeeded(ShadowStyle) const;
-    bool drawOutsetShadow(SkPaint&, NOESCAPE const Function<void(const SkPaint&)>&);
+    // What a shadow is cast by. A shape filled or stroked with one colour
+    // (rectangles, paths, rounded rectangles, text) casts its coverage, which a
+    // blur mask filter draws directly: Skia has analytic blurs for rectangles
+    // and rounded rectangles and needs no offscreen layer for any shape. Other
+    // content (images, gradients, patterns) goes through a drop shadow filter.
+    enum class ShadowSource : uint8_t { Content, SolidShape };
+    bool drawOutsetShadow(SkPaint&, NOESCAPE const Function<void(const SkPaint&)>&, ShadowSource = ShadowSource::Content);
+    std::optional<bool> drawOutsetShadowWithMaskFilter(const SkPaint&, NOESCAPE const Function<void(const SkPaint&)>&);
 
     void pushSkiaState();
     void popSkiaState();
+
+    // Summit (#285): fill and stroke paints for a solid color, reused while the state they
+    // are built from is unchanged. Patterns and gradients are built per draw as before.
+    SkPaint fillPaintForCurrentState();
+    SkPaint strokePaintForCurrentState();
 
     void drawSkiaRect(const SkRect&, SkPaint&);
     void drawSkiaPath(const SkPath&, SkPaint&);
@@ -189,6 +210,11 @@ private:
 
     void recordClipIfNeeded(ClipRecord&&);
 
+#if USE(SUMMIT)
+    // A canvas recording drew a GPU image of this thread's context: the canvas
+    // raster thread (summit#307) must wait for this context's drawing of it.
+    mutable bool m_recordedTextureImages { false };
+#endif
     SkCanvas& m_canvas;
     ContextMode m_contextMode { ContextMode::PaintingMode };
     RenderingMode m_renderingMode { RenderingMode::Accelerated };
@@ -196,7 +222,27 @@ private:
     CompletionHandler<void()> m_destroyNotify;
     SkiaState m_skiaState;
     Vector<SkiaState, 1> m_skiaStateStack;
+
+    struct SolidPaintCache {
+        SkPaint paint;
+        Color color;
+        float alpha { 0 };
+        SkBlendMode blendMode { SkBlendMode::kSrcOver };
+        bool antialias { false };
+        bool valid { false };
+        // Stroke only.
+        SkScalar width { 0 };
+        SkScalar miter { 0 };
+        SkPaint::Cap cap { SkPaint::kButt_Cap };
+        SkPaint::Join join { SkPaint::kMiter_Join };
+        sk_sp<SkPathEffect> dash;
+    };
+    SolidPaintCache m_solidFillPaint;
+    SolidPaintCache m_solidStrokePaint;
     sk_sp<GrContextThreadSafeProxy> m_threadSafeGrContext;
+#if USE(TEXTURE_MAPPER)
+    SkiaImageToFenceMap m_imageToFenceMap;
+#endif
     bool m_enableStateReplayTracking : 1 { false };
     std::unique_ptr<SkiaImageAtlasLayoutBuilder> m_atlasLayoutBuilder;
     const ColorSpace m_colorSpace;

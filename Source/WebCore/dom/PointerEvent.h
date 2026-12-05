@@ -58,11 +58,12 @@ public:
         double height { 1 };
         float pressure { 0 };
         float tangentialPressure { 0 };
-        long tiltX { 0 };
-        long tiltY { 0 };
+        std::optional<long> tiltX;
+        std::optional<long> tiltY;
         long twist { 0 };
-        double altitudeAngle { piOverTwoDouble };
-        double azimuthAngle { 0 };
+        std::optional<double> altitudeAngle;
+        std::optional<double> azimuthAngle;
+        int32_t persistentDeviceId { 0 };
         String pointerType { mousePointerEventType() };
         bool isPrimary { false };
         Vector<Ref<PointerEvent>> coalescedEvents;
@@ -121,6 +122,7 @@ public:
     long twist() const { return m_twist; }
     double altitudeAngle() const { return m_altitudeAngle; }
     double azimuthAngle() const { return m_azimuthAngle; }
+    int32_t persistentDeviceId() const { return m_persistentDeviceId; }
     String pointerType() const { return m_pointerType; }
     bool isPrimary() const { return m_isPrimary; }
     bool fractionalCoordinatesAllowed() const { return m_fractionalCoordinatesAllowed; }
@@ -213,6 +215,7 @@ private:
     long m_twist { 0 };
     double m_altitudeAngle { piOverTwoDouble };
     double m_azimuthAngle { 0 };
+    int32_t m_persistentDeviceId { 0 };
     String m_pointerType { mousePointerEventType() };
     bool m_isPrimary { false };
     bool m_fractionalCoordinatesAllowed { true };

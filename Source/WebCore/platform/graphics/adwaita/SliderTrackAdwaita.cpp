@@ -28,6 +28,10 @@
 #include "config.h"
 #include "SliderTrackAdwaita.h"
 
+#if PLATFORM(HAIKU) && USE(SKIA)
+#include "ControlLookHaiku.h"
+#endif
+
 #include "GraphicsContextStateSaver.h"
 
 #if USE(THEME_ADWAITA)
@@ -40,9 +44,19 @@ SliderTrackAdwaita::SliderTrackAdwaita(ControlPart& part, ControlFactoryAdwaita&
 {
 }
 
-void SliderTrackAdwaita::draw(GraphicsContext& graphicsContext, const FloatRoundedRect& borderRect, float /*deviceScaleFactor*/, const ControlStyle& style)
+void SliderTrackAdwaita::draw(GraphicsContext& graphicsContext, const FloatRoundedRect& borderRect, float deviceScaleFactor, const ControlStyle& style)
 {
     Ref sliderTrackPart = owningSliderTrackPart();
+#if PLATFORM(HAIKU) && USE(SKIA)
+    // As BSlider's bar (#114); the tick marks of a datalist as Adwaita's.
+    if (paintControlLookHaiku(graphicsContext, sliderTrackPart->type() == StyleAppearance::SliderHorizontal ? ControlLookPartHaiku::SliderTrackHorizontal
+        : ControlLookPartHaiku::SliderTrackVertical, borderRect.rect(), deviceScaleFactor, style, sliderTrackPart->thumbPosition())) {
+        sliderTrackPart->drawTicks(graphicsContext, borderRect.rect(), style);
+        return;
+    }
+#else
+    UNUSED_PARAM(deviceScaleFactor);
+#endif
     GraphicsContextStateSaver stateSaver(graphicsContext);
 
     FloatRect rect = borderRect.rect();

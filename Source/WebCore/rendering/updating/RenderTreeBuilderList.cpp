@@ -67,6 +67,23 @@ NODELETE static void adjustStyleForInlineMarker(Style::ComputedStyle& markerStyl
     markerStyle.setDisplay(Style::DisplayType::InlineFlow);
 }
 
+#if USE(SUMMIT)
+// An inline marker's margins are never the author's (::marker takes none): the
+// list item writes them into the marker's style once its content is known
+// (setListMarkerInlineMargins() in RenderListItem::updateMarkerContent()). A
+// marker style made afresh has none, so setting it changed the margins and laid
+// the marker out, with its list item and every ancestor up to a layout
+// boundary, whenever anything in the list item was restyled. A spinner in an
+// item of ChatGPT's task list did that in every frame of the shimmer beside it:
+// the whole conversation column was laid out and what follows the list painted
+// again, 60 times a second. The margins are kept until the content says otherwise.
+static void keepListMarkerInlineMargins(Style::ComputedStyle& newStyle, const Style::ComputedStyle& currentStyle)
+{
+    auto margins = currentStyle.marginBox();
+    newStyle.setMarginBox(WTF::move(margins));
+}
+#endif
+
 // css-lists-3 §3.3 generates the marker contents "exactly as for ::before". An outside marker is an anonymous
 // inline-block holding them, which the list item keeps out of its in-flow layout and places against its first
 // formatted line.
@@ -133,6 +150,9 @@ void RenderTreeBuilder::List::updateItemMarker(RenderListItem& listItemRenderer)
         if (shouldBuildInlineMarker && !contentChanged) {
             CheckedRef inlineMarkerRenderer = *inlineMarker;
             adjustStyleForInlineMarker(newStyle);
+#if USE(SUMMIT)
+            keepListMarkerInlineMargins(newStyle, protect(inlineMarkerRenderer->style()));
+#endif
             inlineMarkerRenderer->setStyle(WTF::move(newStyle));
             RenderTreeUpdater::GeneratedContent::updateStyleForContentRenderers(inlineMarkerRenderer, protect(inlineMarkerRenderer->style()));
             m_builder.addListItemNeedingMarkerUpdate(listItemRenderer);

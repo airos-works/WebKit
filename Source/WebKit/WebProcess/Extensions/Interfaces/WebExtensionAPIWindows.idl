@@ -79,28 +79,35 @@ dictionary WebExtensionWindowUpdateInfo {
 [
     Conditional=WK_WEB_EXTENSIONS,
     MainWorldOnly,
+    UseCPPAPI,
     ReturnsPromiseWhenCallbackIsOmitted,
 ] interface WebExtensionAPIWindows {
 
-    [RaisesException, Dynamic, ImplementedAs=createWindow] void create([Optional, NSDictionary] any info, [Optional, CallbackHandler] function callback);
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumWindowType] readonly attribute any WindowType;
+    [Platform=SUMMIT, ImplementedAs=enumWindowState] readonly attribute any WindowState;
+    [Platform=SUMMIT, ImplementedAs=enumCreateType] readonly attribute any CreateType;
 
-    [RaisesException, NeedsPageIdentifier] void get(double windowID, [Optional, NSDictionary] any properties, [Optional, CallbackHandler] function callback);
-    [RaisesException, NeedsPageIdentifier] void getCurrent([Optional, NSDictionary] any info, [Optional, CallbackHandler] function callback);
-    [RaisesException] void getLastFocused([Optional, NSDictionary] any info, [Optional, CallbackHandler] function callback);
-    [RaisesException] void getAll([Optional, NSDictionary] any info, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, Dynamic, ImplementedAs=createWindow] void create([Optional, JSONValue] any info, [Optional, CallbackHandler] function callback);
 
-    [RaisesException, Dynamic] void update(double windowID, [NSDictionary] any properties, [Optional, CallbackHandler] function callback);
-    [RaisesException, Dynamic] void remove(double windowID, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier] void get(double windowID, [Optional, JSONValue] any properties, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier] void getCurrent([Optional, JSONValue] any info, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getLastFocused([Optional, JSONValue] any info, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getAll([Optional, JSONValue] any info, [Optional, CallbackHandler] function callback);
+
+    [RaisesStringException, Dynamic] void update(double windowID, [JSONValue] any properties, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, Dynamic] void remove(double windowID, [Optional, CallbackHandler] function callback);
 
     [ImplementedAs=windowIdentifierNone] readonly attribute double WINDOW_ID_NONE;
     [ImplementedAs=windowIdentifierCurrent] readonly attribute double WINDOW_ID_CURRENT;
 
-    [ImplementedAs=createType] readonly attribute any CreateType;
-    [ImplementedAs=windowState] readonly attribute any WindowState;
-    [ImplementedAs=windowType] readonly attribute any WindowType;
+    [Platform=COCOA, ImplementedAs=createType] readonly attribute any CreateType;
+    [Platform=COCOA, ImplementedAs=windowState] readonly attribute any WindowState;
+    [Platform=COCOA, ImplementedAs=windowType] readonly attribute any WindowType;
 
     readonly attribute WebExtensionAPIWindowsEvent onCreated;
     readonly attribute WebExtensionAPIWindowsEvent onRemoved;
     readonly attribute WebExtensionAPIWindowsEvent onFocusChanged;
+    [Platform=SUMMIT] readonly attribute WebExtensionAPIWindowsEvent onBoundsChanged;
 
 };

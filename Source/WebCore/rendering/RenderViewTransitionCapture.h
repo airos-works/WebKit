@@ -65,6 +65,19 @@ public:
 
     bool isRootElementCapture() const { return m_isRootElementCapture; }
 
+#if USE(SUMMIT)
+    // ::view-transition-new(root) shows the page's own layers, clipped to the
+    // snapshot containing block by its descendant clipping layer
+    // (RenderLayerCompositor::clipsCompositingDescendants), instead of a new
+    // snapshot each frame.
+    bool hostsClippedRootLayersHaiku() const { return m_hostsClippedRootLayersHaiku; }
+    // Where the whole old snapshot image goes, in the coordinates of
+    // captureLocalOverflowRect(): the image is the overflow rect's enclosing
+    // CSS-pixel rect, wider than the overflow rect when that is enclosed to
+    // half pixels at 2x (#195).
+    FloatRect snapshotImageRectHaiku() const;
+#endif
+
     NODELETE RefPtr<ImageBuffer> image();
     RefPtr<NativeImage> displayOnlyImage() const;
 
@@ -95,6 +108,9 @@ private:
     // Scale factor between the intrinsic size and the replaced content rect size.
     FloatSize m_scale;
     bool m_isRootElementCapture;
+#if USE(SUMMIT)
+    bool m_hostsClippedRootLayersHaiku { false };
+#endif
 };
 
 } // namespace WebCore

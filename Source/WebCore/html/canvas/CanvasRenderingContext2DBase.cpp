@@ -32,6 +32,10 @@
 
 #include "config.h"
 #include "CanvasRenderingContext2DBase.h"
+#if ENABLE(CANVAS_HIT_REGIONS)
+#include "PathSkia.h"
+#include <skia/pathops/SkPathOps.h>
+#endif
 
 #include "ApplyImageDevicePixelRatio.h"
 #include "BitmapImage.h"
@@ -371,6 +375,9 @@ void CanvasRenderingContext2DBase::didUpdateCanvasSizeProperties(bool sizeChange
     for (size_t i = 0; i < restoreCount; ++i)
         restore();
     m_stateStack.first() = State();
+#if ENABLE(CANVAS_HIT_REGIONS)
+    didResetHitRegions();
+#endif
     m_path.clear();
     m_hasInvertibleTransform = state().transformInverse.has_value();
     m_bufferNativeImage = nullptr;
@@ -1572,8 +1579,77 @@ void CanvasRenderingContext2DBase::clipInternal(const Path& path, CanvasFillRule
         return;
 
     realizeSaves();
+#if ENABLE(CANVAS_HIT_REGIONS)
+    if (is2d())
+        modifiableState().hitRegionClip = CanvasHitRegionClip::create(path, state().transform, windingRule, state().hitRegionClip.copyRef(), canvasBase().size());
+#endif
     c->clipPath(path, toWindRule(windingRule));
 }
+
+#if ENABLE(CANVAS_HIT_REGIONS)
+WTF_MAKE_TZONE_ALLOCATED_IMPL(CanvasHitRegionClip);
+
+static std::optional<Path> intersectHitRegionPath(const Path& source, const AffineTransform& transform, CanvasFillRule rule, const Path* clippingPath, const IntSize& size)
+{
+    Path mapped = source;
+    mapped.transform(transform);
+    SkPath filled = *mapped.platformPath();
+    filled.setFillType(rule == CanvasFillRule::Evenodd ? SkPathFillType::kEvenOdd : SkPathFillType::kWinding);
+    SkPath clip = clippingPath ? *clippingPath->platformPath() : SkPath::Rect(SkRect::MakeWH(size.width(), size.height()));
+    SkRect first, second;
+    if (filled.isRect(&first) && clip.isRect(&second)) {
+        if (!first.intersect(second))
+            return Path { };
+        return Path { PathSkia::create(SkPath::Rect(first)) };
+    }
+    auto result = Op(filled, clip, kIntersect_SkPathOp);
+    if (!result)
+        return std::nullopt;
+    return Path { PathSkia::create(WTF::move(*result)) };
+}
+
+Ref<CanvasHitRegionClip> CanvasHitRegionClip::create(const Path& path, const AffineTransform& transform, CanvasFillRule rule, RefPtr<CanvasHitRegionClip>&& previous, const IntSize& size)
+{
+    return adoptRef(*new CanvasHitRegionClip(path, transform, rule, WTF::move(previous), size));
+}
+
+CanvasHitRegionClip::CanvasHitRegionClip(const Path& path, const AffineTransform& transform, CanvasFillRule rule, RefPtr<CanvasHitRegionClip>&& previous, const IntSize& size)
+    : m_path(path)
+    , m_transform(transform)
+    , m_previous(WTF::move(previous))
+    , m_rule(rule)
+{
+    // Bound both retained geometry and recursive resolution for code that
+    // keeps clipping without save/restore or ever using a hit region.
+    static constexpr unsigned maximumDeferredClips = 16;
+    if (m_previous) {
+        if (m_previous->m_depth >= maximumDeferredClips)
+            m_previous->resolvedPath(size);
+        m_depth = m_previous->m_depth + 1;
+    }
+}
+
+const Path& CanvasHitRegionClip::resolvedPath(const IntSize& size)
+{
+    if (!m_resolved) {
+        const Path* previousPath = m_previous ? &m_previous->resolvedPath(size) : nullptr;
+        m_path = intersectHitRegionPath(m_path, m_transform, m_rule, previousPath, size).value_or(Path { });
+        m_previous = nullptr;
+        m_depth = 1;
+        m_resolved = true;
+    }
+    return m_path;
+}
+
+std::optional<Path> CanvasRenderingContext2DBase::clippedHitRegionPath(const Path& source, CanvasFillRule rule) const
+{
+    if (!hasInvertibleTransform())
+        return std::nullopt;
+    auto size = canvasBase().size();
+    const Path* clip = state().hitRegionClip ? &state().hitRegionClip->resolvedPath(size) : nullptr;
+    return intersectHitRegionPath(source, state().transform, rule, clip, size);
+}
+#endif
 
 void CanvasRenderingContext2DBase::beginCompositeLayer()
 {
@@ -1684,6 +1760,14 @@ void CanvasRenderingContext2DBase::clearRect(double x, double y, double width, d
         }
         context->setCompositeOperation(CompositeOperator::SourceOver);
     }
+#if ENABLE(CANVAS_HIT_REGIONS)
+    if (is2d() && hasHitRegions()) {
+        Path cleared;
+        cleared.addRect(rect);
+        if (auto pixels = clippedHitRegionPath(cleared))
+            didClearHitRegionPixels(*pixels);
+    }
+#endif
     context->clearRect(rect);
     if (saved)
         context->restore();
@@ -3081,10 +3165,30 @@ void CanvasRenderingContext2DBase::willUpdateContents(GraphicsContext& context, 
         if (context.shouldAntialias())
             dirtyRect.inflate(1);
 #if USE(COORDINATED_GRAPHICS)
+#if USE(SUMMIT)
+        static bool coalesceCanvasDamage = [] {
+            const char* value = std::getenv("SUMMIT_CANVAS_DAMAGE_COALESCING");
+            return !value || std::strcmp(value, "0");
+        }();
+        if (coalesceCanvasDamage && is<HTMLCanvasElement>(canvasBase())) {
+            // A frame ends when the canvas is prepared for display, which also
+            // clears this flag; only HTMLCanvasElement::paint() cleared the
+            // rectangle, and a composited canvas is not painted that way. After
+            // one full-canvas clearRect() every later draw was "contained", so
+            // the canvas was not queued for display again for seconds while its
+            // recording grew (xbitlabs.com's FPS test: frozen, then a 700 ms
+            // replay of 120 frames).
+            if (!isInPreparationForDisplayOrFlush())
+                m_dirtyRect = { };
+            else if (m_dirtyRect.contains(dirtyRect))
+                return;
+            m_dirtyRect.unite(dirtyRect);
+        } else
+#endif
         // In COORDINATED_GRAPHICS graphics layer is tiled and tiling logic handles dirty rects
         // internally and thus no unification of rects is needed here because that causes
         // unnecessary invalidation of tiles which are actually not dirty
-        m_dirtyRect = dirtyRect;
+            m_dirtyRect = dirtyRect;
 #else
         m_dirtyRect.unite(dirtyRect);
 #endif
@@ -3774,6 +3878,19 @@ Ref<TextMetrics> CanvasRenderingContext2DBase::measureTextInternal(const TextRun
 
     metrics->setActualBoundingBoxLeft(glyphOverflow.left - offset.x());
     metrics->setActualBoundingBoxRight(fontWidth + glyphOverflow.right + offset.x());
+
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #322): text widths and glyph boxes
+    // a few hundred-thousandths off, by the page's salt (as Brave does).
+    if (auto salt = canvasBase().noiseInjectionSalt()) {
+        float factor = CanvasNoiseInjection::measurementNoiseFactor(*salt);
+        metrics->setWidth(metrics->width() * factor);
+        metrics->setActualBoundingBoxLeft(metrics->actualBoundingBoxLeft() * factor);
+        metrics->setActualBoundingBoxRight(metrics->actualBoundingBoxRight() * factor);
+        metrics->setActualBoundingBoxAscent(metrics->actualBoundingBoxAscent() * factor);
+        metrics->setActualBoundingBoxDescent(metrics->actualBoundingBoxDescent() * factor);
+    }
+#endif
 
     return metrics;
 }

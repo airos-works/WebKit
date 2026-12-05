@@ -6,6 +6,8 @@ list(APPEND WTF_SOURCES
     haiku/FileSystemHaiku.cpp
     haiku/LanguageHaiku.cpp
     haiku/MemoryFootprintHaiku.cpp
+    haiku/RunLoopHaiku.cpp
+    haiku/TimeZoneHaiku.cpp
 
     posix/CPUTimePOSIX.cpp
     posix/FileHandlePOSIX.cpp
@@ -24,6 +26,10 @@ list(APPEND WTF_SOURCES
 )
 
 list(APPEND WTF_PUBLIC_HEADERS
+    haiku/CurrentProcessMemoryStatus.h
+    haiku/ProcessPriorityHaiku.h
+    haiku/RunLoopHaiku.h
+
     unix/UnixFileDescriptor.h
 )
 
@@ -38,4 +44,3 @@ list(APPEND WTF_INCLUDE_DIRECTORIES
 )
 
 add_definitions(-D_DEFAULT_SOURCE)
-

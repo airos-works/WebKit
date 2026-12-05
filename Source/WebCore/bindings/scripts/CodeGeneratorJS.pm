@@ -7546,7 +7546,7 @@ sub GenerateCallbackImplementationOperationBody
         $callbackInvocation = "m_data->invokeCallback(thisValue, args, JSCallbackData::CallbackType::Function, Identifier(), returnedException)";
     } else {
         my $callbackType = @{$operations} > 1 ? "Object" : "FunctionOrObject";
-        $callbackInvocation = "m_data->invokeCallback(thisValue, args, JSCallbackData::CallbackType::${callbackType}, Identifier::fromString(vm, \"${functionName}\"_s), returnedException)";
+        $callbackInvocation = "m_data->invokeCallback(thisValue, args, JSCallbackData::CallbackType::${callbackType}, \"${functionName}\"_s, returnedException)";
     }
 
     if ($operation->type->name eq "undefined") {

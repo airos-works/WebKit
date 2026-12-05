@@ -42,6 +42,20 @@ public:
     virtual void paintToTextureMapper(TextureMapper&, const FloatRect&, const TransformationMatrix& modelViewMatrix = TransformationMatrix(), float opacity = 1.0) = 0;
 
     WEBCORE_EXPORT virtual void drawBorder(TextureMapper&, const Color&, float borderWidth, const FloatRect&, const TransformationMatrix&);
+#if USE(SUMMIT)
+    // Whether paintToTextureMapper() covers its whole target rectangle with
+    // opaque pixels (TextureMapperLayer's occlusion). It may prepare what it
+    // paints, such as an upload painting would make anyway.
+    virtual bool coversTargetOpaquelyHaiku() { return false; }
+    // Uploads what paintToTextureMapper() would upload, before a composition
+    // starts drawing (TextureMapperLayer::prepareContentsHaiku()).
+    virtual void prepareForPaintingHaiku() { }
+    // Whether what paintToTextureMapper() draws never changes.
+    virtual bool isImmutableHaiku() const { return false; }
+    // Compositor thread, for a hidden page: gives back a texture that what
+    // is painted was uploaded to and that painting would upload again.
+    virtual void releaseUploadedTextureHaiku() { }
+#endif
 
     void setClient(TextureMapperPlatformLayer::Client* client) { m_client = client; }
 

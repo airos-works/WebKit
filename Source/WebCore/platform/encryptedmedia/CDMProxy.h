@@ -253,6 +253,9 @@ public:
     void abortWaitingForKey() const;
 
 protected:
+    // Copy under the key-store lock: session updates and closure may run
+    // concurrently with a native decoder. Never expose mutable key handles.
+    std::optional<KeyHandleValueVariant> keyValueIfAvailable(const KeyIDType&) const;
     RefPtr<KeyHandle> keyHandle(const KeyIDType&) const;
     bool isKeyAvailable(const KeyIDType&) const;
     bool isKeyAvailableUnlocked(const KeyIDType&) const WTF_REQUIRES_LOCK(m_keysLock);

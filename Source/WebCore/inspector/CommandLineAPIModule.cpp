@@ -63,6 +63,13 @@ JSValue CommandLineAPIModule::host(InjectedScriptManager* injectedScriptManager,
     // CommandLineAPIModule should only ever be used by a WebInjectedScriptManager.
     auto* pageInjectedScriptManager = downcast<WebInjectedScriptManager>(injectedScriptManager);
     RefPtr commandLineAPIHost = pageInjectedScriptManager->commandLineAPIHost();
+#if USE(SUMMIT)
+    // No inspector client (a message for a page whose frontend has not
+    // connected, after its web process was restarted): no command line API
+    // rather than a null host.
+    if (!commandLineAPIHost)
+        return JSC::jsUndefined();
+#endif
     ASSERT(commandLineAPIHost);
 
     JSDOMGlobalObject* globalObject = downcast<JSDOMGlobalObject>(lexicalGlobalObject);

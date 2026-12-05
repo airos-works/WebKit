@@ -1,0 +1,15 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPIIdle {
+
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumIdleState] readonly attribute any IdleState;
+    [RaisesStringException] void queryState(double detectionIntervalInSeconds, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void setDetectionInterval(double intervalInSeconds);
+    readonly attribute WebExtensionAPIEvent onStateChanged;
+};

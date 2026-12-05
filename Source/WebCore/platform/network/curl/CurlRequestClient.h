@@ -44,6 +44,10 @@ public:
     virtual void curlDidReceiveData(CurlRequest&, Ref<SharedBuffer>&&) = 0;
     virtual void curlDidComplete(CurlRequest&, NetworkLoadMetrics&&) = 0;
     virtual void curlDidFailWithError(CurlRequest&, ResourceError&&, CertificateInfo&&) = 0;
+#if PLATFORM(HAIKU)
+    // A 1xx response before the final one: 103 Early Hints (#214).
+    virtual void curlDidReceiveInformationalResponse(CurlRequest&, CurlResponse&&) { }
+#endif
 };
 
 } // namespace WebCore

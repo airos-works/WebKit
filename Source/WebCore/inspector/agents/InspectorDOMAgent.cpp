@@ -264,6 +264,13 @@ void InspectorDOMAgent::didCreateFrontendAndBackend()
 
 void InspectorDOMAgent::willDestroyFrontendAndBackend(Inspector::DisconnectReason)
 {
+#if USE(SUMMIT)
+    // Haiku has no assistive technology to keep it on for: accessibility the
+    // inspector turned on costs every page of the process time on each
+    // change, so it goes when the tools do (in this process only).
+    if (std::exchange(m_enabledAccessibility, false))
+        AXObjectCache::disableAccessibilityForTesting();
+#endif
     m_history.reset();
     m_domEditor.reset();
     m_nodeToFocus = nullptr;
@@ -2159,6 +2166,11 @@ void InspectorDOMAgent::processAccessibilityChildren(AXCoreObject& axObject, JSO
 
 Ref<Inspector::Protocol::DOM::AccessibilityProperties> InspectorDOMAgent::buildObjectForAccessibilityProperties(Node& node)
 {
+#if USE(SUMMIT)
+    // On only while asked for: switched off again when this session ends.
+    if (!AXObjectCache::accessibilityEnabled())
+        m_enabledAccessibility = true;
+#endif
     WebCore::AXObjectCache::enableAccessibility();
 
     RefPtr<Node> activeDescendantNode;

@@ -80,14 +80,28 @@ size_t timeToSampleFrame(double time, double sampleRate, SampleFrameRounding rou
 
 void applyNoise(std::span<float> values, float standardDeviation)
 {
+#if USE(SUMMIT)
+    applyNoise(values, standardDeviation, std::nullopt);
+}
+
+void applyNoise(std::span<float> values, float standardDeviation, std::optional<uint64_t> salt)
+{
+    std::random_device device;
+    std::mt19937 generator(salt ? static_cast<std::mt19937::result_type>(*salt ^ (*salt >> 32)) : device());
+#else
     std::random_device device;
     std::mt19937 generator(device());
+#endif
     std::normal_distribution<float> distribution(1, standardDeviation);
 
     constexpr auto maximumTableSize = 2048;
     constexpr auto minimumTableSize = 1024;
 
+#if USE(SUMMIT)
+    size_t unusedCellCount = (salt ? static_cast<uint32_t>(*salt >> 17) : weakRandomNumber<uint32_t>()) % (maximumTableSize - minimumTableSize);
+#else
     size_t unusedCellCount = weakRandomNumber<uint32_t>() % (maximumTableSize - minimumTableSize);
+#endif
     size_t tableSize = maximumTableSize - unusedCellCount;
 
     // Avoid heap allocations on the rendering thread.

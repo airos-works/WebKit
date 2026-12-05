@@ -29,6 +29,9 @@
 #if USE(SKIA)
 #include "FontRenderOptions.h"
 #include "GLContext.h"
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
 
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkColorSpace.h>
@@ -41,6 +44,9 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 
 #if USE(LIBEPOXY)
 #include <epoxy/egl.h>
+#if USE(SUMMIT)
+#include <epoxy/gl.h>
+#endif
 #include <skia/gpu/ganesh/gl/epoxy/GrGLMakeEpoxyEGLInterface.h>
 #else
 #include <EGL/egl.h>
@@ -54,6 +60,11 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 #include <wtf/RAMSize.h>
 #include <wtf/ThreadSafeWeakPtr.h>
 #include <wtf/text/StringToIntegerConversion.h>
+
+#if PLATFORM(HAIKU)
+#include <OS.h>
+#include <locale.h>
+#endif
 
 #if USE(LIBDRM)
 #include <fcntl.h>
@@ -94,6 +105,31 @@ static sk_sp<const GrGLInterface> skiaGLInterface()
 }
 
 static thread_local RefPtr<SkiaGLContext> s_skiaGLContext;
+
+#if PLATFORM(HAIKU)
+// Haiku runs a thread's C++ thread_local destructors from a pthread key
+// destructor: after the thread's on_exit_thread() hooks (where libroot frees
+// the thread's locale state) and in no set order with EGL's thread state.
+// A Skia GL context released that late calls GL on a half torn-down thread;
+// idle SkiaGPUWorker threads that time out crashed in libepoxy and in
+// libroot's locale lookup. Release it from an on_exit_thread() hook instead.
+// Hooks run newest first: touch the locale first, so libroot's own hook is
+// registered before this one and runs after it.
+static void releaseSkiaGLContextAtThreadExitHaiku(void*)
+{
+    s_skiaGLContext = nullptr;
+}
+
+static void releaseSkiaGLContextBeforeThreadTeardownHaiku()
+{
+    static thread_local bool registered;
+    if (registered)
+        return;
+    registered = true;
+    uselocale(static_cast<locale_t>(0));
+    on_exit_thread(releaseSkiaGLContextAtThreadExitHaiku, nullptr);
+}
+#endif
 
 #if USE(LIBDRM)
 static inline bool isNewIntelDevice()
@@ -280,8 +316,13 @@ public:
         // terminates the display. Once it is terminated, drop the Skia resources without calling into GL.
         RefPtr display = glContext->display();
         bool didRelease = display && display->runIfNotTerminated([&](EGLDisplay) {
-            glContext->makeContextCurrent();
-            grContext->releaseResourcesAndAbandonContext();
+            // A live display does not guarantee that this context can bind.
+            // Releasing GPU resources after a failed bind may call GL with
+            // no current context (or with a different context on this thread).
+            if (glContext->makeContextCurrent())
+                grContext->releaseResourcesAndAbandonContext();
+            else
+                grContext->abandonContext();
             grContext = nullptr;
         });
         if (!didRelease)
@@ -317,6 +358,10 @@ public:
             return;
 
         GLContext::ScopedGLContextCurrent scopedCurrent(*m_skiaGLContext);
+        if (!m_skiaGLContext->makeContextCurrent()) {
+            m_skiaGrContext->abandonContext();
+            return;
+        }
         switch (critical) {
         case Critical::No:
             m_skiaGrContext->purgeUnlockedResources(GrPurgeResourceOptions::kScratchResourcesOnly);
@@ -369,10 +414,79 @@ private:
 
 GLContext* PlatformDisplay::skiaGLContext()
 {
-#if PLATFORM(GTK) || PLATFORM(WPE) || (PLATFORM(PLAYSTATION) && !USE(COORDINATED_GRAPHICS))
+#if USE(SUMMIT)
+    // GPU canvases (and GPU snapshots): on by default on x86_64, where they
+    // made Speedometer's Chart.js 3.6x faster on the X399 (the whole score
+    // +8 %); SUMMIT_SKIA_GL_CONTEXT=0 turns them off, =1 turns them on
+    // whatever the GPU. A software GL (llvmpipe: stock Haiku, machines
+    // without a GPU driver) is slower than Skia's own CPU raster, so it is
+    // not used unless forced with =1. On arm64 only the GPUs below, where
+    // they were measured, have them by default (see armGPUCanvasRenderer()).
+    static const char* summitSkiaGLSetting = std::getenv("SUMMIT_SKIA_GL_CONTEXT");
+    static const bool summitSkiaGLForced = summitSkiaGLSetting && !std::strcmp(summitSkiaGLSetting, "1");
+    static bool summitSkiaGLContextEnabled = [] {
+        if (summitSkiaGLSetting)
+            return summitSkiaGLForced;
+        // arm64: decided by the renderer when the first context is made.
+        return true;
+    }();
+    static std::atomic<bool> summitSkiaGLSoftwareRefused { false };
+    if (!summitSkiaGLContextEnabled || summitSkiaGLSoftwareRefused)
+        return nullptr;
+#endif
+#if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(HAIKU) || (PLATFORM(PLAYSTATION) && !USE(COORDINATED_GRAPHICS))
+#if USE(SUMMIT)
+    // Retire TLS state on its owning thread. Other canvas/worker threads do
+    // the same on their next access; the EGL display itself stays alive.
+    if (s_skiaGLContext) {
+        auto* context = s_skiaGLContext->skiaGLContext();
+        if (!context || context->resourceState().isLost())
+            s_skiaGLContext = nullptr;
+    }
+#endif
     if (!s_skiaGLContext) {
+#if PLATFORM(HAIKU)
+        releaseSkiaGLContextBeforeThreadTeardownHaiku();
+#endif
         s_skiaGLContext = SkiaGLContext::create(*this);
         m_skiaGLContexts.add(*s_skiaGLContext);
+#if USE(SUMMIT) && !PLATFORM(WPE)
+        // Not on WPE (Android, Linux): its compositor paints through this
+        // context (USE_TEXTURE_MAPPER 0), and Android's web process crashed
+        // at its first frame without it (an Adreno 730). A Linux machine
+        // without a GPU draws with llvmpipe: refusing it would do the same.
+        if (!summitSkiaGLForced) {
+            auto* context = s_skiaGLContext->skiaGLContext();
+            const char* renderer = context && context->makeContextCurrent() ? reinterpret_cast<const char*>(glGetString(GL_RENDERER)) : nullptr;
+            if (renderer && (strstr(renderer, "llvmpipe") || strstr(renderer, "softpipe") || strstr(renderer, "lavapipe") || strstr(renderer, "swrast"))) {
+                WTFLogAlways("Summit: %s is a software renderer; canvases stay on the CPU (SUMMIT_SKIA_GL_CONTEXT=1 forces the GPU path)", renderer);
+                summitSkiaGLSoftwareRefused = true;
+                s_skiaGLContext = nullptr;
+                return nullptr;
+            }
+#if !CPU(X86_64)
+            // The Raspberry Pi 4's V3D: a canvas of 400 shapes, sprites and
+            // texts a frame went from 3.6 to 10.9 frames a second (1600x900,
+            // 3840x2160 desktop), and drew the same pixels. The ROCK 5's
+            // Mali-G610 (Panfrost) is faster with them (MotionMark 332.8/323.6
+            // against 293.7/289.5, Canvas Lines 4090 against 1407; Paths 1001
+            // against 1438; Speedometer 6.31/6.14 against 6.13/6.12), but
+            // in a MotionMark run under that load the board's mali_csf driver
+            // stalled a queue and recovered, Mesa asserted in the web process,
+            // and GL fell back to softpipe until a reboot (haiku#69): canvases
+            // stay on the CPU there until the driver is robust.
+            auto armGPUCanvasRenderer = [](const char* renderer) {
+                return renderer && !strncmp(renderer, "V3D ", 4);
+            };
+            if (!summitSkiaGLSetting && !armGPUCanvasRenderer(renderer)) {
+                WTFLogAlways("Summit: GPU canvases are untested on %s; canvases stay on the CPU (SUMMIT_SKIA_GL_CONTEXT=1 forces the GPU path)", renderer ? renderer : "this GPU");
+                summitSkiaGLSoftwareRefused = true;
+                s_skiaGLContext = nullptr;
+                return nullptr;
+            }
+#endif
+        }
+#endif
     }
     return s_skiaGLContext->skiaGLContext();
 #else
@@ -402,6 +516,9 @@ void PlatformDisplay::setSkiaGLContextForCurrentThread(std::unique_ptr<GLContext
         return;
     }
     ASSERT(!s_skiaGLContext);
+#if PLATFORM(HAIKU)
+    releaseSkiaGLContextBeforeThreadTeardownHaiku();
+#endif
     s_skiaGLContext = SkiaGLContext::create(WTF::move(glContext));
     m_skiaGLContexts.add(*s_skiaGLContext);
 }

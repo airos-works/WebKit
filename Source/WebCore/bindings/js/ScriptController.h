@@ -113,7 +113,10 @@ public:
     JSC::JSValue evaluateInWorldIgnoringException(const ScriptSourceCode&, DOMWrapperWorld&);
 
     // This asserts that URL argument is a JavaScript URL.
-    void executeJavaScriptURL(const URL&, const NavigationAction&, bool& didReplaceDocument);
+    enum class JavaScriptURLSource : bool { Page, Bookmarklet };
+    // Bookmarklet is reserved for an explicit browser-chrome activation. It
+    // skips the page's inline-script policy, without changing that policy.
+    WEBCORE_EXPORT void executeJavaScriptURL(const URL&, const NavigationAction&, bool& didReplaceDocument, JavaScriptURLSource = JavaScriptURLSource::Page);
 
     NODELETE static uint64_t scriptExecutionCount();
 

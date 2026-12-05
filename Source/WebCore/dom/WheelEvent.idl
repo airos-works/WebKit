@@ -35,6 +35,7 @@
     readonly attribute double deltaY;
     readonly attribute double deltaZ;
     readonly attribute unsigned long deltaMode;
+    readonly attribute boolean momentum;
 
     // Legacy MouseWheelEvent API replaced by standard WheelEvent API.
     readonly attribute long wheelDeltaX;
@@ -50,6 +51,7 @@ dictionary WheelEventInit : MouseEventInit {
     double deltaY = 0.0;
     double deltaZ = 0.0;
     unsigned long deltaMode = 0;
+    boolean momentum = false;
 
     // Legacy members that we still support for backward compatibility.
     long wheelDeltaX = 0;

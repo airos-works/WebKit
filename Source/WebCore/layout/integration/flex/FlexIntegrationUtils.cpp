@@ -26,6 +26,12 @@
 #include "config.h"
 #include "FlexIntegrationUtils.h"
 
+#if PLATFORM(HAIKU)
+#include <OS.h>
+#include <cstdio>
+#include <cstdlib>
+#endif
+
 #include "LocalFrameView.h"
 #include "RenderBlockFlow.h"
 #include "RenderBoxInlines.h"
@@ -41,9 +47,28 @@
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include <wtf/TZoneMallocInlines.h>
 
+#if USE(SUMMIT)
+namespace WebCore {
+// Layout reuse for flex and grid items lives in RenderBlock.cpp.
+void summitSetChildNeedsLayoutByContainer(RenderBox&);
+bool summitFlexItemKeepsStretchedLayout(RenderBox&);
+}
+#endif
+
 namespace WebCore::LayoutIntegration {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(FlexItemContentCache);
+
+#if USE(SUMMIT)
+static bool traceFlexWidth()
+{
+    static bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_FLEX_WIDTH_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    return enabled;
+}
+#endif
 
 FlexIntegrationUtils::FlexIntegrationUtils(RenderFlexibleBox& flexBox, FlexLayoutState& flexLayoutState, FlexItemContentCache& flexItemContentCache)
     : m_flexBox(flexBox)
@@ -78,7 +103,11 @@ void FlexIntegrationUtils::layoutFlexItemForStretchedCrossSize(const FlexLayoutI
         renderer->setOverridingBorderBoxLogicalHeight(crossSize);
     else
         renderer->setOverridingBorderBoxLogicalWidth(crossSize);
+#if USE(SUMMIT)
+    summitSetChildNeedsLayoutByContainer(renderer.get());
+#else
     renderer->setChildNeedsLayout(MarkingBehavior::OnlyThis);
+#endif
     renderer->layoutIfNeeded();
 }
 
@@ -133,11 +162,28 @@ void FlexIntegrationUtils::layoutFlexItemWithMainSize(FlexLayoutItem& flexLayout
         // correctly, because its descendants are not sized correctly yet. Our
         // previous layout of the child was done without an override height set.
         // So, redo it here.
+#if USE(SUMMIT)
+        // Unless the item is still as it was stretched after the same measurement last time and its
+        // content height from that measurement is at hand (RenderBlock.cpp, summitFlexItemKeepsStretchedLayout()).
+        if (flexItemHasPercentHeightDescendants(flexItem)) {
+            if (FlexFormattingUtils::isHorizontalFlow(flexBox()) && flexItem->isHorizontalWritingMode() && !is<RenderReplaced>(flexItem.get())
+                && FlexFormattingUtils::willStretchFlexItem(flexBox(), flexItem, LogicalBoxAxis::Block, StretchingMode::Normal)
+                && m_flexItemContentCache.contentLogicalHeight(flexItem) && summitFlexItemKeepsStretchedLayout(flexItem.get()))
+                return false;
+            return true;
+        }
+        return false;
+#else
         return flexItemHasPercentHeightDescendants(flexItem);
+#endif
     };
 
     if (shouldMarkFlexItemForLayout())
+#if USE(SUMMIT)
+        summitSetChildNeedsLayoutByContainer(flexItem.get());
+#else
         flexItem->setChildNeedsLayout(MarkingBehavior::OnlyThis);
+#endif
     else
         flexItem->markForPaginationRelayoutIfNeeded();
 
@@ -387,9 +433,17 @@ LayoutUnit FlexIntegrationUtils::flexItemContentLogicalHeight(const FlexLayoutIt
 LayoutUnit FlexIntegrationUtils::computeBlockAxisContentSizeForFlexItem(const FlexLayoutItem& flexLayoutItem)
 {
     CheckedRef renderer = flexLayoutItem.renderer;
+    // In a row with an orthogonal item, its stretched inline size is available
+    // when laying out the contents to determine the main-axis flex basis.
+    std::optional<FlexItemDefiniteCrossSizeScope> crossSizeScope;
+    bool measureAtStretchedInlineSize = flexBox().writingMode().isOrthogonal(renderer->writingMode())
+        && !flexLayoutItem.mainAxisIsInlineAxis && FlexFormattingUtils::hasDefiniteCrossSizeForFlexItem(renderer);
+    if (measureAtStretchedInlineSize)
+        crossSizeScope.emplace(renderer.get(), FlexItemDefiniteCrossSizeScope::InvalidateContentWidths::No);
     // Reuse the size cached in a previous layout while the item stays clean. Computing the container's intrinsic widths
     // lays the item out at another width, so it leaves the cache alone.
-    if (!renderer->needsLayout() && !isComputingIntrinsicLogicalWidths()) {
+    if (!renderer->needsLayout() && !isComputingIntrinsicLogicalWidths()
+        && (!measureAtStretchedInlineSize || renderer->overridingBorderBoxLogicalWidth() == renderer->logicalWidth())) {
         if (auto cachedBlockAxisContentSize = m_flexItemContentCache.blockAxisSize(renderer))
             return *cachedBlockAxisContentSize;
     }
@@ -398,7 +452,11 @@ LayoutUnit FlexIntegrationUtils::computeBlockAxisContentSizeForFlexItem(const Fl
     // where we want percentages to be treated as auto. For flex-basis itself, this is not a problem because
     // by definition we have an indefinite flex basis here and thus percentages should not resolve.
     auto percentResolveDisableScope = FlexPercentResolveDisabler { protect(flexBox().view().frameView().layoutContext()), renderer };
+#if USE(SUMMIT)
+    summitSetChildNeedsLayoutByContainer(renderer.get());
+#else
     renderer->setChildNeedsLayout(MarkingBehavior::OnlyThis);
+#endif
     renderer->layoutIfNeeded();
     flexLayoutState().setFlexItemHasCompletedLayout(renderer);
 
@@ -582,8 +640,24 @@ std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem
         if (flexLayoutItem.style().logicalWidth().isAuto() && !FlexFormattingUtils::flexItemHasAspectRatio(flexItem)) {
             // The item's own min-width and max-width are its min and max main sizes, which the flex algorithm applies itself.
             if (size.isMinContent()) {
+#if PLATFORM(HAIKU)
+                const bool trace = traceFlexWidth();
+                const bigtime_t startedAt = trace ? system_time() : 0;
+                const bool invalidBefore = trace && flexItem->hasInvalidContentLogicalWidths();
+                const bool needsLayoutBefore = trace && flexItem->needsLayout();
+#endif
                 invalidateFlexItemContentLogicalWidthsIfNeeded(flexLayoutItem);
-                return flexItem->intrinsicLogicalWidthContributionsIgnoringMinMax().first - flexItem->borderAndPaddingLogicalWidth();
+                auto result = flexItem->intrinsicLogicalWidthContributionsIgnoringMinMax().first - flexItem->borderAndPaddingLogicalWidth();
+#if PLATFORM(HAIKU)
+                if (trace) {
+                    auto elapsed = system_time() - startedAt;
+                    if (elapsed >= 500)
+                        std::fprintf(stderr, "Summit flex width: phase=minimum item=%p us=%lld invalidBefore=%d needsLayoutBefore=%d invalidAfter=%d width=%.1f\n",
+                            &flexItem.get(), static_cast<long long>(elapsed), invalidBefore, needsLayoutBefore,
+                            flexItem->hasInvalidContentLogicalWidths(), result.toFloat());
+                }
+#endif
+                return result;
             }
             if (size.isMaxContent()) {
                 invalidateFlexItemContentLogicalWidthsIfNeeded(flexLayoutItem);
@@ -780,6 +854,26 @@ static void setOrClearOverridingBorderBoxLogicalHeight(RenderBox& box, std::opti
         box.clearOverridingBorderBoxLogicalHeight();
 }
 
+static void invalidateWidthsDependingOnFlexItemHeight(RenderBox& flexItem, std::optional<LayoutUnit> stretchedHeight = std::nullopt)
+{
+    auto* block = dynamicDowncast<RenderBlock>(flexItem);
+    if (!block || (!stretchedHeight && !block->style().logicalHeight().isPercentOrCalculated()))
+        return;
+    auto* descendants = block->percentHeightDescendants();
+    if (!descendants)
+        return;
+
+    // A descendant can transfer its percentage block size back into the item's
+    // intrinsic inline size through its aspect ratio before child layout runs.
+    auto newHeight = stretchedHeight ? *stretchedHeight : block->computeLogicalHeight(block->logicalHeight(), block->logicalTop()).extent;
+    if (block->logicalHeight() == newHeight)
+        return;
+    for (CheckedRef descendant : *descendants) {
+        if (descendant->hasIntrinsicAspectRatio() || descendant->style().aspectRatio().hasRatio())
+            descendant->invalidateContentLogicalWidths(MarkingBehavior::ContainingBlockChain, block);
+    }
+}
+
 FlexItemDefiniteCrossSizeScope::FlexItemDefiniteCrossSizeScope(RenderBox& flexItem, InvalidateContentWidths invalidateContentWidths)
     : m_flexItem(flexItem)
     , m_previousOverridingBorderBoxLogicalWidth(flexItem.overridingBorderBoxLogicalWidth())
@@ -789,15 +883,34 @@ FlexItemDefiniteCrossSizeScope::FlexItemDefiniteCrossSizeScope(RenderBox& flexIt
         // No definite cross size to measure against, so make sure no stale overriding size is left in either axis.
         flexItem.clearOverridingBorderBoxLogicalWidth();
         flexItem.clearOverridingBorderBoxLogicalHeight();
+        if (FlexFormattingUtils::mainAxisIsFlexItemInlineAxis(flexItem))
+            invalidateWidthsDependingOnFlexItemHeight(flexItem);
         return;
     }
 
-    auto crossSize = FlexFormattingUtils::innerCrossSizeForFlexItem(flexItem);
     if (FlexFormattingUtils::mainAxisIsFlexItemInlineAxis(flexItem)) {
+        auto crossSize = FlexFormattingUtils::innerCrossSizeForFlexItem(flexItem);
         flexItem.clearOverridingBorderBoxLogicalWidth();
         flexItem.setOverridingBorderBoxLogicalHeight(crossSize);
+        invalidateWidthsDependingOnFlexItemHeight(flexItem, crossSize);
     } else {
-        flexItem.setOverridingBorderBoxLogicalWidth(crossSize);
+        CheckedRef flexBox = downcast<RenderFlexibleBox>(*flexItem.parent());
+        auto stretchedInlineSize = [&] {
+            if (!flexBox->style().isRowFlexDirection())
+                return FlexFormattingUtils::innerCrossSizeForFlexItem(flexItem);
+
+            // The flex width override preserves the item's existing inline margins. Resolve them
+            // before its first layout, using the container's inline size for percentage margins.
+            auto marginBasis = flexBox->contentBoxLogicalWidth();
+            auto& style = flexItem.style();
+            auto marginStart = Style::evaluateMinimum<LayoutUnit>(style.marginStart(), marginBasis, style.usedZoomForLength());
+            auto marginEnd = Style::evaluateMinimum<LayoutUnit>(style.marginEnd(), marginBasis, style.usedZoomForLength());
+            flexItem.setMarginStart(marginStart);
+            flexItem.setMarginEnd(marginEnd);
+            auto available = FlexFormattingUtils::definiteRowContentCrossSize(flexBox);
+            return flexItem.constrainLogicalWidthByMinMax(std::max(0_lu, available - marginStart - marginEnd), available, flexBox);
+        };
+        flexItem.setOverridingBorderBoxLogicalWidth(stretchedInlineSize());
         flexItem.clearOverridingBorderBoxLogicalHeight();
     }
 

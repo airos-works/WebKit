@@ -456,6 +456,17 @@ public:
 
     virtual void runOpenPanel(LocalFrame&, FileChooser&) = 0;
     WEBCORE_EXPORT virtual void transcodeChosenFiles(Vector<String>&& transcodingPaths, String&& destinationUTI, String&& destinationExtension, CompletionHandler<void(Vector<String>&&)>&&);
+#if ENABLE(CUSTOM_PROTOCOL_HANDLERS)
+    virtual void protocolHandlerRequested(LocalFrame&, const String&, const URL&, bool) { }
+#endif
+#if ENABLE(WEBUSB)
+    virtual void usbRequest(LocalFrame&, const String&, Vector<uint8_t>&&, CompletionHandler<void(String&&, Vector<uint8_t>&&)>&& completion)
+    { completion("{\"error\":\"NotSupportedError\"}"_s, { }); }
+#endif
+#if ENABLE(WEB_BLUETOOTH)
+    virtual void bluetoothRequest(LocalFrame&, const String&, Vector<uint8_t>&&, CompletionHandler<void(String&&, Vector<uint8_t>&&)>&& completion)
+    { completion("{\"error\":\"NotSupportedError\"}"_s, { }); }
+#endif
     virtual void showShareSheet(ShareDataWithParsedURL&&, CompletionHandler<void(bool)>&& callback) { callback(false); }
     virtual void showContactPicker(ContactsRequestData&&, CompletionHandler<void(std::optional<Vector<ContactInfo>>&&)>&& callback) { callback(std::nullopt); }
 
@@ -542,6 +553,12 @@ public:
     virtual bool scheduleRenderingUpdate() { return false; }
     virtual void renderingUpdateFramesPerSecondChanged() { }
     virtual void syncLocalFrameInfoToRemote() { }
+#if USE(SUMMIT)
+    // When the compositor's last frame was due, and its period, for rendering
+    // updates that keep to its frames (RenderingUpdateScheduler); none
+    // without a compositor or before its first frame.
+    virtual std::optional<std::pair<MonotonicTime, Seconds>> compositorFrameGridHaiku() const { return std::nullopt; }
+#endif
 
     virtual unsigned remoteImagesCountForTesting() const { return 0; }
 
@@ -650,6 +667,12 @@ public:
     virtual void postAccessibilityNotification(AccessibilityObject&, AXNotification) = 0;
     virtual void postAccessibilityNodeTextChangeNotification(AccessibilityObject*, AXTextChange, unsigned, const String&) = 0;
     virtual void postAccessibilityFrameLoadingEventNotification(AccessibilityObject*, AXLoadingEvent) = 0;
+#elif USE(SUMMIT) && USE(ATSPI)
+    // Summit for Android's screen-reader bridge (summit#315) hears what
+    // AXObjectCacheAtspi does, as air/OS's port hears its own notifications.
+    virtual void postAccessibilityNotification(AccessibilityObject&, AXNotification) { }
+    virtual void postAccessibilityNodeTextChangeNotification(AccessibilityObject*, AXTextChange, unsigned, const String&) { }
+    virtual void postAccessibilityFrameLoadingEventNotification(AccessibilityObject*, AXLoadingEvent) { }
 #endif
 
     // Checks if there is an opened popup, called by RenderMenuList::showPopup().

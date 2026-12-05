@@ -81,11 +81,19 @@
 #include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleOffsetRotate.h"
+#if USE(SUMMIT)
+#include "StyleBlurFunction.h"
+#include "StyleFilter.h"
+#include <cstdlib>
+#include <cstring>
+#endif
 #include "TiledBacking.h"
 #include "TransformState.h"
 #include "TranslateTransformOperation.h"
 #include "ViewTransition.h"
+#include <wtf/HashMap.h>
 #include <wtf/HexNumber.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/InlineWeakPtr.h>
 #include <wtf/MemoryPressureHandler.h>
 #include <wtf/ObjectIdentifier.h>
@@ -2212,6 +2220,84 @@ static bool filterOutsetsChanged(const Style::ComputedStyle& oldStyle, const Sty
     return oldStyle.filter().calculateOutsets(oldStyle.usedZoomForLength()) != newStyle.filter().calculateOutsets(newStyle.usedZoomForLength());
 }
 
+#if USE(SUMMIT)
+// A layer whose transform a script changes in frame after frame (sliders,
+// carousels, parallax and scroll effects driven by requestAnimationFrame)
+// is composited as if it had will-change: transform, so moving it costs a
+// composition instead of repainting what it covers. lenis.darkroom.engineering
+// moves its showcase cards with 2D translates: their 4096x1536 layer was
+// repainted every frame (24 tiles, 58 ms of painting) and the page scrolled
+// at 20 frames a second. Gecko's active layers worked this way.
+// SUMMIT_SCRIPTED_TRANSFORM_LAYERS=0 turns it off.
+struct ScriptedTransformHaiku {
+    const RenderLayerModelObject* renderer { nullptr };
+    MonotonicTime lastChange;
+    unsigned changes { 0 };
+    bool refused { false };
+};
+
+// Changes this far apart count as one animation; it takes this many of them,
+// and the layer stays composited for a while after the last.
+static constexpr Seconds scriptedTransformGapHaiku = 250_ms;
+static constexpr unsigned scriptedTransformChangesHaiku = 3;
+static constexpr Seconds scriptedTransformHoldHaiku = 3_s;
+// Hundreds of small moving things (particles) stay painted.
+static constexpr unsigned maxScriptedTransformLayersHaiku = 48;
+
+static bool scriptedTransformLayersEnabledHaiku()
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_SCRIPTED_TRANSFORM_LAYERS");
+        return !value || strcmp(value, "0");
+    }();
+    return enabled;
+}
+
+static HashMap<const RenderLayer*, ScriptedTransformHaiku>& scriptedTransformsHaiku()
+{
+    static NeverDestroyed<HashMap<const RenderLayer*, ScriptedTransformHaiku>> map;
+    return map;
+}
+
+static bool isActiveScriptedTransformHaiku(const ScriptedTransformHaiku& entry, MonotonicTime now)
+{
+    return !entry.refused && entry.changes >= scriptedTransformChangesHaiku && now - entry.lastChange <= scriptedTransformHoldHaiku;
+}
+
+static void noteTransformChangeHaiku(const RenderLayer& layer)
+{
+    auto& map = scriptedTransformsHaiku();
+    auto now = MonotonicTime::now();
+    if (map.size() >= 256)
+        map.removeIf([&](auto& entry) { return now - entry.value.lastChange > scriptedTransformHoldHaiku; });
+    auto& entry = map.add(&layer, ScriptedTransformHaiku { }).iterator->value;
+    if (entry.renderer != &layer.renderer() || now - entry.lastChange > scriptedTransformGapHaiku)
+        entry = { &layer.renderer(), now, 0, false };
+    entry.lastChange = now;
+    if (++entry.changes != scriptedTransformChangesHaiku)
+        return;
+    unsigned active = 0;
+    for (auto& other : map.values())
+        active += isActiveScriptedTransformHaiku(other, now);
+    entry.refused = active > maxScriptedTransformLayersHaiku;
+}
+
+static bool hasActiveScriptedTransformHaiku(const RenderLayer& layer)
+{
+    auto& map = scriptedTransformsHaiku();
+    auto it = map.find(&layer);
+    return it != map.end() && it->value.renderer == &layer.renderer() && isActiveScriptedTransformHaiku(it->value, MonotonicTime::now());
+}
+
+static bool transformChangedHaiku(const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle)
+{
+    return oldStyle.transform() != newStyle.transform()
+        || oldStyle.translate() != newStyle.translate()
+        || oldStyle.scale() != newStyle.scale()
+        || oldStyle.rotate() != newStyle.rotate();
+}
+#endif
+
 static bool recompositeChangeRequiresGeometryUpdate(const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle)
 {
     return oldStyle.transform() != newStyle.transform()
@@ -2260,6 +2346,11 @@ void RenderLayerCompositor::layerStyleChanged(Style::Difference diff, RenderLaye
 {
     if (diff == Style::DifferenceResult::Equal)
         return;
+
+#if USE(SUMMIT)
+    if (oldStyle && scriptedTransformLayersEnabledHaiku() && transformChangedHaiku(*oldStyle, layer.renderer().style()))
+        noteTransformChangeHaiku(layer);
+#endif
 
     // Create or destroy backing here so that code that runs during layout can reliably use isComposited() (though this
     // is only true for layers composited for direct reasons).
@@ -2666,6 +2757,9 @@ void RenderLayerCompositor::repaintInCompositedAncestor(RenderLayer& layer, cons
 
 void RenderLayerCompositor::layerWillBeRemoved(RenderLayer& parent, RenderLayer& child)
 {
+#if USE(SUMMIT)
+    scriptedTransformsHaiku().remove(&child);
+#endif
     if (parent.renderer().renderTreeBeingDestroyed())
         return;
 
@@ -4120,10 +4214,55 @@ bool RenderLayerCompositor::requiresCompositingForCanvas(RenderLayerModelObject&
     return false;
 }
 
+#if USE(SUMMIT)
+// Haiku paints page tiles on the CPU, where a wide blur on a large element is
+// redone in software on the main thread for every tile it touches and every
+// repaint: YouTube's blurred thumbnail behind the player (blur(15px) over
+// 1202x676) held the main thread for about a second each time the video
+// changed. Composited, the element's tiles are painted without the filter and
+// the compositor blurs the layer on the GPU (TextureMapper scales a wide blur
+// down first). Small filtered elements, such as icons with a drop shadow, stay
+// as they were. SUMMIT_COMPOSITE_WIDE_BLURS=0 composites none of them.
+static bool hasWideBlurOnLargeBoxHaiku(const RenderLayerModelObject& renderer)
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_COMPOSITE_WIDE_BLURS");
+        return !value || strcmp(value, "0");
+    }();
+    if (!enabled || !renderer.hasFilter())
+        return false;
+    auto& filter = renderer.style().filter();
+    if (filter.hasReferenceFilter())
+        return false;
+    auto zoom = renderer.style().usedZoomForLength();
+    IntOutsets outsets;
+    for (auto& value : filter) {
+        WTF::switchOn(value,
+            [&](const Style::BlurFunction& blurFunction) {
+                outsets += blurFunction->calculateOutsets(zoom);
+            },
+            [](const auto&) { });
+    }
+    // A blur's outsets are three times its standard deviation.
+    if (outsets.top() < 15)
+        return false;
+    auto* box = dynamicDowncast<RenderBox>(renderer);
+    if (!box)
+        return false;
+    auto size = box->borderBoxRect().size();
+    return size.width().toFloat() * size.height().toFloat() >= 200 * 200;
+}
+#endif
+
 bool RenderLayerCompositor::requiresCompositingForFilters(RenderLayerModelObject& renderer) const
 {
     if (renderer.hasBackdropFilter())
         return true;
+
+#if USE(SUMMIT)
+    if (hasWideBlurOnLargeBoxHaiku(renderer))
+        return true;
+#endif
 
 #if HAVE(CORE_MATERIAL)
     if (renderer.hasAppleVisualEffect())
@@ -4138,8 +4277,14 @@ bool RenderLayerCompositor::requiresCompositingForFilters(RenderLayerModelObject
 
 bool RenderLayerCompositor::requiresCompositingForWillChange(RenderLayerModelObject& renderer) const
 {
+#if USE(SUMMIT)
+    const bool scriptedTransform = is<RenderBox>(renderer) && renderer.layer() && hasActiveScriptedTransformHaiku(*renderer.layer());
+    if (!scriptedTransform && !renderer.style().willChange().canTriggerCompositing())
+        return false;
+#else
     if (!renderer.style().willChange().canTriggerCompositing())
         return false;
+#endif
 
     if (m_ignoresWillChangeOverBudget)
         return false;

@@ -69,6 +69,13 @@ public:
     virtual void prepareForDisplay(uint32_t frameIndex, CompletionHandler<void(MachSendRight&& displayBuffer, std::optional<uint32_t> replacedRenderBufferIndex)>&&) = 0;
 #endif
 
+#if USE(DAWN)
+    // Summit's Dawn backend. The canvas the frames are for, which recreateRenderBuffers() says on
+    // Cocoa. The frames are read back from the GPU, so there are no buffers to hand out.
+    virtual void configureRenderBuffers(int width, int height, AlphaPremultiplication, bool isOpaque) = 0;
+    virtual void prepareForDisplay(uint32_t frameIndex, CompletionHandler<void()>&&) = 0;
+#endif
+
     virtual Seconds lastFrameGPUCost() const { return 0_s; }
     virtual Seconds lastFramePresentStall() const { return 0_s; }
     // Returns a copy of the contents of the render buffer, which stays the same when the render

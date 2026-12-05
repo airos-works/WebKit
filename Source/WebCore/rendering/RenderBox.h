@@ -585,6 +585,8 @@ public:
     void removeFloatingAndInvalidateForLayout();
     void removeFloatingOrOutOfFlowChildFromBlockLists();
 
+    bool maySupplyFlexItemBaseline() const;
+    bool scrollbarChangesMayAffectFlexBaseline() const { return overflowChangesMayAffectLayout() && maySupplyFlexItemBaseline(); }
     virtual std::optional<LayoutUnit> firstLineBaseline() const { return { }; }
     virtual std::optional<LayoutUnit> lastLineBaseline() const { return { }; }
 

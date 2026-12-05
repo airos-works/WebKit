@@ -20,7 +20,8 @@
 #include "config.h"
 #include "WebExtensionAPITest.h"
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+// Summit WebExtensions (WPE) has its own, in API/WebExtensionAPITest.cpp.
+#if ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)
 
 #include "WebExtensionUtilities.h"
 #include <WebCore/NotImplemented.h>
@@ -47,4 +48,4 @@ JSValueRef WebExtensionAPITest::addTest(JSContextRef context, JSValueRef, const 
 
 } // namespace WebKit
 
-#endif // ENABLE(WK_WEB_EXTENSIONS)
+#endif // ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)

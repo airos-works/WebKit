@@ -18,6 +18,18 @@ if (USE_EXTERNAL_HOLEPUNCH)
     include(platform/HolePunch.cmake)
 endif ()
 
+# Summit: compiled scripts kept on disk between visits, as on air/OS.
+if (USE_SUMMIT)
+    list(APPEND WebCore_SOURCES bindings/js/CachedScriptSourceProviderHaiku.cpp)
+    # WebGL on a thread of its own (#405).
+    if (ENABLE_WEBGL)
+        list(APPEND WebCore_SOURCES
+            platform/graphics/egl/GraphicsContextGLThreadedSummit.cpp
+            platform/graphics/egl/GraphicsContextGLThreadedSummitFunctions.cpp
+        )
+    endif ()
+endif ()
+
 list(APPEND WebCore_UNIFIED_SOURCE_LIST_FILES
     "SourcesWPE.txt"
 

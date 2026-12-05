@@ -30,6 +30,7 @@
 #include "BackForwardController.h"
 #include "BarProp.h"
 #include "CSSComputedStyleDeclaration.h"
+#include "CSSMarkup.h"
 #include "CSSRule.h"
 #include "CSSRuleList.h"
 #include "CSSSelectorParser.h"
@@ -86,6 +87,8 @@
 #include "FrameLoader.h"
 #include "FrameTree.h"
 #include "HTMLFrameOwnerElement.h"
+#include "HTMLSlotElement.h"
+#include "HTMLNames.h"
 #include "HTTPParsers.h"
 #include "History.h"
 #include "IdleRequestOptions.h"
@@ -142,6 +145,7 @@
 #include "SelectorQuery.h"
 #include "SerializedScriptValue.h"
 #include "Settings.h"
+#include "ShadowRoot.h"
 #include "StaticNodeList.h"
 #include "Storage.h"
 #include "StorageArea.h"
@@ -181,6 +185,7 @@
 #include <wtf/URL.h>
 #include <wtf/UniqueRef.h>
 #include <wtf/text/MakeString.h>
+#include <wtf/text/StringBuilder.h>
 #include <wtf/text/WTFString.h>
 
 #if ENABLE(USER_MESSAGE_HANDLERS)
@@ -1783,8 +1788,41 @@ StyleMedia& LocalDOMWindow::styleMedia()
     return *m_media;
 }
 
+// https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle: an element outside the flattened
+// element tree has no computed style. That is a child of a shadow host that no slot takes, the
+// fallback content of a slot that has assigned nodes, and their descendants. Only author shadow
+// trees count here: user agent shadow trees keep their hosts' children styled as before.
+static bool isOutsideFlatTree(const Element& element)
+{
+    RefPtr<const Node> node = &element;
+    while (node) {
+        RefPtr parent = node->parentNode();
+        if (!parent)
+            return false;
+        if (RefPtr shadowRoot = dynamicDowncast<ShadowRoot>(*parent)) {
+            node = shadowRoot->host();
+            continue;
+        }
+        if (RefPtr parentElement = dynamicDowncast<Element>(*parent)) {
+            if (RefPtr shadowRoot = parentElement->shadowRoot(); shadowRoot && shadowRoot->mode() != ShadowRootMode::UserAgent && !node->assignedSlot())
+                return true;
+            if (RefPtr slot = dynamicDowncast<HTMLSlotElement>(*parentElement)) {
+                if (RefPtr slotRoot = slot->containingShadowRoot(); slotRoot && slotRoot->mode() != ShadowRootMode::UserAgent) {
+                    if (auto* assignedNodes = slot->assignedNodes(); assignedNodes && !assignedNodes->isEmpty())
+                        return true;
+                }
+            }
+        }
+        node = WTF::move(parent);
+    }
+    return false;
+}
+
 Ref<CSSStyleDeclaration> LocalDOMWindow::getComputedStyle(Element& element, const String& pseudoElt) const
 {
+    if (element.isConnected() && isOutsideFlatTree(element))
+        return CSSComputedStyleDeclaration::createEmpty(element);
+
     if (!pseudoElt.startsWith(':'))
         return CSSComputedStyleDeclaration::create(element, std::nullopt);
 
@@ -1877,6 +1915,18 @@ double LocalDOMWindow::devicePixelRatio() const
     // Page zoom applies to all frames synchronously, so include it in devicePixelRatio
     // for both main frame and iframes, along with the owner's CSS zoom for an iframe.
     auto frameScaleRatio = frame->frameScaleFactor() * frame->effectiveZoomFactor();
+#if OS(ANDROID) && USE(SUMMIT)
+    // A phone's page scale (a desktop page shown whole, pinch zoom) is not a
+    // change of the device's pixels, as in Chrome and Safari: images srcset
+    // picks and canvases keep the screen's resolution. WPE scales the page in
+    // WebCore, not in the compositor, so the main frame's frameScaleFactor()
+    // has it. A subframe's is only its CSS zoom: dividing it too gave an
+    // iframe of a page shown at 0.45 a devicePixelRatio of 6.2 for 2.8, and
+    // Chart.js canvases of 12 megapixels that Adreno's MSAA faulted on
+    // (summit#310).
+    if (frame->isMainFrame() && !page->delegatesScaling() && page->pageScaleFactor() > 0)
+        frameScaleRatio /= page->pageScaleFactor();
+#endif
     return page->deviceScaleFactor() * frameScaleRatio;
 }
 
@@ -2871,13 +2921,40 @@ PerformanceEventTimingCandidate LocalDOMWindow::initializeEventTiming(Event& eve
     return PerformanceEventTimingCandidate {
         .type = type,
         .cancelable = event.cancelable(),
+        .heldDurationUpdate = 0,
         .startTime =  startTime,
         .processingStart = processingStart,
         .processingEnd = { },
         .duration = { },
         .target = { },
+        .targetSelector = { },
         .interactionID = computeInteractionID(event, type)
     };
+}
+
+// https://w3c.github.io/event-timing/#generate-a-css-selector
+static String eventTimingTargetSelector(const Node& node)
+{
+    RefPtr element = dynamicDowncast<Element>(node);
+    if (!element)
+        return node.nodeName();
+
+    StringBuilder selector;
+    serializeIdentifier(selector, element->nodeName());
+    auto& id = element->getIdAttribute();
+    if (!id.isNull()) {
+        if (id.isEmpty())
+            selector.append("[id=\"\"]"_s);
+        else {
+            selector.append('#');
+            serializeIdentifier(selector, id);
+        }
+    } else if (auto& src = element->attributeWithoutSynchronization(HTMLNames::srcAttr); !src.isNull()) {
+        selector.append("[src="_s);
+        serializeString(selector, src);
+        selector.append(']');
+    }
+    return selector.toString();
 }
 
 void LocalDOMWindow::markEndOfProcessingForEventTiming(PerformanceEventTimingCandidate& entry, const Event& event, EventType type)
@@ -2889,9 +2966,11 @@ void LocalDOMWindow::markEndOfProcessingForEventTiming(PerformanceEventTimingCan
     // Without this, when no event listeners are registered for a given event type,
     // the event target may be an un-retargeted node inside a user-agent shadow tree
     // (e.g., an internal node of <input>), leaking shadow DOM internals.
-    if (RefPtr targetNode = dynamicDowncast<Node>(event.target()))
-        entry.target = targetNode->document().retargetToScope(*targetNode).get();
-    else
+    if (RefPtr targetNode = dynamicDowncast<Node>(event.target())) {
+        Ref scopedTarget = targetNode->document().retargetToScope(*targetNode);
+        entry.target = scopedTarget.get();
+        entry.targetSelector = eventTimingTargetSelector(scopedTarget.get());
+    } else
         entry.target = event.target();
 
     switch (type) {
@@ -2961,15 +3040,27 @@ void LocalDOMWindow::finalizeAndQueueEventTimingEntries()
 {
     // Maps to "Dispatch pending Event Timing entries" in the spec.
     auto renderingTime = protect(performance())->nowInReducedResolutionSeconds();
-    if (m_pendingPointerDown && !m_pendingPointerDown->duration)
-        m_pendingPointerDown->duration = std::max(renderingTime - m_pendingPointerDown->startTime, Seconds::fromMilliseconds(1));
+    // An entry that still waits for its interaction ID gets its duration here
+    // and reaches the observers after a later rendering update. Remember this
+    // one, so that an observer registered in between does not get the entry
+    // as a new one (Summit #261).
+    uint32_t heldDurationUpdate = 0;
+    auto setDurationWhileHeld = [&](PerformanceEventTimingCandidate& candidate) {
+        if (candidate.duration)
+            return;
+        if (!heldDurationUpdate)
+            heldDurationUpdate = protect(performance())->startHeldEventDurationUpdate();
+        candidate.duration = std::max(renderingTime - candidate.startTime, Seconds::fromMilliseconds(1));
+        candidate.heldDurationUpdate = heldDurationUpdate;
+    };
+
+    if (m_pendingPointerDown)
+        setDurationWhileHeld(*m_pendingPointerDown);
 
     for (auto& keydownEntry : m_pendingKeyDowns) {
-        if (!keydownEntry.value.keyDown.duration)
-            keydownEntry.value.keyDown.duration = std::max(renderingTime - keydownEntry.value.keyDown.startTime, Seconds::fromMilliseconds(1));
-
-        if (keydownEntry.value.keyPress && !keydownEntry.value.keyPress->duration)
-            keydownEntry.value.keyPress->duration = std::max(renderingTime - keydownEntry.value.keyPress->startTime, Seconds::fromMilliseconds(1));
+        setDurationWhileHeld(keydownEntry.value.keyDown);
+        if (keydownEntry.value.keyPress)
+            setDurationWhileHeld(*keydownEntry.value.keyPress);
     }
 
     if (m_performanceEventTimingCandidates.isEmpty())

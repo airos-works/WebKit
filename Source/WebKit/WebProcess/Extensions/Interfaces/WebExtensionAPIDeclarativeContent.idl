@@ -1,0 +1,30 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.declarativeContent (Summit #394): rules that show the action, set its
+// icon or inject content scripts on matching pages.
+// https://developer.chrome.com/docs/extensions/reference/api/declarativeContent
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    UseCPPAPI,
+] interface WebExtensionAPIDeclarativeContent {
+
+    readonly attribute WebExtensionAPIDeclarativeContentEvent onPageChanged;
+
+    // The constructors of rule conditions and actions.
+    [NeedsScriptContext, ImplementedAs=pageStateMatcher] readonly attribute any PageStateMatcher;
+    [NeedsScriptContext, ImplementedAs=showAction] readonly attribute any ShowAction;
+    [NeedsScriptContext, ImplementedAs=showPageAction] readonly attribute any ShowPageAction;
+    [NeedsScriptContext, ImplementedAs=setIcon] readonly attribute any SetIcon;
+    [NeedsScriptContext, ImplementedAs=requestContentScript] readonly attribute any RequestContentScript;
+
+    [ImplementedAs=pageStateMatcherInstanceType] readonly attribute any PageStateMatcherInstanceType;
+    [ImplementedAs=showActionInstanceType] readonly attribute any ShowActionInstanceType;
+    [ImplementedAs=showPageActionInstanceType] readonly attribute any ShowPageActionInstanceType;
+    [ImplementedAs=setIconInstanceType] readonly attribute any SetIconInstanceType;
+    [ImplementedAs=requestContentScriptInstanceType] readonly attribute any RequestContentScriptInstanceType;
+
+};

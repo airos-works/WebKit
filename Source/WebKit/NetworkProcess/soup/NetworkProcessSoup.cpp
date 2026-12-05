@@ -36,6 +36,7 @@
 #include "WebKitOverridingResolver.h"
 #include <WebCore/CertificateInfo.h>
 #include <WebCore/NotImplemented.h>
+#include <WebCore/ResourceHandle.h>
 #include <WebCore/SoupNetworkSession.h>
 #include <libsoup/soup.h>
 #include <wtf/CallbackAggregator.h>
@@ -187,6 +188,18 @@ void NetworkProcess::setNetworkProxySettings(PAL::SessionID sessionID, SoupNetwo
     if (auto* session = networkSession(sessionID))
         static_cast<NetworkSessionSoup&>(*session).setProxySettings(settings);
 }
+
+#if USE(SUMMIT)
+void NetworkProcess::setTorSettingsSoup(PAL::SessionID sessionID, String&& json)
+{
+    if (json.isEmpty())
+        m_torSettingsSoup.remove(sessionID);
+    else
+        m_torSettingsSoup.set(sessionID, json);
+    if (auto* session = networkSession(sessionID))
+        static_cast<NetworkSessionSoup&>(*session).setTorSettingsSummit(json);
+}
+#endif
 
 void NetworkProcess::setPersistentCredentialStorageEnabled(PAL::SessionID sessionID, bool enabled)
 {

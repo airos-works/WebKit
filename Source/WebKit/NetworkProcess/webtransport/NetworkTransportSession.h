@@ -40,7 +40,14 @@
 #include <wtf/RetainPtr.h>
 #endif
 
+#if USE(SUMMIT_WEBTRANSPORT)
+#include <WebCore/ClientOrigin.h>
+#include <wtf/MonotonicTime.h>
+#include <wtf/URL.h>
+#endif
+
 namespace WebCore {
+class CertificateInfo;
 class Exception;
 struct ClientOrigin;
 struct WebTransportConnectionInfo;
@@ -59,6 +66,7 @@ namespace WebKit {
 
 class NetworkConnectionToWebProcess;
 class NetworkTransportStream;
+class WebTransportQuicConnectionHaiku;
 enum class NetworkTransportStreamType : uint8_t;
 
 struct SharedPreferencesForWebProcess;
@@ -109,11 +117,28 @@ public:
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) final;
     NODELETE std::optional<SharedPreferencesForWebProcess> sharedPreferencesForWebProcess() const;
     bool isSessionClosed() const;
+
+#if USE(SUMMIT_WEBTRANSPORT)
+    // Events of the QUIC connection (WebTransportQuicConnectionHaiku), on the main thread.
+    void quicDidConnectHaiku(Vector<KeyValuePair<String, String>>&& responseHeaders);
+    void quicDidFailToConnectHaiku();
+    void quicNeedsServerTrustHaiku(WebCore::CertificateInfo&&, CompletionHandler<void(bool)>&&);
+    void quicDidReceiveDatagramHaiku(Vector<uint8_t>&&);
+    void quicDidOpenIncomingStreamHaiku(int64_t quicStreamID, bool bidirectional);
+    void quicDidReceiveStreamDataHaiku(int64_t quicStreamID, Vector<uint8_t>&&, bool fin);
+    void quicDidResetStreamHaiku(int64_t quicStreamID, uint64_t errorCode);
+    void quicDidStopSendingHaiku(int64_t quicStreamID, uint64_t errorCode);
+    void quicDidCloseSessionHaiku(std::optional<uint32_t> code, String&& reason);
+    void quicDidDrainHaiku();
+    WebTransportQuicConnectionHaiku* quicConnectionHaiku() const { return m_quicConnection.get(); }
+#endif
 private:
 #if PLATFORM(COCOA) && HAVE(WEBTRANSPORT)
     static Ref<NetworkTransportSession> create(NetworkConnectionToWebProcess&, WebTransportSessionIdentifier, WebCore::WebTransportOptions&&, nw_connection_group_t, nw_endpoint_t);
     NetworkTransportSession(NetworkConnectionToWebProcess&, WebTransportSessionIdentifier, WebCore::WebTransportOptions&&, nw_connection_group_t, nw_endpoint_t);
     RetainPtr<sec_protocol_metadata_t> securityMetadata() const;
+#elif USE(SUMMIT_WEBTRANSPORT)
+    NetworkTransportSession(NetworkConnectionToWebProcess&, WebTransportSessionIdentifier, WebCore::WebTransportOptions&&, Ref<WebTransportQuicConnectionHaiku>&&, URL&&, WebKit::WebPageProxyIdentifier, WebCore::ClientOrigin&&);
 #else
     NetworkTransportSession();
 #endif
@@ -147,6 +172,17 @@ private:
         Succeeded,
         Failed
     } m_initializationState { InitializationState::Waiting };
+
+#if USE(SUMMIT_WEBTRANSPORT)
+    RefPtr<WebTransportQuicConnectionHaiku> m_quicConnection;
+    HashMap<int64_t, WebCore::WebTransportStreamIdentifier> m_streamsByQuicID;
+    CompletionHandler<void(std::optional<WebCore::WebTransportConnectionInfo>&&)> m_initializationCompletion;
+    MonotonicTime m_initializationStartTime;
+    URL m_url;
+    std::optional<WebKit::WebPageProxyIdentifier> m_pageID;
+    WebCore::ClientOrigin m_clientOrigin;
+    bool m_sessionClosed { false };
+#endif
 
 #if PLATFORM(COCOA)
     const RetainPtr<nw_connection_group_t> m_connectionGroup;

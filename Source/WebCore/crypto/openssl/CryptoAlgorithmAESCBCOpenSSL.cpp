@@ -48,11 +48,20 @@ static const EVP_CIPHER* aesAlgorithm(size_t keySize)
     return nullptr;
 }
 
-static std::optional<Vector<uint8_t>> cryptEncrypt(const Vector<uint8_t>& key, const Vector<uint8_t>& iv, Vector<uint8_t>&& plainText, CryptoAlgorithmAESCBC::Padding padding)
+// An empty IV is a zero IV (CTAP2 PIN protocol 1, Pin.cpp passes { } params), not "no IV".
+static Vector<uint8_t> ivOrZero(const Vector<uint8_t>& iv, const EVP_CIPHER* algorithm)
+{
+    if (!iv.isEmpty())
+        return iv;
+    return Vector<uint8_t>(FillWith { }, static_cast<size_t>(EVP_CIPHER_iv_length(algorithm)), 0);
+}
+
+static std::optional<Vector<uint8_t>> cryptEncrypt(const Vector<uint8_t>& key, const Vector<uint8_t>& ivOrEmpty, Vector<uint8_t>&& plainText, CryptoAlgorithmAESCBC::Padding padding)
 {
     const EVP_CIPHER* algorithm = aesAlgorithm(key.size());
     if (!algorithm)
         return std::nullopt;
+    auto iv = ivOrZero(ivOrEmpty, algorithm);
 
     EvpCipherCtxPtr ctx;
     int len;
@@ -83,11 +92,12 @@ static std::optional<Vector<uint8_t>> cryptEncrypt(const Vector<uint8_t>& key, c
     return cipherText;
 }
 
-static std::optional<Vector<uint8_t>> cryptDecrypt(const Vector<uint8_t>& key, const Vector<uint8_t>& iv, const Vector<uint8_t>& cipherText, CryptoAlgorithmAESCBC::Padding padding)
+static std::optional<Vector<uint8_t>> cryptDecrypt(const Vector<uint8_t>& key, const Vector<uint8_t>& ivOrEmpty, const Vector<uint8_t>& cipherText, CryptoAlgorithmAESCBC::Padding padding)
 {
     const EVP_CIPHER* algorithm = aesAlgorithm(key.size());
     if (!algorithm)
         return std::nullopt;
+    auto iv = ivOrZero(ivOrEmpty, algorithm);
 
     EvpCipherCtxPtr ctx;
 

@@ -388,7 +388,12 @@ typedef struct mi_page_s {
 
 #define MI_PAGE_ALIGN                     MI_ARENA_SLICE_ALIGN      // pages must be aligned on this for the page map.
 #define MI_PAGE_MIN_START_BLOCK_ALIGN     MI_MAX_ALIGN_SIZE         // minimal block alignment for the first block in a page (16b)
-#define MI_PAGE_MAX_START_BLOCK_ALIGN2    (4*MI_KiB)                // maximal block alignment for "power of 2"-sized blocks (such that we guarantee natural alignment)
+// Summit: 16 KiB, not 4: JavaScriptCore's 16 KiB MarkedBlocks are allocated
+// 16 KiB-aligned (fastAlignedMalloc), and without natural alignment each was
+// over-allocated into a 32 KiB block, so the JavaScript heap cost twice its
+// size. Pages hold as many power-of-2 blocks either way (the start padding
+// is less than one block).
+#define MI_PAGE_MAX_START_BLOCK_ALIGN2    (16*MI_KiB)               // maximal block alignment for "power of 2"-sized blocks (such that we guarantee natural alignment)
 #define MI_PAGE_OSPAGE_BLOCK_ALIGN2       (4*MI_KiB)                // also aligns any multiple of this size to avoid TLB misses.
 #define MI_PAGE_MAX_OVERALLOC_ALIGN       MI_ARENA_SLICE_SIZE       // (64 KiB) limit for which we overallocate in arena pages, beyond this use OS allocation
 

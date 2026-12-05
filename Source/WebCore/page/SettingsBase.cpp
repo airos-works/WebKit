@@ -103,9 +103,17 @@ bool SettingsBase::platformDefaultMediaSourceEnabled()
 
 uint64_t SettingsBase::defaultMaximumSourceBufferSize()
 {
+#if USE(SUMMIT)
+    // 160 MiB per SourceBuffer, near Chrome's 150 MB for video and 12 MB for
+    // audio, rather than 304 MiB (five minutes of 1080p): a tab playing long
+    // video holds less of it. WebCore evicts what was played first, and
+    // players remove behind the playhead on QuotaExceededError.
+    return 160 * 1024 * 1024;
+#else
     // Allow SourceBuffers to store up to 304MB each, enough for approximately five minutes
     // of 1080p video and stereo audio.
     return 318767104;
+#endif
 }
 #endif
 
@@ -545,6 +553,13 @@ void SettingsBase::useSystemAppearanceChanged()
 {
     if (m_page)
         protect(m_page)->useSystemAppearanceChanged();
+}
+
+void SettingsBase::accessibilitySettingsChanged()
+{
+    // prefers-reduced-motion and prefers-contrast are evaluated again.
+    if (m_page)
+        protect(m_page)->accessibilitySettingsDidChange();
 }
 
 void SettingsBase::fontFallbackPrefersPictographsChanged()

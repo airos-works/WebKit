@@ -56,6 +56,9 @@ public:
 
     WebPageProxy* page() const { return m_page.get(); }
     const FrameInfoData& frameInfo() const LIFETIME_BOUND { return m_frameInfo; }
+#if USE(SUMMIT)
+    const ContextMenuContextData& contextMenuContextData() const LIFETIME_BOUND { return m_context; }
+#endif
     const WebCore::IntPoint& menuLocation() const LIFETIME_BOUND { return m_context.menuLocation(); }
 
 #if PLATFORM(COCOA)

@@ -27,6 +27,7 @@
 
 #if USE(COORDINATED_GRAPHICS)
 #include "GraphicsLayerContentsDisplayDelegate.h"
+#include <wtf/Lock.h>
 #include <wtf/Ref.h>
 
 namespace WebCore {
@@ -47,7 +48,13 @@ private:
 protected:
     GraphicsLayerContentsDisplayDelegateCoordinated();
 
+#if USE(SUMMIT)
+    // WebGL's thread sets the buffer while the main thread displays (#405).
+    Lock m_displayBufferLock;
+    std::unique_ptr<CoordinatedPlatformLayerBuffer> m_displayBuffer WTF_GUARDED_BY_LOCK(m_displayBufferLock);
+#else
     std::unique_ptr<CoordinatedPlatformLayerBuffer> m_displayBuffer;
+#endif
 };
 
 } // namespace WebCore

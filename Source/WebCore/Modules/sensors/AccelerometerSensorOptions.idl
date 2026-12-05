@@ -1,0 +1,12 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// https://w3c.github.io/accelerometer/#dictdef-accelerometersensoroptions
+[
+    Conditional=GENERIC_SENSORS
+] enum AccelerometerLocalCoordinateSystem { "device", "screen" };
+
+[
+    Conditional=GENERIC_SENSORS
+] dictionary AccelerometerSensorOptions : SensorOptions {
+    AccelerometerLocalCoordinateSystem referenceFrame = "device";
+};

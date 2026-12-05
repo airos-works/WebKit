@@ -111,6 +111,19 @@ void CachedFrameBase::pruneDetachedChildFrames()
     });
 }
 
+#if USE(SUMMIT)
+bool CachedFrameBase::holdsDocumentHaiku(const Document& document) const
+{
+    if (m_document.get() == &document)
+        return true;
+    for (auto& child : m_childFrames) {
+        if (child->holdsDocumentHaiku(document))
+            return true;
+    }
+    return false;
+}
+#endif
+
 void CachedFrameBase::restore()
 {
     RefPtr view = m_view;

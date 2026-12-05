@@ -1,0 +1,16 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.system.cpu and chrome.system.memory.
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPISystemInfoHaiku {
+
+    void getInfo([Optional, CallbackHandler] function callback);
+
+};

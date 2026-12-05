@@ -28,6 +28,9 @@
 
 #include "ScrollAnimation.h"
 #include <wtf/TZoneMalloc.h>
+#if PLATFORM(HAIKU)
+#include <array>
+#endif
 
 namespace WebCore {
 
@@ -51,6 +54,14 @@ public:
     // Progress of the spring curve, from 0 to 1, at the given time since the start of the animation.
     static double springProgress(Seconds elapsedTime);
 
+#if PLATFORM(HAIKU)
+    // A wheel notch, or a step of a touchpad (Haiku's touchpads scroll with
+    // wheel steps too): starts a wheel animation from fromOffset, or continues
+    // the running one from where it is at the speed it has.
+    static bool wheelPhysicsEnabledHaiku();
+    bool startOrContinueWheelScrollHaiku(const FloatPoint& fromOffset, const FloatSize& delta, MonotonicTime eventTime);
+#endif
+
 private:
 
     void updateScrollExtents() final;
@@ -60,6 +71,24 @@ private:
     NODELETE Seconds durationFromDistance(const FloatSize&) const;
 
     bool animateScroll(MonotonicTime);
+
+#if PLATFORM(HAIKU)
+    // The first control point of an axis's cubic Bézier curve; the second is
+    // fixed. (0, 0) starts at rest.
+    struct WheelCurveHaiku {
+        double x1 { 0 };
+        double y1 { 0 };
+    };
+    FloatPoint wheelOffsetAtHaiku(MonotonicTime) const;
+    FloatSize wheelVelocityAtHaiku(MonotonicTime) const;
+
+    bool m_isWheelScrollHaiku { false };
+    // The times of the last steps, newest first, and how many there are.
+    std::array<MonotonicTime, 4> m_wheelEventTimesHaiku;
+    unsigned m_wheelEventCountHaiku { 0 };
+    WheelCurveHaiku m_wheelCurveXHaiku;
+    WheelCurveHaiku m_wheelCurveYHaiku;
+#endif
 
     Seconds m_duration;
     ScrollAnimationCurve m_curve { ScrollAnimationCurve::Default };

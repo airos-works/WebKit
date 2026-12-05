@@ -53,7 +53,7 @@ using namespace WebKit;
 static void gInitableInterfaceInit(GInitableIface*);
 
 struct _WebKitWebExtensionPrivate {
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)
     GRefPtr<GFile> path;
     RefPtr<WebExtension> extension;
     UTF8CString defaultLocale;
@@ -457,7 +457,7 @@ static void webkit_web_extension_class_init(WebKitWebExtensionClass* klass)
 
 static gboolean webkitWebExtensionInitableInit(GInitable* initable, GCancellable* cancellable, GError** error)
 {
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
     WebKitWebExtension* self = WEBKIT_WEB_EXTENSION(initable);
     GRefPtr<GFile> extensionPath = self->priv->path;
     g_return_val_if_fail(WEBKIT_IS_WEB_EXTENSION(self), FALSE);
@@ -485,7 +485,7 @@ static void gInitableInterfaceInit(GInitableIface* iface)
     iface->init = webkitWebExtensionInitableInit;
 }
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
 
 WebKitWebExtension* webkitWebExtensionCreate(HashMap<String, GRefPtr<GBytes>>&& resources, GError** error)
 {

@@ -13447,6 +13447,8 @@
                 "normal",
                 "flex-start",
                 "flex-end",
+                "flow-start",
+                "flow-end",
                 "center",
                 "space-between",
                 "space-around",
@@ -13492,6 +13494,8 @@
             "values": [
                 "flex-start",
                 "flex-end",
+                "flow-start",
+                "flow-end",
                 "center",
                 "baseline",
                 "stretch",
@@ -13539,6 +13543,8 @@
                 "auto",
                 "flex-start",
                 "flex-end",
+                "flow-start",
+                "flow-end",
                 "center",
                 "baseline",
                 "stretch",
@@ -13811,6 +13817,8 @@
                 "normal",
                 "flex-start",
                 "flex-end",
+                "flow-start",
+                "flow-end",
                 "center",
                 "space-between",
                 "space-around",
@@ -14331,7 +14339,7 @@
         "grid-auto-flow": {
             "animation-type": "discrete",
             "initial": "normal",
-            "initial-comment": "Current spec initial value is 'row'.",
+            "initial-comment": "The computed getter resolves this internal default to row, or to the automatic direction for grid lanes.",
             "codegen-properties": {
                 "extractor": {
                     "custom": true
@@ -14339,6 +14347,9 @@
                 "computed": {
                     "initial": {
                         "constexpr": true
+                    },
+                    "getter": {
+                        "custom": true
                     },
                     "value": {
                         "path": ["m_nonInheritedData", "rareData", "grid"],
@@ -19417,14 +19428,14 @@
             }
         },
         "<self-position>": {
-            "grammar": "center | start | end | self-start | self-end | flex-start | flex-end | anchor-center",
+            "grammar": "center | start | end | self-start | self-end | flow-start | flow-end | flex-start | flex-end | anchor-center",
             "specification": {
                 "category": "css-align",
                 "url": "https://www.w3.org/TR/css-align-3/#typedef-self-position"
             }
         },
         "<content-position>": {
-            "grammar": "center | start | end | flex-start | flex-end",
+            "grammar": "center | start | end | flow-start | flow-end | flex-start | flex-end",
             "specification": {
                 "category": "css-align",
                 "url": "https://www.w3.org/TR/css-align-3/#typedef-content-position"

@@ -31,6 +31,7 @@
     EnabledBySetting=EncryptedMediaAPIEnabled,
     ExportToWrappedFunction,
     DisabledByQuirk=hasBrokenEncryptedMediaAPISupport,
+    SecureContext,
     Exposed=Window
 ] interface MediaKeys {
     [CallWith=CurrentDocument] MediaKeySession createSession(optional MediaKeySessionType sessionType = "temporary");

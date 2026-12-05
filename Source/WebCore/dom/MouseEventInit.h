@@ -27,6 +27,7 @@
 
 #include <WebCore/EventModifierInit.h>
 #include <WebCore/EventTargetInlines.h>
+#include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
@@ -38,6 +39,9 @@ struct MouseEventInit : EventModifierInit {
     int16_t button { 0 };
     unsigned short buttons { 0 };
     RefPtr<EventTarget> relatedTarget;
+#if ENABLE(CANVAS_HIT_REGIONS)
+    String region;
+#endif
     double movementX { 0 };
     double movementY { 0 };
 };

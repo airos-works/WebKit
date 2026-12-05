@@ -36,6 +36,9 @@
 #include "FrameDestructionObserverInlines.h"
 #include "FrameLoader.h"
 #include "HTMLInputElement.h"
+#if ENABLE(CANVAS_HIT_REGIONS)
+#include "HTMLCanvasElement.h"
+#endif
 #include "InputEvent.h"
 #include "KeyboardEvent.h"
 #include "LocalFrame.h"
@@ -213,6 +216,12 @@ static void dispatchEventWithoutDebuggerDeferral(Node& node, Event& event)
     Ref document = node.document();
     RefPtr protectedView { document->view() };
 
+#if ENABLE(CANVAS_HIT_REGIONS)
+    if (auto* mouse = dynamicDowncast<MouseEvent>(event); mouse && mouse->isTrusted() && !mouse->isSimulated()) {
+        if (auto* canvas = dynamicDowncast<HTMLCanvasElement>(node))
+            mouse->setRegion(canvas->hitRegionAtAbsolutePoint(FloatPoint(mouse->absoluteLocation())));
+    }
+#endif
     auto typeInfo = eventNames().typeInfoForEvent(event.type());
     auto listenerCounts = eventListenerCounts(document, event);
 

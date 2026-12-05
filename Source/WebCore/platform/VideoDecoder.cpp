@@ -35,6 +35,10 @@
 #include "VideoDecoderGStreamer.h"
 #endif
 
+#if ENABLE(WEB_CODECS) && USE(LIBWEBRTC) && PLATFORM(HAIKU)
+#include "WebCodecsHaiku.h"
+#endif
+
 #include <wtf/UniqueRef.h>
 #include <wtf/text/WTFString.h>
 
@@ -113,6 +117,9 @@ void VideoDecoder::createLocalDecoder(const String& codecName, const Config& con
     }
 #elif USE(GSTREAMER)
     GStreamerVideoDecoder::create(codecName, config, WTF::move(callback), WTF::move(outputCallback));
+    return;
+#elif ENABLE(WEB_CODECS) && USE(LIBWEBRTC) && PLATFORM(HAIKU)
+    createLibWebRTCVideoDecoderHaiku(codecName, config, WTF::move(callback), WTF::move(outputCallback));
     return;
 #else
     UNUSED_PARAM(codecName);

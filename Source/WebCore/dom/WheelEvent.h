@@ -49,6 +49,7 @@ public:
         double deltaY { 0 };
         double deltaZ { 0 };
         unsigned deltaMode { DOM_DELTA_PIXEL };
+        bool momentum { false };
         int wheelDeltaX { 0 }; // Deprecated.
         int wheelDeltaY { 0 }; // Deprecated.
     };
@@ -64,6 +65,7 @@ public:
     int wheelDeltaX() const { return m_wheelDelta.x(); } // Deprecated, negative when scrolling right.
     int wheelDeltaY() const { return m_wheelDelta.y(); } // Deprecated, negative when scrolling down.
     unsigned deltaMode() const { return m_deltaMode; }
+    bool momentum() const { return m_momentum; }
 
     bool webkitDirectionInvertedFromDevice() const { return m_underlyingPlatformEvent && m_underlyingPlatformEvent.value().directionInvertedFromDevice(); }
 
@@ -82,6 +84,7 @@ private:
     double m_deltaY { 0 };
     double m_deltaZ { 0 };
     unsigned m_deltaMode { DOM_DELTA_PIXEL };
+    bool m_momentum { false };
     std::optional<PlatformWheelEvent> m_underlyingPlatformEvent;
 };
 

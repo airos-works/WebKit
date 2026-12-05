@@ -26,20 +26,35 @@
 
 #if ENABLE(WEB_RTC)
 
+#include "RTCIceCandidate.h"
 #include "RTCIceGatheringState.h"
+#include "RTCIceRole.h"
 #include "RTCIceTransportState.h"
 #include <wtf/AbstractRefCountedAndCanMakeWeakPtr.h>
+#include <wtf/Vector.h>
 
 namespace WebCore {
 
-class RTCIceCandidate;
+class RTCIceCandidatePair;
+class RTCSessionDescription;
+
+struct RTCIceParameters {
+    String usernameFragment;
+    String password;
+};
+
+struct RTCIceTransportDescription {
+    std::optional<RTCIceParameters> parameters;
+    Vector<Ref<RTCIceCandidate>> candidates;
+};
 
 class RTCIceTransportBackendClient : public AbstractRefCountedAndCanMakeWeakPtr<RTCIceTransportBackendClient> {
 public:
     virtual ~RTCIceTransportBackendClient() = default;
     virtual void onStateChanged(RTCIceTransportState) = 0;
     virtual void onGatheringStateChanged(RTCIceGatheringState) = 0;
-    virtual void onSelectedCandidatePairChanged(RefPtr<RTCIceCandidate>&&, RefPtr<RTCIceCandidate>&&) = 0;
+    virtual void onSelectedCandidatePairChanged(RefPtr<RTCIceCandidatePair>&&) = 0;
+    virtual void onRoleChanged(RTCIceRole) = 0;
 };
 
 class RTCIceTransportBackend {
@@ -49,6 +64,9 @@ public:
 
     virtual void registerClient(RTCIceTransportBackendClient&) = 0;
     virtual void unregisterClient() = 0;
+    virtual RTCIceRole startObservingRole() = 0;
+    virtual RTCIceTransportDescription description(const RTCSessionDescription&, RTCIceComponent) = 0;
+    virtual void checkForClosure() = 0;
 };
 
 inline bool operator==(const RTCIceTransportBackend& a, const RTCIceTransportBackend& b)

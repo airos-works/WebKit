@@ -118,6 +118,12 @@ public:
 
     void notifyScrollingTreesDisplayDidRefresh(WebCore::PlatformDisplayID);
 
+#if USE(SUMMIT) && ENABLE(ASYNC_SCROLLING) && ENABLE(SCROLLING_THREAD)
+    // A compositor has taken a frame's scene (its thread): the scroll
+    // animations running are sampled for the next frame at once.
+    void compositorDidFlushFrameHaiku();
+#endif
+
 private:
     // IPC::MessageReceiver overrides.
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
@@ -142,6 +148,11 @@ private:
     void dispatchWheelEventViaMainThread(WebCore::PageIdentifier, const WebWheelEvent&, OptionSet<WebCore::WheelEventProcessingSteps>, CompletionHandler<void(bool)>&&);
 
     void internalWheelEvent(WebCore::PageIdentifier, const WebWheelEvent&, WebCore::RectEdges<WebCore::RubberBandingBehavior> rubberBandableEdges, CompletionHandler<void(bool)>&&);
+
+#if USE(SUMMIT) && ENABLE(ASYNC_SCROLLING) && ENABLE(SCROLLING_THREAD)
+    void scheduleHaikuScrollRefresh();
+    void refreshHaikuScrollingTrees();
+#endif
 
 #if ENABLE(IOS_TOUCH_EVENTS)
     void dispatchTouchEvents();
@@ -177,6 +188,9 @@ private:
 #if ENABLE(ASYNC_SCROLLING) && ENABLE(SCROLLING_THREAD)
     Lock m_scrollingTreesLock;
     HashMap<WebCore::PageIdentifier, Ref<WebCore::ThreadedScrollingTree>> m_scrollingTrees WTF_GUARDED_BY_LOCK(m_scrollingTreesLock);
+#if USE(SUMMIT)
+    bool m_haikuScrollRefreshScheduled { false };
+#endif
 #endif
     const std::unique_ptr<WebCore::WheelEventDeltaFilter> m_recentWheelEventDeltaFilter;
 #if ENABLE(IOS_TOUCH_EVENTS)

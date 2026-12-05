@@ -29,6 +29,9 @@
 
 #include "config.h"
 #include "DocumentLoader.h"
+#if ENABLE(CONTENT_EXTENSIONS) && USE(SUMMIT)
+#include "SummitContentBlocker.h"
+#endif
 
 #include "Archive.h"
 #include "ArchiveResourceCollection.h"
@@ -694,6 +697,15 @@ void DocumentLoader::willSendRequest(ResourceRequest&& newRequest, const Resourc
         DOCUMENTLOADER_RELEASE_LOG("willSendRequest: With no provisional document loader");
 
     bool didReceiveRedirectResponse = !redirectResponse.isNull();
+#if USE(SUMMIT)
+    // A redirect between origins makes the navigation ineligible for a
+    // cross-document view transition. Upstream learns it from the main
+    // response's load metrics, which the curl backend only has once the load
+    // finishes, so a same-origin page reached through a cross-origin redirect
+    // got a ViewTransition (#183).
+    if (didReceiveRedirectResponse && !SecurityOrigin::create(redirectResponse.url())->isSameOriginAs(SecurityOrigin::create(newRequest.url())))
+        m_hasCrossOriginRedirect = true;
+#endif
     if (!protect(frameLoader())->checkIfFormActionAllowedByCSP(newRequest.url(), didReceiveRedirectResponse, redirectResponse.url())) {
         DOCUMENTLOADER_RELEASE_LOG("willSendRequest: canceling - form action not allowed by CSP");
         cancelMainResourceLoad(protect(frameLoader())->cancelledError(newRequest));
@@ -967,6 +979,14 @@ void DocumentLoader::responseReceived(const CachedResource& resource, const Reso
         if (!m_contentSecurityPolicy)
             m_contentSecurityPolicy = makeUnique<ContentSecurityPolicy>(URL { response.url() }, nullptr, reportingClient);
         protect(contentSecurityPolicy())->didReceiveHeaders(ContentSecurityPolicyResponseHeaders { response }, m_request.httpReferrer(), ContentSecurityPolicy::ReportParsingErrors::No);
+#if ENABLE(CONTENT_EXTENSIONS) && USE(SUMMIT)
+        // The policies of Summit's $csp rules (#321), as if the response had
+        // them too.
+        if (m_summitRequests) {
+            for (auto& policy : m_summitRequests->contentSecurityPolicies())
+                protect(contentSecurityPolicy())->didReceiveHeader(policy, ContentSecurityPolicyHeaderType::Enforce, ContentSecurityPolicy::PolicyFrom::HTTPHeader, String { m_request.httpReferrer() }, response.httpStatusCode());
+        }
+#endif
     }
     if (frame && frame->document() && frame->document()->settings().crossOriginOpenerPolicyEnabled())
         m_responseCOOP = obtainCrossOriginOpenerPolicy(response, credentiallessSupport(frame->document()->settingsValues()));
@@ -2374,6 +2394,18 @@ void DocumentLoader::loadMainResource(ResourceRequest&& request)
     else
         mainResourceRequest.resourceRequest().setShouldBlockThirdPartyStorage(frameLoader()->frame().settings().storageBlockingPolicy() == StorageBlockingPolicy::BlockThirdParty);
 
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #323): the page's first language
+    // only. A main frame's protection is this loader's (from the website
+    // policies just decided); a subframe's is its page's.
+    if (mainResourceRequest.resourceRequest().url().protocolIsInHTTPFamily()) {
+        RefPtr page = frame->page();
+        auto protections = frame->isMainFrame() || !page ? m_advancedPrivacyProtections : page->advancedPrivacyProtections();
+        if (protections.contains(AdvancedPrivacyProtections::FingerprintingProtections))
+            mainResourceRequest.resourceRequest().setHTTPHeaderField(HTTPHeaderName::AcceptLanguage, FrameLoader::fingerprintingProtectionAcceptLanguage());
+    }
+#endif
+
     auto mainResourceOrError = m_cachedResourceLoader->requestMainResource(WTF::move(mainResourceRequest));
 
     if (!mainResourceOrError) {
@@ -2672,6 +2704,15 @@ void DocumentLoader::addPendingContentExtensionSheet(const String& identifier, S
     ASSERT(!m_gotFirstByte);
     m_pendingNamedContentExtensionStyleSheets.set(identifier, sheet);
 }
+
+#if USE(SUMMIT)
+ContentExtensions::SummitDocumentRequests& DocumentLoader::summitRequests()
+{
+    if (!m_summitRequests)
+        m_summitRequests = makeUnique<ContentExtensions::SummitDocumentRequests>();
+    return *m_summitRequests;
+}
+#endif
 
 void DocumentLoader::addPendingContentExtensionDisplayNoneSelector(const String& identifier, const String& selector, uint32_t selectorID)
 {

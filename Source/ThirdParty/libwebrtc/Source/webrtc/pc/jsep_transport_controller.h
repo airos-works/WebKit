@@ -530,6 +530,7 @@ class JsepTransportController final {
 
   IceConfig ice_config_;
   IceRole ice_role_ = ICEROLE_CONTROLLING;
+  bool has_negotiated_ice_role_ RTC_GUARDED_BY(network_thread_) = false;
   scoped_refptr<RTCCertificate> certificate_;
   // True once SetLocalCertificate() has accepted a certificate. The
   // certificate itself is only used on the network thread (`certificate_`).

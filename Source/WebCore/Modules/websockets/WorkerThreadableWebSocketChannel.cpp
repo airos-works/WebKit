@@ -385,11 +385,17 @@ void WorkerThreadableWebSocketChannel::Bridge::initialize(WorkerGlobalScope& sco
     RefPtr<Peer> peer;
 
     BinarySemaphore semaphore;
-    m_loaderProxy->postTaskToLoader([&semaphore, &peer, workerThread = Ref { scope.thread() }, workerContextIdentifier = scope.identifier(), workerClientWrapper = m_workerClientWrapper, taskMode = m_taskMode.isolatedCopy(), provider = m_socketProvider](ScriptExecutionContext& context) mutable {
+    auto createPeer = [&semaphore, &peer, workerThread = Ref { scope.thread() }, workerContextIdentifier = scope.identifier(), workerClientWrapper = m_workerClientWrapper, taskMode = m_taskMode.isolatedCopy(), provider = m_socketProvider](ScriptExecutionContext& context) mutable {
         peer = mainThreadInitialize(context, workerThread.get(), workerContextIdentifier, WTF::move(workerClientWrapper), taskMode, WTF::move(provider), IsInitiatedByWorker::Yes);
         semaphore.signal();
-    });
-    {
+    };
+    if (isMainThread()) {
+        // A worker that runs on the main thread, as a web extension's service
+        // worker does, would wait here for a turn of the very loop it holds
+        // up: create the peer now, on the document of its loader.
+        ScriptExecutionContext::ensureOnContextThread(m_loaderProxy->loaderContextIdentifier(), WTF::move(createPeer));
+    } else {
+        m_loaderProxy->postTaskToLoader(WTF::move(createPeer));
         JSC::VMBlockingScope blockingScope(scope.vm());
         semaphore.wait();
     }

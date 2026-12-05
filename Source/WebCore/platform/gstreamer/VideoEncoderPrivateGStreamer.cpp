@@ -149,6 +149,13 @@ enum EncoderId {
     SvtAv1,
     QualcommH264,
     QualcommH265,
+#if USE(SUMMIT) && OS(ANDROID)
+    AndroidMediaCodecH264,
+    AndroidMediaCodecH265,
+    AndroidMediaCodecVp8,
+    AndroidMediaCodecVp9,
+    AndroidMediaCodecAv1,
+#endif
 };
 
 class Encoders {
@@ -482,6 +489,34 @@ void videoEncoderSetFrameRate(WebKitVideoEncoder* self, double frameRate)
     auto priv = self->priv;
 
     GST_DEBUG_OBJECT(self, "Setting framerate to %f FPS", frameRate);
+#if USE(SUMMIT)
+    // The callers (VideoEncoderGStreamer, GStreamerVideoEncoderFactory) put
+    // the frame rate in the caps of every frame they push, which the encoder
+    // takes it from. Pinning it in the capsfilters too raced with the frames
+    // on their way: these calls come from another thread, so a frame still
+    // carrying the previous rate met a filter that already wanted the new one,
+    // which videoconvertscale cannot convert to, and the encoder stopped for
+    // good (not-negotiated) at the first rate change of a WebRTC call.
+    auto unpinFrameRate = [](GstElement* capsFilter) {
+        GRefPtr<GstCaps> caps;
+        g_object_get(capsFilter, "caps", &caps.outPtr(), nullptr);
+        if (!caps || gst_caps_is_any(caps.get()))
+            return;
+        bool pinned = false;
+        for (unsigned i = 0; i < gst_caps_get_size(caps.get()); i++)
+            pinned |= gst_structure_has_field(gst_caps_get_structure(caps.get(), i), "framerate");
+        if (!pinned)
+            return;
+        GRefPtr writableCaps = adoptGRef(gst_caps_make_writable(caps.leakRef()));
+        for (unsigned i = 0; i < gst_caps_get_size(writableCaps.get()); i++)
+            gst_structure_remove_field(gst_caps_get_structure(writableCaps.get(), i), "framerate");
+        g_object_set(capsFilter, "caps", writableCaps.get(), nullptr);
+    };
+    if (GRefPtr inputCapsfilter = adoptGRef(gst_bin_get_by_name(GST_BIN_CAST(self), "input-capsfilter")))
+        unpinFrameRate(inputCapsfilter.get());
+    if (priv->outputCapsFilter)
+        unpinFrameRate(priv->outputCapsFilter.get());
+#else
     int framerateNumerator, framerateDenominator;
     gst_util_double_to_fraction(frameRate, &framerateNumerator, &framerateDenominator);
 
@@ -503,6 +538,7 @@ void videoEncoderSetFrameRate(WebKitVideoEncoder* self, double frameRate)
     writableCaps = adoptGRef(gst_caps_make_writable(caps.leakRef()));
     gst_caps_set_simple(writableCaps.get(), "framerate", GST_TYPE_FRACTION, framerateNumerator, framerateDenominator, nullptr);
     g_object_set(priv->outputCapsFilter.get(), "caps", writableCaps.get(), nullptr);
+#endif
 }
 
 static void videoEncoderSetProperty(GObject* object, guint propertyId, const GValue* value, GParamSpec* pspec)
@@ -626,6 +662,63 @@ static void setVaLatencyMode(GstElement* encoder, LatencyMode mode)
         break;
     };
 }
+
+#if USE(SUMMIT) && OS(ANDROID)
+// The phone's hardware encoders, through MediaCodec: GStreamer's androidmedia
+// registers each of the device's codecs as amcvidenc-<codec name>, hardware
+// ones at PRIMARY + 1, above openh264enc and vp8enc, so that WebRTC calls and
+// WebCodecs encode on the video block rather than the CPU (battery), as the
+// decoders already do. Their names differ from device to device, so they are
+// found in the registry: the highest ranked one for each format.
+// SUMMIT_ANDROID_SOFTWARE_ENCODERS=1 also takes MediaCodec's software ones
+// (c2.android.*, MARGINAL) and ranks them as hardware ones, to try this on an
+// emulator.
+static void registerAndroidMediaCodecEncoders()
+{
+    struct Format {
+        EncoderId id;
+        ASCIILiteral mediaType;
+        ASCIILiteral parserName;
+        ASCIILiteral encodedFormat;
+    };
+    static constexpr std::array formats {
+        Format { AndroidMediaCodecH264, "video/x-h264"_s, "h264parse"_s, "video/x-h264,alignment=au,stream-format=avc"_s },
+        Format { AndroidMediaCodecH265, "video/x-h265"_s, "h265parse"_s, "video/x-h265,alignment=au,stream-format=hvc1"_s },
+        Format { AndroidMediaCodecVp8, "video/x-vp8"_s, { }, { } },
+        Format { AndroidMediaCodecVp9, "video/x-vp9"_s, { }, { } },
+        Format { AndroidMediaCodecAv1, "video/x-av1"_s, "av1parse"_s, "video/x-av1,stream-format=obu-stream"_s },
+    };
+
+    const char* software = g_getenv("SUMMIT_ANDROID_SOFTWARE_ENCODERS");
+    unsigned minimumRank = software && !g_strcmp0(software, "1") ? GST_RANK_MARGINAL : GST_RANK_PRIMARY + 1;
+    GList* factories = gst_element_factory_list_get_elements(GST_ELEMENT_FACTORY_TYPE_VIDEO_ENCODER, static_cast<GstRank>(minimumRank));
+    factories = g_list_sort(factories, gst_plugin_feature_rank_compare_func);
+
+    for (const auto& format : formats) {
+        GRefPtr formatCaps = adoptGRef(gst_caps_from_string(format.mediaType.characters()));
+        for (GList* item = factories; item; item = item->next) {
+            auto* factory = GST_ELEMENT_FACTORY_CAST(item->data);
+            const char* name = gst_plugin_feature_get_name(GST_PLUGIN_FEATURE_CAST(factory));
+            if (!g_str_has_prefix(name, "amcvidenc-") || !gst_element_factory_can_src_any_caps(factory, formatCaps.get()))
+                continue;
+            // Tried as hardware ones would be, ahead of openh264enc and vp8enc.
+            if (minimumRank < GST_RANK_PRIMARY + 1)
+                gst_plugin_feature_set_rank(GST_PLUGIN_FEATURE_CAST(factory), GST_RANK_PRIMARY + 1);
+            // The registry keeps its names for good; the definition keeps the factory too.
+            auto factoryName = ASCIILiteral::fromLiteralUnsafe(g_intern_string(name));
+            Encoders::registerEncoder(format.id, factoryName, format.parserName, format.mediaType, format.encodedFormat,
+                [](WebKitVideoEncoder* self) {
+                    if (self->priv->parser && gstObjectHasProperty(self->priv->parser.get(), "config-interval"_s))
+                        g_object_set(self->priv->parser.get(), "config-interval", 1, nullptr);
+                }, "bitrate"_s, setBitrateBitPerSec, "i-frame-interval"_s, [](GstElement*, BitrateMode) {
+                    // MediaCodec's bitrate mode is not a property of the element.
+                }, [](GstElement*, LatencyMode) { });
+            break;
+        }
+    }
+    gst_plugin_feature_list_free(factories);
+}
+#endif
 
 static void webkit_video_encoder_class_init(WebKitVideoEncoderClass* klass)
 {
@@ -1012,6 +1105,10 @@ static void webkit_video_encoder_class_init(WebKitVideoEncoderClass* klass)
         };
         gst_util_set_object_arg(G_OBJECT(element), "control-rate", controlRate.characters());
     }, [](GstElement*, LatencyMode) { });
+
+#if USE(SUMMIT) && OS(ANDROID)
+    registerAndroidMediaCodecEncoders();
+#endif
 
     auto srcPadTemplateCaps = createSrcPadTemplateCaps();
     gst_element_class_add_pad_template(elementClass, gst_pad_template_new("src", GST_PAD_SRC, GST_PAD_ALWAYS, srcPadTemplateCaps.get()));

@@ -46,7 +46,11 @@ private:
     const void* backend() const final { return m_backend.ptr(); }
     void registerClient(RTCIceTransportBackendClient&) final;
     void unregisterClient() final;
+    RTCIceRole startObservingRole() final;
+    void checkForClosure() final;
+    RTCIceTransportDescription description(const RTCSessionDescription&, RTCIceComponent) final;
 
+    String m_transportName;
     const Ref<webrtc::IceTransportInterface> m_backend;
     const RefPtr<LibWebRTCIceTransportBackendObserver> m_observer;
 };

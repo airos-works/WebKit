@@ -206,14 +206,23 @@ public:
         , m_condition(vm.traps().m_condition)
     {
         activateSignalHandlersFor(Signal::AccessFault);
+#if OS(HAIKU) && CPU(X86_64)
+        // Older Haiku kernels deliver the x86 halt instruction's #GP as
+        // SIGILL/ILL_PRVOPC; newer kernels use SIGBUS/BUS_OBJERR.
+        activateSignalHandlersFor(Signal::IllegalInstruction);
+#endif
     }
 
     static void initializeSignals()
     {
         static std::once_flag once;
         std::call_once(once, [] {
-            addSignalHandler(Signal::AccessFault, [] (Signal signal, SigInfo&, PlatformRegisters& registers) -> SignalAction {
+            auto handleTrap = [] (Signal signal, SigInfo&, PlatformRegisters& registers) -> SignalAction {
+#if OS(HAIKU) && CPU(X86_64)
+                RELEASE_ASSERT(signal == Signal::AccessFault || signal == Signal::IllegalInstruction);
+#else
                 RELEASE_ASSERT(signal == Signal::AccessFault);
+#endif
                 auto signalContext = SignalContext::tryCreate(registers);
                 if (!signalContext)
                     return SignalAction::NotHandled;
@@ -257,7 +266,14 @@ public:
                 RELEASE_ASSERT(sawCurrentCodeBlock);
                 
                 return SignalAction::Handled; // We've successfully jettisoned the codeBlocks.
-            });
+            };
+#if OS(HAIKU) && CPU(X86_64)
+            // The handler accepts only PCs registered for installed VM trap
+            // breakpoints. Other illegal instructions keep their normal path.
+            auto handleLegacyTrap = handleTrap;
+            addSignalHandler(Signal::IllegalInstruction, WTF::move(handleLegacyTrap));
+#endif
+            addSignalHandler(Signal::AccessFault, WTF::move(handleTrap));
         });
     }
 

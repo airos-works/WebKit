@@ -97,6 +97,7 @@ public:
     static void callOnWebRTCNetworkThread(Function<void()>&&);
     static void callOnWebRTCSignalingThread(Function<void()>&&);
     NODELETE static bool hasWebRTCThreads();
+    static webrtc::Thread& networkThread();
     NODELETE static webrtc::Thread& signalingThread();
 
     // Used for mock testing

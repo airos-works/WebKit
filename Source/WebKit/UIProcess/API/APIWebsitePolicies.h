@@ -131,6 +131,10 @@ public:
 
     OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtections() const { return m_data.advancedPrivacyProtections; }
     void setAdvancedPrivacyProtections(OptionSet<WebCore::AdvancedPrivacyProtections> policy) { m_data.advancedPrivacyProtections = policy; }
+#if USE(SUMMIT)
+    std::optional<uint64_t> noiseInjectionHashSalt() const { return m_data.noiseInjectionHashSalt; }
+    void setNoiseInjectionHashSalt(std::optional<uint64_t> salt) { m_data.noiseInjectionHashSalt = salt; }
+#endif
 
     bool idempotentModeAutosizingOnlyHonorsPercentages() const { return m_data.idempotentModeAutosizingOnlyHonorsPercentages; }
     void setIdempotentModeAutosizingOnlyHonorsPercentages(bool idempotentModeAutosizingOnlyHonorsPercentages) { m_data.idempotentModeAutosizingOnlyHonorsPercentages = idempotentModeAutosizingOnlyHonorsPercentages; }

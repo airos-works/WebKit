@@ -28,6 +28,7 @@
 
 #if ENABLE(SPEECH_SYNTHESIS)
 
+#include "AdvancedPrivacyProtections.h"
 #include "ContextDestructionObserverInlines.h"
 #include "DocumentPage.h"
 #include "EventNames.h"
@@ -42,6 +43,7 @@
 #include "SpeechSynthesisEvent.h"
 #include "SpeechSynthesisUtterance.h"
 #include "UserGestureIndicator.h"
+#include <wtf/Language.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -124,6 +126,31 @@ const Vector<Ref<SpeechSynthesisVoice>>& SpeechSynthesis::getVoices()
     m_voiceList = voiceList.map([](const Ref<PlatformSpeechSynthesisVoice>& voice) {
         return SpeechSynthesisVoice::create(voice);
     });
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #323): only the voices of the
+    // user's language (else the default voice), not every voice installed.
+    if (RefPtr context = scriptExecutionContext(); context && context->advancedPrivacyProtections().contains(AdvancedPrivacyProtections::FingerprintingProtections)) {
+        auto primarySubtag = [](const String& language) {
+            auto end = language.find([](char16_t character) { return character == '-' || character == '_'; });
+            return end == notFound ? language : language.left(end);
+        };
+        auto language = primarySubtag(defaultLanguage());
+        Vector<Ref<SpeechSynthesisVoice>> reduced;
+        for (auto& voice : *m_voiceList) {
+            if (equalIgnoringASCIICase(primarySubtag(voice->lang()), language))
+                reduced.append(voice);
+        }
+        if (reduced.isEmpty()) {
+            for (auto& voice : *m_voiceList) {
+                if (voice->isDefault()) {
+                    reduced.append(voice);
+                    break;
+                }
+            }
+        }
+        m_voiceList = WTF::move(reduced);
+    }
+#endif
 
     return *m_voiceList;
 }

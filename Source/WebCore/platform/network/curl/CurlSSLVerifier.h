@@ -39,6 +39,12 @@ class CurlSSLVerifier {
     WTF_MAKE_NONCOPYABLE(CurlSSLVerifier);
 public:
     CurlSSLVerifier(void* sslCtx);
+#if USE(SUMMIT)
+    // A certificate the user accepted on a warning: the connection is
+    // trusted when, and only when, its leaf has this SHA-256.
+    CurlSSLVerifier(void* sslCtx, const Vector<uint8_t>& pinnedLeafSHA256);
+    WEBCORE_EXPORT static Vector<uint8_t> leafSHA256Haiku(const CertificateInfo&);
+#endif
 
     std::unique_ptr<WebCore::CertificateInfo> createCertificateInfo(std::optional<long>&&);
 
@@ -47,6 +53,9 @@ private:
     void collectInfo(X509_STORE_CTX*);
 
     CertificateInfo::CertificateChain m_certificateChain;
+#if USE(SUMMIT)
+    Vector<uint8_t> m_pinnedLeafSHA256;
+#endif
 };
 
 } // namespace WebCore

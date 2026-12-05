@@ -33,6 +33,7 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/URL.h>
 #include <wtf/text/MakeString.h>
+#include <wtf/text/StringToIntegerConversion.h>
 
 namespace WebCore {
 
@@ -52,6 +53,13 @@ UserContentURLPattern::UserContentURLPattern(StringView scheme, StringView host,
         return;
     }
 
+#if USE(SUMMIT)
+    if (!takePort()) {
+        m_error = Error::InvalidHost;
+        return;
+    }
+#endif
+
     normalizeHostAndSetMatchSubdomains();
 
     // No other '*' can occur in the host after it is normalized.
@@ -66,6 +74,7 @@ UserContentURLPattern::UserContentURLPattern(StringView scheme, StringView host,
         return;
     }
 
+#if !USE(SUMMIT)
     // No port is allowed in patterns.
     if (m_host.startsWith('[')) {
         auto ipv6End = m_host.find(']');
@@ -82,6 +91,7 @@ UserContentURLPattern::UserContentURLPattern(StringView scheme, StringView host,
         m_error = Error::InvalidHost;
         return;
     }
+#endif
 
     m_path = path.toString();
     if (!m_path.startsWith("/"_s)) {
@@ -116,27 +126,134 @@ std::optional<RegistrableDomain> UserContentURLPattern::siteMatchedByPatterns(co
 bool UserContentURLPattern::operator==(const UserContentURLPattern& other) const
 {
     return this == &other || (m_error == other.m_error && m_matchSubdomains == other.m_matchSubdomains
-        && m_scheme == other.m_scheme && m_host == other.m_host && m_path == other.m_path);
+        && m_scheme == other.m_scheme && m_host == other.m_host && m_path == other.m_path && m_port == other.m_port);
+}
+
+#if USE(SUMMIT)
+// Chrome's match patterns may name a port: "http://localhost:3000/*" (a port of
+// '*' or none matches every port). The host keeps the rest.
+bool UserContentURLPattern::takePort()
+{
+    m_port = { };
+    size_t searchFrom = 0;
+    if (m_host.startsWith('[')) {
+        auto ipv6End = m_host.find(']');
+        if (ipv6End == notFound)
+            return false;
+        searchFrom = ipv6End;
+    }
+    auto colon = m_host.find(':', searchFrom);
+    if (colon == notFound)
+        return true;
+    auto port = m_host.substring(colon + 1);
+    if (port != "*"_s) {
+        if (port.isEmpty() || port.length() > 5)
+            return false;
+        for (auto character : StringView { port }.codeUnits()) {
+            if (!isASCIIDigit(character))
+                return false;
+        }
+        if (parseInteger<uint32_t>(port).value_or(65536) > 65535)
+            return false;
+    }
+    m_host = m_host.left(colon);
+    if (port != "*"_s)
+        m_port = WTF::move(port);
+    return !m_host.isEmpty();
+}
+#endif
+
+bool UserContentURLPattern::matchesPort(const URL& url) const
+{
+    if (m_port.isEmpty())
+        return true;
+    auto port = url.port();
+    if (!port)
+        port = defaultPortForProtocol(url.protocol());
+    return port && *port == parseInteger<uint16_t>(m_port).value_or(0);
+}
+
+// Web extension globs: '*' matches any run of characters, '?' exactly one.
+bool UserContentURLPattern::matchesGlob(StringView glob, StringView test)
+{
+    size_t globIndex = 0;
+    size_t testIndex = 0;
+    size_t starIndex = notFound;
+    size_t starTestIndex = 0;
+    while (testIndex < test.length()) {
+        if (globIndex < glob.length() && (glob[globIndex] == '?' || glob[globIndex] == test[testIndex])) {
+            ++globIndex;
+            ++testIndex;
+        } else if (globIndex < glob.length() && glob[globIndex] == '*') {
+            starIndex = globIndex++;
+            starTestIndex = testIndex;
+        } else if (starIndex != notFound) {
+            globIndex = starIndex + 1;
+            testIndex = ++starTestIndex;
+        } else
+            return false;
+    }
+    while (globIndex < glob.length() && glob[globIndex] == '*')
+        ++globIndex;
+    return globIndex == glob.length();
+}
+
+bool UserContentURLPattern::matchesSession(const Vector<String>& allowlist, uint64_t sessionID, bool ephemeral)
+{
+    static constexpr auto sessionPrefix = "summit-session:"_s;
+    bool limited = false;
+    for (auto& entry : allowlist) {
+        if (!entry.startsWith(sessionPrefix))
+            continue;
+        limited = true;
+        auto value = StringView { entry }.substring(sessionPrefix.length());
+        if ((value == "private"_s && ephemeral) || parseInteger<uint64_t>(value) == sessionID)
+            return true;
+    }
+    return !limited;
 }
 
 bool UserContentURLPattern::matchesPatterns(const URL& url, const Vector<String>& allowlist, const Vector<String>& blocklist)
 {
     // In order for a URL to be a match it has to be present in the allowlist and not present in the blocklist.
     // If there is no allowlist at all, then all URLs are assumed to be in the allowlist.
+    static constexpr auto includeGlobPrefix = "summit-include-glob:"_s;
+    static constexpr auto excludeGlobPrefix = "summit-exclude-glob:"_s;
+    bool hasIncludeGlobs = false;
+    bool matchesIncludeGlob = false;
+    bool hasAllowPatterns = false;
     bool matchesAllowlist = allowlist.isEmpty();
     if (!matchesAllowlist) {
         for (auto& entry : borrow(allowlist)) {
-            UserContentURLPattern contentPattern(entry);
-            if (contentPattern.matches(url)) {
-                matchesAllowlist = true;
-                break;
+            if (entry.startsWith(includeGlobPrefix)) {
+                hasIncludeGlobs = true;
+                if (!matchesIncludeGlob)
+                    matchesIncludeGlob = matchesGlob(StringView { entry }.substring(includeGlobPrefix.length()), url.string());
+                continue;
             }
+            hasAllowPatterns = true;
+            if (matchesAllowlist)
+                continue;
+            UserContentURLPattern contentPattern(entry);
+            if (contentPattern.matches(url))
+                matchesAllowlist = true;
         }
+        if (!hasAllowPatterns)
+            matchesAllowlist = true;
+        if (hasIncludeGlobs && !matchesIncludeGlob)
+            return false;
     }
 
     bool matchesBlocklist = false;
     if (!blocklist.isEmpty()) {
         for (auto& entry : borrow(blocklist)) {
+            if (entry.startsWith(excludeGlobPrefix)) {
+                if (matchesGlob(StringView { entry }.substring(excludeGlobPrefix.length()), url.string())) {
+                    matchesBlocklist = true;
+                    break;
+                }
+                continue;
+            }
             UserContentURLPattern contentPattern(entry);
             if (contentPattern.matches(url)) {
                 matchesBlocklist = true;
@@ -170,6 +287,18 @@ UserContentURLPattern::Error UserContentURLPattern::parse(StringView pattern)
 {
     static constexpr ASCIILiteral schemeSeparator = "://"_s;
 
+#if USE(SUMMIT)
+    // Firefox's data: patterns have no host and match the rest of the URL
+    // ("data:*", "data:text/html,*").
+    if (pattern.startsWithIgnoringASCIICase("data:"_s) && pattern.find(schemeSeparator) == notFound) {
+        m_scheme = "data"_s;
+        m_host = emptyString();
+        m_matchSubdomains = false;
+        m_path = pattern.substring(5).toString();
+        return Error::None;
+    }
+#endif
+
     size_t schemeEndPos = pattern.find(schemeSeparator);
     if (schemeEndPos == notFound)
         return Error::MissingScheme;
@@ -188,6 +317,11 @@ UserContentURLPattern::Error UserContentURLPattern::parse(StringView pattern)
     m_host = pattern.substring(hostStartPos, pathStartPos - hostStartPos).toString();
     m_matchSubdomains = false;
 
+#if USE(SUMMIT)
+    if (!takePort())
+        return Error::InvalidHost;
+#endif
+
     normalizeHostAndSetMatchSubdomains();
 
     // No other '*' can occur in the host after it is normalized.
@@ -198,6 +332,7 @@ UserContentURLPattern::Error UserContentURLPattern::parse(StringView pattern)
     if (m_host.find('@') != notFound)
         return Error::InvalidHost;
 
+#if !USE(SUMMIT)
     // No port is allowed in patterns.
     if (m_host.startsWith('[')) {
         auto ipv6End = m_host.find(']');
@@ -208,6 +343,7 @@ UserContentURLPattern::Error UserContentURLPattern::parse(StringView pattern)
             return Error::InvalidHost;
     } else if (m_host.find(':') != notFound)
         return Error::InvalidHost;
+#endif
 
     m_path = pattern.right(pattern.length() - pathStartPos).toString();
 
@@ -216,13 +352,10 @@ UserContentURLPattern::Error UserContentURLPattern::parse(StringView pattern)
 
 String UserContentURLPattern::originalHost() const
 {
-    if (matchAllHosts())
-        return "*"_s;
-
-    if (m_matchSubdomains)
-        return makeString("*."_s, m_host);
-
-    return m_host;
+    String host = matchAllHosts() ? "*"_s : m_matchSubdomains ? makeString("*."_s, m_host) : m_host;
+    if (!m_port.isEmpty())
+        return makeString(host, ':', m_port);
+    return host;
 }
 
 bool UserContentURLPattern::matchesScheme(const URL& url) const

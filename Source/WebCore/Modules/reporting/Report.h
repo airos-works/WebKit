@@ -84,6 +84,15 @@ public:
         bool reportOnly;
     };
 
+    struct PermissionsPolicyViolationReportBody {
+        String featureId;
+        String sourceFile;
+        std::optional<int> lineNumber;
+        std::optional<int> columnNumber;
+        String disposition;
+        String message;
+    };
+
     struct TestReportBody {
         String message;
     };

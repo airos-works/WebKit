@@ -240,6 +240,11 @@ void LibWebRTCProvider::callOnWebRTCSignalingThread(Function<void()>&& callback)
     threads.signalingThread->PostTask(WTF::move(callback));
 }
 
+webrtc::Thread& LibWebRTCProvider::networkThread()
+{
+    return *staticFactoryAndThreads().networkThread;
+}
+
 webrtc::Thread& LibWebRTCProvider::signalingThread()
 {
     PeerConnectionFactoryAndThreads& threads = staticFactoryAndThreads();
@@ -494,9 +499,7 @@ static inline RTCRtpCapabilities toRTCRtpCapabilities(const webrtc::RtpCapabilit
 
     });
 
-    capabilities.headerExtensions = WTF::map(rtpCapabilities.header_extensions, [](auto& header) {
-        return RTCRtpCapabilities::HeaderExtensionCapability { fromStdString(header.uri) };
-    });
+    capabilities.headerExtensions = WTF::map(rtpCapabilities.header_extensions, toRTCRtpHeaderExtensionCapability);
 
     return capabilities;
 }

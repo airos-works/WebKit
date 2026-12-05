@@ -54,6 +54,9 @@ public:
     const URL& url() const LIFETIME_BOUND { return m_url; }
     bool isMainFrame() { return m_isMainFrame; }
     bool containsFrame(const Frame&) const;
+#if USE(SUMMIT)
+    bool holdsDocumentHaiku(const Document&) const;
+#endif
 
 protected:
     CachedFrameBase(Frame&);
@@ -92,6 +95,9 @@ public:
     NODELETE WasPrivateRelayed wasPrivateRelayed() const;
 
     using CachedFrameBase::document;
+#if USE(SUMMIT)
+    using CachedFrameBase::holdsDocumentHaiku;
+#endif
     using CachedFrameBase::view;
     using CachedFrameBase::url;
     using CachedFrameBase::containsFrame;

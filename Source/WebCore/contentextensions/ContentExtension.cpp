@@ -32,11 +32,18 @@
 #include "ContentExtensionsBackend.h"
 #include "ProcessWarming.h"
 #include "StyleSheetContents.h"
+#if USE(SUMMIT)
+#include "SummitContentBlocker.h"
+#endif
 #include <wtf/text/StringBuilder.h>
 
 #if ENABLE(CONTENT_EXTENSIONS)
 
 namespace WebCore::ContentExtensions {
+
+#if USE(SUMMIT)
+ContentExtension::~ContentExtension() = default;
+#endif
 
 Ref<ContentExtension> ContentExtension::create(const String& identifier, Ref<CompiledContentExtension>&& compiledExtension, URL&& extensionBaseURL, ShouldCompileCSS shouldCompileCSS)
 {
@@ -121,7 +128,7 @@ void ContentExtension::compileGlobalDisplayNoneStyleSheet()
 
 void ContentExtension::populateTopURLActionCacheIfNeeded(const URL& topURL) const
 {
-    if (m_cachedTopURL == topURL)
+    if (m_cachedTopURL && *m_cachedTopURL == topURL)
         return;
 
     DFABytecodeInterpreter interpreter(m_compiledExtension->topURLFiltersBytecode());
@@ -138,7 +145,7 @@ void ContentExtension::populateTopURLActionCacheIfNeeded(const URL& topURL) cons
 
 void ContentExtension::populateFrameURLActionCacheIfNeeded(const URL& frameURL) const
 {
-    if (m_cachedFrameURL == frameURL)
+    if (m_cachedFrameURL && *m_cachedFrameURL == frameURL)
         return;
 
     DFABytecodeInterpreter interpreter(m_compiledExtension->frameURLFiltersBytecode());

@@ -20,7 +20,8 @@
 #include "config.h"
 #include "WebExtensionUtilities.h"
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+// Summit WebExtensions (WPE) has its own, in WebExtensionUtilities.cpp.
+#if ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)
 
 #include <JavaScriptCore/JSObjectRef.h>
 
@@ -40,4 +41,4 @@ JSObjectRef toJSRejectedPromise(JSContextRef context, const String& callingAPINa
 
 } // namespace WebKit
 
-#endif // ENABLE(WK_WEB_EXTENSIONS)
+#endif // ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)

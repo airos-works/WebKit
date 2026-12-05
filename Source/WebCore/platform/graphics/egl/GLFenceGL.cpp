@@ -19,6 +19,9 @@
 
 #include "config.h"
 #include "GLFenceGL.h"
+#if USE(SUMMIT)
+#include "GLContext.h"
+#endif
 
 #if HAVE(GL_FENCE)
 
@@ -43,20 +46,35 @@ std::unique_ptr<GLFence> GLFenceGL::create()
 GLFenceGL::GLFenceGL(GLsync sync)
     : m_sync(sync)
 {
+#if USE(SUMMIT)
+    m_contextState = GLContext::currentState();
+#endif
 }
 
 GLFenceGL::~GLFenceGL()
 {
+#if USE(SUMMIT)
+    if (m_contextState && !m_contextState->canDeleteResources())
+        return;
+#endif
     glDeleteSync(m_sync);
 }
 
 void GLFenceGL::clientWait()
 {
+#if USE(SUMMIT)
+    if (m_contextState && !m_contextState->canDeleteResources())
+        return;
+#endif
     glClientWaitSync(m_sync, 0, GL_TIMEOUT_IGNORED);
 }
 
 void GLFenceGL::serverWait()
 {
+#if USE(SUMMIT)
+    if (m_contextState && !m_contextState->canDeleteResources())
+        return;
+#endif
     // As GLFenceEGL: no server wait on a fence that is already signaled.
     GLint status = 0;
     glGetSynciv(m_sync, GL_SYNC_STATUS, 1, nullptr, &status);

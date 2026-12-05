@@ -27,6 +27,9 @@
 #include "CurlStream.h"
 
 #include "CurlStreamScheduler.h"
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+#include "CurlNetworkSettingsHaiku.h"
+#endif
 #include "SharedBuffer.h"
 #include "SocketStreamError.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -37,7 +40,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(CurlStream);
 
-CurlStream::CurlStream(CurlStreamScheduler& scheduler, CurlStreamID streamID, URL&& url, ServerTrustEvaluation serverTrustEvaluation, LocalhostAlias localhostAlias)
+CurlStream::CurlStream(CurlStreamScheduler& scheduler, CurlStreamID streamID, URL&& url, ServerTrustEvaluation serverTrustEvaluation, LocalhostAlias localhostAlias, [[maybe_unused]] NetworkHaiku&& network)
     : m_scheduler(scheduler)
     , m_streamID(streamID)
 {
@@ -45,9 +48,28 @@ CurlStream::CurlStream(CurlStreamScheduler& scheduler, CurlStreamID streamID, UR
 
     m_curlHandle = makeUnique<CurlHandle>();
 
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // wss goes to an HTTPS proxy, ws to an HTTP one (proxyFor reads the
+    // original scheme).
+    URL originalURL = url;
+#endif
     url.setProtocol(url.protocolIs("wss"_s) ? "https"_s : "http"_s);
     m_curlHandle->setURL(WTF::move(url), localhostAlias);
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // .onion only in a Tor session (#331).
+    if (network.refused || !CurlNetworkSettingsHaiku::allowsHost(network.settings.get(), originalURL)) {
+        notifyFailure(CURLE_COULDNT_RESOLVE_HOST);
+        return;
+    }
+    if (network.settings)
+        network.settings->apply(*m_curlHandle, originalURL, network.partition, CurlNetworkSettingsHaiku::Use::Stream, false, network.topSite);
+#endif
 
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    if (!network.pinnedCertificate.isEmpty())
+        m_curlHandle->pinServerCertificateHaiku(network.pinnedCertificate);
+    else
+#endif
     if (serverTrustEvaluation == ServerTrustEvaluation::Disable)
         m_curlHandle->disableServerTrustEvaluation();
 
@@ -124,7 +146,7 @@ void CurlStream::tryToTransfer(const fd_set& readfds, const fd_set& writefds, co
         return;
     }
 
-    if (FD_ISSET(*socket, &readfds) || FD_ISSET(*socket, &exceptfds))
+    if (m_mayHaveReceivedData || FD_ISSET(*socket, &readfds) || FD_ISSET(*socket, &exceptfds))
         tryToReceive();
 
     if (FD_ISSET(*socket, &writefds))
@@ -133,27 +155,39 @@ void CurlStream::tryToTransfer(const fd_set& readfds, const fd_set& writefds, co
 
 void CurlStream::tryToReceive()
 {
-    if (!m_curlHandle)
-        return;
+    // curl reads ahead of what it hands out (a whole TLS record, its socket
+    // buffer), and data it holds does not make the socket readable again: a
+    // frame that came with the handshake's answer waited for the next packet,
+    // and servers that speak first (Microsoft Teams' notification channel)
+    // timed out. So read until curl has nothing more, as curl_easy_recv() asks.
+    m_mayHaveReceivedData = false;
+    size_t totalReceived = 0;
+    while (m_curlHandle) {
+        if (totalReceived >= kMaxReceivedPerPass) {
+            m_mayHaveReceivedData = true;
+            return;
+        }
 
-    Vector<uint8_t> receiveBuffer(kReceiveBufferSize);
-    size_t bytesReceived = 0;
+        Vector<uint8_t> receiveBuffer(kReceiveBufferSize);
+        size_t bytesReceived = 0;
 
-    auto errorCode = m_curlHandle->receive(receiveBuffer.mutableSpan().data(), kReceiveBufferSize, bytesReceived);
-    if (errorCode != CURLE_OK) {
-        if (errorCode != CURLE_AGAIN)
-            notifyFailure(errorCode);
-        return;
+        auto errorCode = m_curlHandle->receive(receiveBuffer.mutableSpan().data(), kReceiveBufferSize, bytesReceived);
+        if (errorCode != CURLE_OK) {
+            if (errorCode != CURLE_AGAIN)
+                notifyFailure(errorCode);
+            return;
+        }
+
+        // 0 bytes indicates a closed connection.
+        if (!bytesReceived)
+            destroyHandle();
+
+        totalReceived += bytesReceived;
+        receiveBuffer.resize(bytesReceived);
+        m_scheduler.callClientOnMainThread(m_streamID, [streamID = m_streamID, buffer = SharedBuffer::create(WTF::move(receiveBuffer))](Client& client) {
+            client.didReceiveData(streamID, buffer);
+        });
     }
-
-    // 0 bytes indicates a closed connection.
-    if (!bytesReceived)
-        destroyHandle();
-
-    receiveBuffer.resize(bytesReceived);
-    m_scheduler.callClientOnMainThread(m_streamID, [streamID = m_streamID, buffer = SharedBuffer::create(WTF::move(receiveBuffer))](Client& client) {
-        client.didReceiveData(streamID, buffer);
-    });
 }
 
 void CurlStream::tryToSend()

@@ -503,7 +503,13 @@ static TimeZone retrieveTimeZoneInformation()
         TimeZone canonical;
         UErrorCode status = U_ZERO_ERROR;
         if (timeZoneID.isEmpty()) {
+#if PLATFORM(HAIKU)
+            // ICU cannot find Haiku's zone; WTF sets the zone of the locale
+            // settings as ICU's default (wtf/haiku/TimeZoneHaiku.cpp).
+            status = callBufferProducingFunction(ucal_getDefaultTimeZone, timeZoneID);
+#else
             status = callBufferProducingFunction(ucal_getHostTimeZone, timeZoneID);
+#endif
             ASSERT_UNUSED(status, U_SUCCESS(status));
         }
         if (U_SUCCESS(status)) {

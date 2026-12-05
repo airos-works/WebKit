@@ -55,6 +55,15 @@
 #include "ArchiveFactory.h"
 #endif
 
+#if PLATFORM(HAIKU)
+#include <Entry.h>
+#include <Node.h>
+#include <NodeInfo.h>
+#include <String.h>
+#include <TranslatorFormats.h>
+#include <TranslatorRoster.h>
+#endif
+
 #if HAVE(AVASSETREADER)
 #include "ContentType.h"
 #include "ImageDecoderAVFObjC.h"
@@ -103,7 +112,10 @@ constexpr SortedArraySet supportedImageMIMETypeSet { WTF::toArray<ComparableCase
     "image/gi_"_s,
 #endif
     "image/gif"_s,
-#if HAVE(HEIC)
+#if USE(HEIF)
+    "image/heic"_s,
+    "image/heif"_s,
+#elif HAVE(HEIC)
     "image/heic"_s,
     "image/heic-sequence"_s,
     "image/heif"_s,
@@ -117,6 +129,9 @@ constexpr SortedArraySet supportedImageMIMETypeSet { WTF::toArray<ComparableCase
     "image/jpg"_s,
 #if HAVE(JPEGXL) || USE(JPEGXL)
     "image/jxl"_s,
+#endif
+#if USE(JPEGXR)
+    "image/jxr"_s,
 #endif
 #if PLATFORM(IOS_FAMILY)
     "image/ms-bmp"_s,
@@ -133,6 +148,9 @@ constexpr SortedArraySet supportedImageMIMETypeSet { WTF::toArray<ComparableCase
     "image/tiff"_s,
 #endif
     "image/vnd.microsoft.icon"_s,
+#if USE(JPEGXR)
+    "image/vnd.ms-photo"_s,
+#endif
 #if PLATFORM(IOS_FAMILY)
     "image/vnd.switfview-jpeg"_s,
 #endif
@@ -419,6 +437,26 @@ String MIMETypeRegistry::mediaMIMETypeForExtension(StringView extension)
 
 String MIMETypeRegistry::mimeTypeForPath(StringView path)
 {
+#if PLATFORM(HAIKU)
+    // On Haiku, files don't usually have an extension. But files usually
+    // have a mime type file attribute.
+    // If this is a local path, get an entry while also resolving symbolic
+    // links and get the mime type info.
+    BString localPath(makeUTF8CString(path).legacyCStringPointer());
+    int offset = 0;
+    if (localPath.FindFirst("file://") == 0 && localPath.Length() > 7) {
+        offset = 7;
+    }
+    BEntry entry(localPath.String() + offset, true);
+    if (entry.Exists()) {
+        BNode node(&entry);
+        BNodeInfo nodeInfo(&node);
+        char mimeType[B_MIME_TYPE_LENGTH];
+        if (nodeInfo.GetType(mimeType) == B_OK) {
+            return String::fromUTF8(mimeType);
+        }
+    }
+#endif
     if (auto extension = FileSystem::pathExtension(path); !extension.isEmpty()) {
         auto result = mimeTypeForExtension(extension);
         if (result.length())
@@ -492,6 +530,10 @@ std::unique_ptr<MIMETypeRegistryThreadGlobalData> MIMETypeRegistry::createMIMETy
 #elif USE(CAIRO)
         "image/png"_s,
 #elif USE(SKIA)
+#if USE(JPEGXR)
+        "image/vnd.ms-photo"_s,
+        "image/jxr"_s,
+#endif
         "image/png"_s,
         "image/jpeg"_s,
         "image/webp"_s,

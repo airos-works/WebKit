@@ -30,6 +30,7 @@
 #include <wtf/ObjectIdentifier.h>
 #include <wtf/RefCounted.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/Vector.h>
 #include <wtf/WeakPtr.h>
 
 #if PLATFORM(COCOA)
@@ -80,6 +81,15 @@ private:
 #if PLATFORM(COCOA) && HAVE(WEBTRANSPORT)
     NetworkTransportStream(NetworkTransportSession&, nw_connection_t);
     void initializeReadyConnection();
+#elif USE(SUMMIT_WEBTRANSPORT)
+    NetworkTransportStream(NetworkTransportSession&, int64_t quicStreamID, NetworkTransportStreamType);
+public:
+    int64_t quicStreamIDHaiku() const { return m_quicStreamID; }
+    void didReceiveBytesHaiku(Vector<uint8_t>&&, bool fin);
+    void didReceiveResetHaiku(uint64_t errorCode);
+    void didReceiveStopSendingHaiku(uint64_t errorCode);
+private:
+    int64_t m_quicStreamID { -1 };
 #else
     NetworkTransportStream();
 #endif

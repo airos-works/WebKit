@@ -57,7 +57,12 @@
 #include "rtc_base/checks.h"
 #include "rtc_base/logging.h"
 #include "system_wrappers/include/metrics.h"
+#if defined(__HAIKU__)
+// Use the libyuv selected by CMake, not libvpx's embedded copy.
+#include "libyuv/scale.h"
+#else
 #include "third_party/libyuv/include/libyuv/scale.h"
+#endif
 #if defined(WEBRTC_WEBKIT_BUILD) && defined(WEBKIT_LIBWEBRTC_OPENH264_ENCODER) && WEBKIT_LIBWEBRTC_OPENH264_ENCODER
 #include "wels/codec_api.h"
 #include "wels/codec_app_def.h"

@@ -30,6 +30,10 @@
 #if ENABLE(WEB_RTC) && USE(GLIB)
 
 #include "NetworkConnectionToWebProcess.h"
+#if USE(SUMMIT) && OS(ANDROID)
+#include "MDNSResponderSummit.h"
+#include <arpa/inet.h>
+#endif
 #include <WebCore/MDNSRegisterError.h>
 #include <gio/gio.h>
 #include <wtf/Markable.h>
@@ -41,6 +45,46 @@
 
 namespace WebKit {
 
+#if USE(SUMMIT) && OS(ANDROID)
+// Android has no Avahi, nor a D-Bus system bus: the network process answers
+// for the names itself (MDNSResponderSummit.h), as air/OS's mdns_server does.
+NetworkMDNSRegister::NetworkMDNSRegister(NetworkConnectionToWebProcess& connection)
+    : m_connection(connection)
+{
+}
+
+NetworkMDNSRegister::~NetworkMDNSRegister()
+{
+    for (auto& name : m_registeredNames)
+        MDNSResponderSummit::unregisterName(name);
+}
+
+void NetworkMDNSRegister::registerMDNSName(WebCore::ScriptExecutionContextIdentifier documentIdentifier, const String& ipAddress, CompletionHandler<void(const String&, std::optional<WebCore::MDNSRegisterError>)>&& completionHandler)
+{
+    auto name = makeString(WTF::UUID::createVersion4(), ".local"_s);
+
+    // Like Cocoa and air/OS, an IPv6 host candidate gets a name that is not
+    // answered for (libwebrtc still needs one to finish gathering).
+    in_addr address;
+    if (inet_pton(AF_INET, makeUTF8CString(ipAddress).legacyCStringPointer(), &address) != 1 || !address.s_addr) {
+        completionHandler(name, WebCore::MDNSRegisterError::BadParameter);
+        return;
+    }
+
+    m_registeredNames.add(name);
+    m_perDocumentRegisteredNames.ensure(documentIdentifier, [] {
+        return Vector<String>();
+    }).iterator->value.append(name);
+
+    if (!MDNSResponderSummit::registerName(name, address)) {
+        // Peers on the network cannot resolve the name, but this process
+        // still does (NetworkRTCProvider::createResolver).
+        completionHandler(name, WebCore::MDNSRegisterError::DNSSD);
+        return;
+    }
+    completionHandler(name, { });
+}
+#else
 NetworkMDNSRegister::NetworkMDNSRegister(NetworkConnectionToWebProcess& connection)
     : m_connection(connection)
 {
@@ -168,6 +212,7 @@ void NetworkMDNSRegister::registerMDNSName(WebCore::ScriptExecutionContextIdenti
         }, request.release());
     }, request.release());
 }
+#endif // USE(SUMMIT) && OS(ANDROID)
 
 } // namespace WebKit
 

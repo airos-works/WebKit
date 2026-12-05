@@ -2189,6 +2189,9 @@ void AXObjectCache::handleLiveRegionCreated(Element& element)
 #if PLATFORM(COCOA)
         if (!m_liveRegionManager)
             postNotification(axObject.get(), protect(document()).get(), AXNotification::LiveRegionCreated);
+#elif USE(SUMMIT)
+        // air/OS's screen reader says a new alert (summit#226).
+        postNotification(axObject.get(), protect(document()).get(), AXNotification::LiveRegionCreated);
 #endif
     }
 }

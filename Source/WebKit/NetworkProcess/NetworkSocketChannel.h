@@ -42,6 +42,7 @@ namespace WebCore {
 struct ClientOrigin;
 enum class AdvancedPrivacyProtections : uint16_t;
 enum class StoredCredentialsPolicy : uint8_t;
+class ResourceError;
 class ResourceRequest;
 class ResourceResponse;
 enum class IsInitiatedByWorker : bool;
@@ -53,6 +54,8 @@ class Decoder;
 }
 
 namespace WebKit {
+
+struct ResourceLoadInfo;
 
 class WebSocketTask;
 class NetworkConnectionToWebProcess;
@@ -73,6 +76,12 @@ public:
     NODELETE std::optional<SharedPreferencesForWebProcess> sharedPreferencesForWebProcess() const;
 
     friend class WebSocketTask;
+
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // webRequest observation of the handshake (#372), as the request the
+    // blocking decisions saw.
+    void setWebRequestLoadInfoHaiku(ResourceLoadInfo&&);
+#endif
 
 private:
     NetworkSocketChannel(NetworkConnectionToWebProcess&, NetworkSession*, const WebCore::ResourceRequest&, const String& protocol, WebCore::WebSocketIdentifier, WebPageProxyIdentifier, std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::PageIdentifier>, const WebCore::ClientOrigin&, bool hadMainFrameMainResourcePrivateRelayed, bool allowPrivacyProxy, OptionSet<WebCore::AdvancedPrivacyProtections>, WebCore::StoredCredentialsPolicy, WebCore::IsInitiatedByWorker);
@@ -108,6 +117,13 @@ private:
     String m_errorMessage;
     std::optional<std::pair<unsigned short, String>> m_closeInfo;
     WebPageProxyIdentifier m_webPageProxyID;
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    void sendWebRequestCompletionHaiku(const WebCore::ResourceError&);
+    std::unique_ptr<ResourceLoadInfo> m_webRequestLoadInfoHaiku;
+    std::unique_ptr<WebCore::ResourceResponse> m_webRequestResponseHaiku;
+    bool m_webRequestCompletedHaiku { false };
+    bool m_webRequestConnectedHaiku { false };
+#endif
 };
 
 } // namespace WebKit

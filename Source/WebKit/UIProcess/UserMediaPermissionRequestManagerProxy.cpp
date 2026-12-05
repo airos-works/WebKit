@@ -779,7 +779,7 @@ void UserMediaPermissionRequestManagerProxy::processUserMediaPermissionRequest()
     });
 }
 
-#if !USE(GLIB)
+#if !USE(GLIB) && !PLATFORM(HAIKU)
 void UserMediaPermissionRequestManagerProxy::validateUserMediaRequestConstraints(WebCore::RealtimeMediaSourceCenter::ValidateHandler&& validateHandler, MediaDeviceHashSalts&& deviceIDHashSalts)
 {
     RealtimeMediaSourceCenter::singleton().validateRequestConstraints(WTF::move(validateHandler), m_currentUserMediaRequest->userRequest(), WTF::move(deviceIDHashSalts));
@@ -791,6 +791,16 @@ void UserMediaPermissionRequestManagerProxy::processUserMediaPermissionInvalidRe
     ALWAYS_LOG(LOGIDENTIFIER, m_currentUserMediaRequest->userMediaID() ? m_currentUserMediaRequest->userMediaID()->toUInt64() : 0);
     bool filterConstraint = !m_currentUserMediaRequest->hasPersistentAccess() && !wasGrantedVideoOrAudioAccess(m_currentUserMediaRequest->frameID());
 
+#if PLATFORM(HAIKU)
+    // No constraint failed: there is no device of the kind asked for, which is
+    // a NotFoundError (getUserMedia, "no sources"), not an OverconstrainedError
+    // naming no constraint (getUserMedia({video: true}) on a computer without
+    // a camera, #188).
+    if (invalidConstraint == MediaConstraintType::Unknown) {
+        denyRequest(protect(*m_currentUserMediaRequest), UserMediaPermissionRequestProxy::UserMediaAccessDenialReason::NoCaptureDevices, { });
+        return;
+    }
+#endif
     denyRequest(protect(*m_currentUserMediaRequest), filterConstraint ? MediaConstraintType::Unknown : invalidConstraint);
 }
 
@@ -977,6 +987,16 @@ void UserMediaPermissionRequestManagerProxy::checkUserMediaPermissionForSpeechRe
         return;
     }
 
+#if PLATFORM(HAIKU)
+    // A WebDriver-controlled page captures without a prompt
+    // (markPageAutomatedHaiku), as getUserMedia() does there; nobody could
+    // answer one. Speech recognition is no different (Summit #159).
+    if (Ref preferences = page->preferences(); preferences->mockCaptureDevicesEnabled() && !preferences->mockCaptureDevicesPromptEnabled()) {
+        request->decisionCompletionHandler()(true);
+        return;
+    }
+#endif
+
     askDelegateToDecide(request);
 }
 
@@ -1094,7 +1114,7 @@ bool UserMediaPermissionRequestManagerProxy::wasGrantedVideoAccess(FrameIdentifi
     return m_grantedVideoFrames.contains(frameID);
 }
 
-#if !USE(GLIB)
+#if !USE(GLIB) && !PLATFORM(HAIKU)
 void UserMediaPermissionRequestManagerProxy::platformGetMediaStreamDevices(bool revealIdsAndLabels, CompletionHandler<void(Vector<CaptureDeviceWithCapabilities>&&)>&& completionHandler)
 {
     RealtimeMediaSourceCenter::singleton().getMediaStreamDevices([revealIdsAndLabels, completionHandler = WTF::move(completionHandler)](auto&& devices) mutable {

@@ -37,6 +37,10 @@
 #include "WasmStreamingPlan.h"
 #include "WasmWorklist.h"
 #include "WebAssemblyCompileOptions.h"
+#if USE(SUMMIT)
+#include <cstdlib>
+#include <cstring>
+#endif
 
 #if ENABLE(WEBASSEMBLY)
 
@@ -77,7 +81,7 @@ Ref<StreamingCompiler> StreamingCompiler::create(VM& vm, CompilerMode compilerMo
     return adoptRef(*new StreamingCompiler(vm, compilerMode, globalObject, promise, importObject, WTF::move(compileOptions), source, WTF::move(wasmSourceURL), requestIdentifier));
 }
 
-bool StreamingCompiler::didReceiveFunctionData(FunctionCodeIndex functionIndex, const Wasm::FunctionData&)
+bool StreamingCompiler::didReceiveFunctionData(FunctionCodeIndex functionIndex, [[maybe_unused]] const Wasm::FunctionData& functionData)
 {
     if (!m_plan) {
         m_plan = adoptRef(*new IPIntPlan(m_vm, m_info.copyRef(), m_compilerMode, Plan::dontFinalize()));
@@ -91,6 +95,32 @@ bool StreamingCompiler::didReceiveFunctionData(FunctionCodeIndex functionIndex, 
     }
 
     if (m_threadedCompilationStarted) {
+#if USE(SUMMIT)
+        // A plan per function wakes a worklist thread per function: on Haiku
+        // each wake-up is a system call, and the threads then contend with
+        // this thread for the worklist's lock. 1Password's 16 MB module (tens
+        // of thousands of functions, arriving at once from the extension's
+        // files) held its background page's main thread for 1.2 s on a
+        // 32-thread machine, 150 ms on a laptop. Consecutive functions now go
+        // to the worklist together. SUMMIT_WASM_STREAMING_BATCH=0 restores a
+        // plan per function.
+        static const bool batching = [] {
+            const char* value = getenv("SUMMIT_WASM_STREAMING_BATCH");
+            return !value || strcmp(value, "0");
+        }();
+        if (batching) {
+            static constexpr unsigned maximumFunctions = 256;
+            static constexpr size_t maximumBytes = 256 * KB;
+            if (!m_pendingFunctionCountHaiku)
+                m_pendingFunctionStartHaiku = static_cast<uint32_t>(functionIndex.rawIndex());
+            ASSERT(functionIndex.rawIndex() == m_pendingFunctionStartHaiku + m_pendingFunctionCountHaiku);
+            ++m_pendingFunctionCountHaiku;
+            m_pendingFunctionBytesHaiku += functionData.data.size();
+            if (m_pendingFunctionCountHaiku >= maximumFunctions || m_pendingFunctionBytesHaiku >= maximumBytes)
+                enqueuePendingFunctionsHaiku();
+            return true;
+        }
+#endif
         Ref<Plan> plan = adoptRef(*new StreamingPlan(m_vm, m_info.copyRef(), *m_plan, functionIndex, createSharedTask<Plan::CallbackType>([compiler = Ref { *this }](Plan& plan) {
             compiler->didCompileFunction(static_cast<StreamingPlan&>(plan));
         })));
@@ -100,13 +130,28 @@ bool StreamingCompiler::didReceiveFunctionData(FunctionCodeIndex functionIndex, 
     return true;
 }
 
+#if USE(SUMMIT)
+void StreamingCompiler::enqueuePendingFunctionsHaiku()
+{
+    if (!m_pendingFunctionCountHaiku)
+        return;
+    Ref<Plan> plan = adoptRef(*new StreamingPlan(m_vm, m_info.copyRef(), *m_plan, FunctionCodeIndex(m_pendingFunctionStartHaiku), createSharedTask<Plan::CallbackType>([compiler = Ref { *this }](Plan& plan) {
+        compiler->didCompileFunction(static_cast<StreamingPlan&>(plan));
+    }), m_pendingFunctionCountHaiku));
+    m_pendingFunctionCountHaiku = 0;
+    m_pendingFunctionBytesHaiku = 0;
+    ensureWorklist().enqueue(WTF::move(plan));
+}
+#endif
+
 void StreamingCompiler::didCompileFunction(StreamingPlan& plan)
 {
     Locker locker { m_lock };
     ASSERT(m_threadedCompilationStarted);
     if (plan.failed())
         m_plan->didFailInStreaming(plan.errorMessage());
-    m_remainingCompilationRequests--;
+    ASSERT(m_remainingCompilationRequests >= plan.functionCount());
+    m_remainingCompilationRequests -= plan.functionCount();
     if (!m_remainingCompilationRequests)
         m_plan->didCompileFunctionInStreaming();
     completeIfNecessary();
@@ -114,6 +159,10 @@ void StreamingCompiler::didCompileFunction(StreamingPlan& plan)
 
 void StreamingCompiler::didFinishParsing()
 {
+#if USE(SUMMIT)
+    // The last functions of the module, held back for a batch.
+    enqueuePendingFunctionsHaiku();
+#endif
     if (!m_plan) {
         // Reaching here means that this WebAssembly module has no functions.
         ASSERT(!m_info->functions.size());

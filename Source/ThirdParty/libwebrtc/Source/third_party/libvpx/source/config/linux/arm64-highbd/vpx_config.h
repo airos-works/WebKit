@@ -31,8 +31,16 @@
 #define ARCH_LOONGARCH 0
 #define HAVE_NEON_ASM 0
 #define HAVE_NEON 1
-#if defined(__APPLE__) && ((TARGET_OS_IOS && !TARGET_OS_MACCATALYST) || TARGET_OS_TV || TARGET_OS_VISION)
+#if defined(__HAIKU__) || (defined(__APPLE__) && ((TARGET_OS_IOS && !TARGET_OS_MACCATALYST) || TARGET_OS_TV || TARGET_OS_VISION))
 #define HAVE_NEON_DOTPROD 0
+#define HAVE_NEON_I8MM 0
+#define HAVE_SVE 0
+#define HAVE_SVE2 0
+#elif defined(__ANDROID__) || defined(__linux__)
+/* Summit on Android and Linux: the dot product code, which most phones since
+   2018 have, is chosen at run time (vpx_dsp_rtcd); WebKit's CMake builds no
+   I8MM or SVE sources. */
+#define HAVE_NEON_DOTPROD 1
 #define HAVE_NEON_I8MM 0
 #define HAVE_SVE 0
 #define HAVE_SVE2 0

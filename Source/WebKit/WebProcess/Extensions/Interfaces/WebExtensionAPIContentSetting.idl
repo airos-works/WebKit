@@ -1,0 +1,19 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// A content setting of chrome.contentSettings.
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIContentSetting {
+
+    [RaisesStringException] void get([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void set([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void clear([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    void getResourceIdentifiers([Optional, CallbackHandler] function callback);
+
+};

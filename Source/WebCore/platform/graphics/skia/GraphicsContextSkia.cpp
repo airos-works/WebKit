@@ -47,9 +47,20 @@
 #include "SkiaUtilities.h"
 #include <cmath>
 #include <ranges>
+#if USE(SUMMIT)
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <wtf/Lock.h>
+#include <wtf/MonotonicTime.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/Vector.h>
+#endif
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkColorFilter.h>
 #include <skia/core/SkImage.h>
+#include <skia/core/SkBlurTypes.h>
+#include <skia/core/SkMaskFilter.h>
 #include <skia/core/SkPathBuilder.h>
 #include <skia/core/SkPathEffect.h>
 #include <skia/core/SkPathTypes.h>
@@ -262,6 +273,10 @@ sk_sp<SkImage> GraphicsContextSkia::imageForCurrentThread(const sk_sp<SkImage>& 
     // Check if the GPU texture is valid for the current context.
     // If the image was created in a different thread/context, we need to rewrap it.
     sk_sp<SkImage> imageInThisThread = image->isValid(grContext->asRecorder()) ? image : SkiaUtilities::rewrapImageForContext(grContext, *image);
+#if USE(SUMMIT)
+    if (m_contextMode == ContextMode::CanvasRecordingMode && imageInThisThread)
+        m_recordedTextureImages = true;
+#endif
     if (renderingMode() == RenderingMode::Accelerated)
         return imageInThisThread;
 
@@ -319,8 +334,12 @@ void GraphicsContextSkia::drawNativeImage(const NativeImage& nativeImage, const 
 
     // 'imageInThisThread' is either the incoming 'image', or a wrapper around the 'image' accessible in the current thread.
     auto imageInThisThread = imageForCurrentThread(image);
+#if USE(TEXTURE_MAPPER)
+    trackAcceleratedRenderingFenceIfNeeded(imageInThisThread, nativeImage.grContext());
+#else
     if (m_threadSafeGrContext)
         imageInThisThread = SkiaUtilities::createPromiseImageIfNeeded(imageInThisThread, m_threadSafeGrContext);
+#endif
 
     // 'imageForDrawing' references the incoming image (or if it's not directly accessible in this thread the 'imageInThisThread' which is).
     // However, if we have to make a raster copy (see the hasDropShadow() case below), then imageForDrawing will point to the raster copy instead.
@@ -418,7 +437,7 @@ void GraphicsContextSkia::drawSkiaPath(const SkPath& path, SkPaint& paint)
     if (hasDropShadow()) {
         inExtraTransparencyLayer = drawOutsetShadow(paint, [&](const SkPaint& paint) {
             m_canvas.drawPath(path, paint);
-        });
+        }, ShadowSource::SolidShape);
     }
     m_canvas.drawPath(path, paint);
     if (inExtraTransparencyLayer)
@@ -453,7 +472,11 @@ bool GraphicsContextSkia::drawPathAsSingleElement(const Path& path, SkPaint& pai
             return false;
 
         SkRect oval = { arc.center.x() - arc.radius, arc.center.y() - arc.radius, arc.center.x() + arc.radius, arc.center.y() + arc.radius };
-        if (isClosedArc)
+        // Filling implicitly closes each subpath. A complete arc therefore has
+        // the same fill as an oval even when the script did not call closePath().
+        // Besides expressing that shape directly, drawOval avoids Skia's more
+        // general arc path handling for the common Canvas 2D circle idiom.
+        if (isClosedOval && (isClosedArc || paint.getStyle() == SkPaint::kFill_Style))
             m_canvas.drawOval(oval, paint);
         else
             m_canvas.drawArc(oval, startDegrees, sweepDegrees, false, paint);
@@ -493,8 +516,7 @@ void GraphicsContextSkia::fillPath(const Path& path)
     if (!makeGLContextCurrentIfNeeded())
         return;
 
-    SkPaint paint = createFillPaint();
-    setupFillSource(paint);
+    SkPaint paint = fillPaintForCurrentState();
 
     if (drawPathAsSingleElement(path, paint))
         return;
@@ -519,8 +541,7 @@ void GraphicsContextSkia::strokePath(const Path& path)
     if (!makeGLContextCurrentIfNeeded())
         return;
 
-    SkPaint strokePaint = createStrokePaint();
-    setupStrokeSource(strokePaint);
+    SkPaint strokePaint = strokePaintForCurrentState();
 
     if (drawPathAsSingleElement(path, strokePaint))
         return;
@@ -572,15 +593,63 @@ sk_sp<SkImageFilter> GraphicsContextSkia::createDropShadowFilterIfNeeded(ShadowS
     return nullptr;
 }
 
-bool GraphicsContextSkia::drawOutsetShadow(SkPaint& paint, NOESCAPE const Function<void(const SkPaint&)>& drawFunction)
+std::optional<bool> GraphicsContextSkia::drawOutsetShadowWithMaskFilter(const SkPaint& paint, NOESCAPE const Function<void(const SkPaint&)>& drawFunction)
 {
-    auto shadow = createDropShadowFilterIfNeeded(ShadowStyle::Outset);
+    // The colour must be the paint's own: a shader or filter would make the
+    // shadow's opacity vary across the shape.
+    if (paint.getShader() || paint.getColorFilter() || paint.getMaskFilter() || paint.getImageFilter())
+        return std::nullopt;
+
+    const auto& shadow = dropShadow();
     if (!shadow)
         return false;
+    auto offset = shadow->offset;
+    const auto& shadowColor = shadow->color;
+    if (!shadowColor.isVisible() || (!offset.width() && !offset.height() && !shadow->radius))
+        return false;
 
-    paint.setImageFilter(shadow);
-    drawFunction(paint);
-    paint.setImageFilter(nullptr);
+    // As with DropShadowOnly: the shape's coverage times its opacity, in the
+    // shadow's colour, blurred with sigma radius / 2, offset, and composited
+    // with the paint's blend mode.
+    auto [skShadowColor, skShadowColorSpace] = skColor4fAndColorSpaceForColor(shadowColor);
+    skShadowColor.fA *= paint.getAlphaf();
+    SkPaint shadowPaint(paint);
+    shadowPaint.setColor(skShadowColor, skShadowColorSpace.get());
+    const bool ignoreTransforms = state().shadowsIgnoreTransforms();
+    const float sigma = shadow->radius / 2.0;
+    if (sigma > 0)
+        shadowPaint.setMaskFilter(SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, sigma, !ignoreTransforms));
+
+    m_canvas.save();
+    if (ignoreTransforms) {
+        // Offset and blur are in device space whatever the transform (canvas
+        // shadows): move the device, not the user space.
+        SkMatrix matrix = m_canvas.getTotalMatrix();
+        matrix.postTranslate(offset.width(), offset.height());
+        m_canvas.setMatrix(matrix);
+    } else
+        m_canvas.translate(offset.width(), offset.height());
+    drawFunction(shadowPaint);
+    m_canvas.restore();
+    return true;
+}
+
+bool GraphicsContextSkia::drawOutsetShadow(SkPaint& paint, NOESCAPE const Function<void(const SkPaint&)>& drawFunction, ShadowSource source)
+{
+    std::optional<bool> drewWithMaskFilter;
+    if (source == ShadowSource::SolidShape)
+        drewWithMaskFilter = drawOutsetShadowWithMaskFilter(paint, drawFunction);
+    if (drewWithMaskFilter && !*drewWithMaskFilter)
+        return false;
+    if (!drewWithMaskFilter) {
+        auto shadow = createDropShadowFilterIfNeeded(ShadowStyle::Outset);
+        if (!shadow)
+            return false;
+
+        paint.setImageFilter(shadow);
+        drawFunction(paint);
+        paint.setImageFilter(nullptr);
+    }
 
     auto reversed = m_skiaStateStack | std::views::reverse;
     auto it = std::ranges::find(reversed, true, &SkiaState::isLayer);
@@ -605,6 +674,9 @@ void GraphicsContextSkia::setupFillSource(SkPaint& paint)
     if (auto fillPattern = fillBrush().pattern()) {
         paint.setShader(fillPattern->createPlatformPattern(toSkSamplingOptions(imageInterpolationQuality()), m_threadSafeGrContext));
         paint.setAlphaf(alpha());
+#if USE(TEXTURE_MAPPER)
+        trackAcceleratedRenderingFenceIfNeeded(*fillPattern);
+#endif
     } else if (auto fillGradient = fillBrush().gradient())
         paint.setShader(fillGradient->shader(alpha(), fillBrush().gradientSpaceTransform()));
     else
@@ -627,12 +699,73 @@ SkPaint GraphicsContextSkia::createStrokePaint() const
 
 void GraphicsContextSkia::setupStrokeSource(SkPaint& paint)
 {
-    if (auto strokePattern = strokeBrush().pattern())
+    if (auto strokePattern = strokeBrush().pattern()) {
         paint.setShader(strokePattern->createPlatformPattern(toSkSamplingOptions(imageInterpolationQuality()), m_threadSafeGrContext));
-    else if (auto strokeGradient = strokeBrush().gradient())
+#if USE(TEXTURE_MAPPER)
+        trackAcceleratedRenderingFenceIfNeeded(*strokePattern);
+#endif
+    } else if (auto strokeGradient = strokeBrush().gradient())
         paint.setShader(strokeGradient->shader(alpha(), strokeBrush().gradientSpaceTransform()));
     else
         setPaintColor(paint, strokeBrush().color().colorWithAlphaMultipliedBy(alpha()));
+}
+
+SkPaint GraphicsContextSkia::fillPaintForCurrentState()
+{
+    if (fillBrush().pattern() || fillBrush().gradient()) {
+        SkPaint paint = createFillPaint();
+        setupFillSource(paint);
+        return paint;
+    }
+
+    auto& cache = m_solidFillPaint;
+    bool antialias = shouldAntialias();
+    auto blendMode = SkiaUtilities::toSkiaBlendMode(this->blendMode(), compositeMode().operation);
+    float alpha = this->alpha();
+    const auto& color = fillColor();
+    if (!cache.valid || cache.antialias != antialias || cache.blendMode != blendMode || cache.alpha != alpha || cache.color != color) {
+        cache.paint = createFillPaint();
+        setupFillSource(cache.paint);
+        cache.antialias = antialias;
+        cache.blendMode = blendMode;
+        cache.alpha = alpha;
+        cache.color = color;
+        cache.valid = true;
+    }
+    return cache.paint;
+}
+
+SkPaint GraphicsContextSkia::strokePaintForCurrentState()
+{
+    if (strokeBrush().pattern() || strokeBrush().gradient()) {
+        SkPaint paint = createStrokePaint();
+        setupStrokeSource(paint);
+        return paint;
+    }
+
+    auto& cache = m_solidStrokePaint;
+    bool antialias = shouldAntialias();
+    auto blendMode = SkiaUtilities::toSkiaBlendMode(this->blendMode(), compositeMode().operation);
+    float alpha = this->alpha();
+    const auto& color = strokeBrush().color();
+    auto width = SkFloatToScalar(strokeThickness());
+    const auto& stroke = m_skiaState.stroke;
+    if (!cache.valid || cache.antialias != antialias || cache.blendMode != blendMode || cache.alpha != alpha || cache.color != color
+        || cache.width != width || cache.miter != stroke.miter || cache.cap != stroke.cap || cache.join != stroke.join || cache.dash != stroke.dash) {
+        cache.paint = createStrokePaint();
+        setupStrokeSource(cache.paint);
+        cache.antialias = antialias;
+        cache.blendMode = blendMode;
+        cache.alpha = alpha;
+        cache.color = color;
+        cache.width = width;
+        cache.miter = stroke.miter;
+        cache.cap = stroke.cap;
+        cache.join = stroke.join;
+        cache.dash = stroke.dash;
+        cache.valid = true;
+    }
+    return cache.paint;
 }
 
 void GraphicsContextSkia::drawSkiaRect(const SkRect& boundaries, SkPaint& paint)
@@ -641,7 +774,7 @@ void GraphicsContextSkia::drawSkiaRect(const SkRect& boundaries, SkPaint& paint)
     if (hasDropShadow()) {
         inExtraTransparencyLayer = drawOutsetShadow(paint, [&](const SkPaint& paint) {
             m_canvas.drawRect(boundaries, paint);
-        });
+        }, ShadowSource::SolidShape);
     }
     m_canvas.drawRect(boundaries, paint);
     if (inExtraTransparencyLayer)
@@ -653,8 +786,7 @@ void GraphicsContextSkia::fillRect(const FloatRect& boundaries, RequiresClipToRe
     if (!makeGLContextCurrentIfNeeded())
         return;
 
-    SkPaint paint = createFillPaint();
-    setupFillSource(paint);
+    SkPaint paint = fillPaintForCurrentState();
     drawSkiaRect(boundaries, paint);
 }
 
@@ -742,8 +874,12 @@ void GraphicsContextSkia::clipToNativeImage(const NativeImage& nativeImage, cons
     auto image = nativeImage.platformImage();
     if (!image)
         return;
+#if USE(TEXTURE_MAPPER)
+    trackAcceleratedRenderingFenceIfNeeded(image, nativeImage.grContext());
+#else
     if (m_threadSafeGrContext)
         image = SkiaUtilities::createPromiseImageIfNeeded(image, m_threadSafeGrContext);
+#endif
 
     auto shader = image->makeShader(SkTileMode::kDecal, SkTileMode::kDecal, { }, SkMatrix::Translate(SkFloatToScalar(destRect.x()), SkFloatToScalar(destRect.y())));
 
@@ -1085,7 +1221,7 @@ void GraphicsContextSkia::fillRoundedRectImpl(const FloatRoundedRect& rect, cons
     if (hasDropShadow()) {
         inExtraTransparencyLayer = drawOutsetShadow(paint, [&](const SkPaint& paint) {
             m_canvas.drawRRect(rect, paint);
-        });
+        }, ShadowSource::SolidShape);
     }
     m_canvas.drawRRect(rect, paint);
     if (inExtraTransparencyLayer)
@@ -1124,6 +1260,121 @@ static sk_sp<SkSurface> createAcceleratedSurface(const IntSize& size)
 
     return surface;
 }
+
+#if USE(SUMMIT)
+// A repeating pattern whose tile is part of an image, or not a whole number of
+// pixels, or spaced, is drawn through a picture shader. The picture shader
+// rasterizes its tile at the device scale the first time it is drawn and keeps
+// that image in Skia's resource cache under the picture's ID, until the picture
+// goes. Each recording made a picture of its own, so the first tile painted
+// from every new recording of a pattern rasterized the tile again, and the
+// raster of the old recording's picture was thrown away with it. The pictures
+// are kept here by image, tile and sampling, so that the recordings of one
+// pattern share one picture and so one raster (and Ganesh's texture of it).
+// An entry holds its image: entries go after ten seconds without use, and
+// those of images over 16 MB are not kept. SUMMIT_PATTERN_PICTURE_CACHE=0 makes
+// a picture for each drawing.
+class PatternPictureCacheHaiku {
+public:
+    static bool enabled()
+    {
+        static const bool value = [] {
+            const char* setting = std::getenv("SUMMIT_PATTERN_PICTURE_CACHE");
+            return !setting || std::strcmp(setting, "0");
+        }();
+        return value;
+    }
+
+    template<typename Make>
+    static sk_sp<SkPicture> picture(const sk_sp<SkImage>& image, const FloatRect& tileRect, const FloatSize& tileWithSpacing, const SkSamplingOptions& sampling, Make&& make)
+    {
+        static constexpr size_t maximumEntries = 64;
+        static constexpr size_t maximumImageBytes = 16 * 1024 * 1024;
+        static constexpr size_t maximumTotalBytes = 48 * 1024 * 1024;
+        static constexpr Seconds keepFor = 10_s;
+
+        size_t imageBytes = image->imageInfo().computeMinByteSize();
+        if (imageBytes > maximumImageBytes)
+            return make();
+
+        Key key { image->uniqueID(), tileRect, tileWithSpacing, sampling };
+        auto now = MonotonicTime::now();
+        Locker locker { s_lock };
+        auto& entries = s_entries.get();
+        entries.removeAllMatching([&](auto& entry) {
+            return now - entry.lastUse > keepFor;
+        });
+        for (auto& entry : entries) {
+            if (entry.key == key) {
+                entry.lastUse = now;
+                s_hits++;
+                traceIfNeeded();
+                return entry.picture;
+            }
+        }
+
+        auto made = make();
+        s_misses++;
+        traceIfNeeded();
+        if (!made)
+            return made;
+
+        size_t totalBytes = imageBytes;
+        for (auto& entry : entries)
+            totalBytes += entry.imageBytes;
+        while (!entries.isEmpty() && (entries.size() >= maximumEntries || totalBytes > maximumTotalBytes)) {
+            size_t oldest = 0;
+            for (size_t i = 1; i < entries.size(); ++i) {
+                if (entries[i].lastUse < entries[oldest].lastUse)
+                    oldest = i;
+            }
+            totalBytes -= entries[oldest].imageBytes;
+            entries.removeAt(oldest);
+        }
+        entries.append({ key, made, imageBytes, now });
+        return made;
+    }
+
+private:
+    struct Key {
+        uint32_t imageID;
+        FloatRect tileRect;
+        FloatSize tileWithSpacing;
+        SkSamplingOptions sampling;
+        bool operator==(const Key& other) const
+        {
+            return imageID == other.imageID && tileRect == other.tileRect && tileWithSpacing == other.tileWithSpacing && sampling == other.sampling;
+        }
+    };
+    struct Entry {
+        Key key;
+        sk_sp<SkPicture> picture;
+        size_t imageBytes;
+        MonotonicTime lastUse;
+    };
+
+    // SUMMIT_PATTERN_TRACE=1 also counts how often a pattern's picture was found here.
+    static void traceIfNeeded() WTF_REQUIRES_LOCK(s_lock)
+    {
+        static const bool trace = [] {
+            const char* value = std::getenv("SUMMIT_PATTERN_TRACE");
+            return value && *value && std::strcmp(value, "0");
+        }();
+        if (trace && !((s_hits + s_misses) % 50))
+            fprintf(stderr, "summit-pattern pictures: %u reused, %u made, %zu kept\n", s_hits, s_misses, s_entries->size());
+    }
+
+    static Lock s_lock;
+    static NeverDestroyed<Vector<Entry>> s_entries WTF_GUARDED_BY_LOCK(s_lock);
+    static unsigned s_hits WTF_GUARDED_BY_LOCK(s_lock);
+    static unsigned s_misses WTF_GUARDED_BY_LOCK(s_lock);
+};
+
+Lock PatternPictureCacheHaiku::s_lock;
+NeverDestroyed<Vector<PatternPictureCacheHaiku::Entry>> PatternPictureCacheHaiku::s_entries;
+unsigned PatternPictureCacheHaiku::s_hits;
+unsigned PatternPictureCacheHaiku::s_misses;
+#endif
 
 void GraphicsContextSkia::drawPattern(const NativeImage& nativeImage, const FloatRect& destRect, const FloatRect& tileRect, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing, RasterDrawingOptions options)
 {
@@ -1166,11 +1417,60 @@ void GraphicsContextSkia::drawPattern(const NativeImage& nativeImage, const Floa
             repeatY = imageSampledRect.y() < 0 || std::trunc(imageSampledRect.bottom()) > size.height();
         }
 
+#if USE(TEXTURE_MAPPER)
+        trackAcceleratedRenderingFenceIfNeeded(image, nativeImage.grContext());
+#else
         if (m_threadSafeGrContext)
             image = SkiaUtilities::createPromiseImageIfNeeded(image, m_threadSafeGrContext);
+#endif
 
         paint.setShader(image->makeShader(repeatX ? SkTileMode::kRepeat : SkTileMode::kClamp, repeatY ? SkTileMode::kRepeat : SkTileMode::kClamp, samplingOptions, &shaderMatrix));
     } else {
+#if USE(SUMMIT)
+        // The tile is the whole image but for rounding (a CSS background or
+        // gradient image at a fractional device scale: 1961.75 of 1962
+        // pixels) and the destination shows only its first copy, give or
+        // take a device pixel: the image is drawn through an image shader.
+        // The picture shader below rasterized the whole tile again for each
+        // recording that drew it, in the first tile painted from it
+        // (stripe.com: a 2000x1600-pixel gradient, about 45 ms per
+        // recording). SUMMIT_SINGLE_TILE_PATTERN=0 keeps the picture shader;
+        // SUMMIT_PATTERN_TRACE=1 prints the patterns that reach it.
+        static const bool singleTilePattern = [] {
+            const char* value = std::getenv("SUMMIT_SINGLE_TILE_PATTERN");
+            return !value || std::strcmp(value, "0");
+        }();
+        static const bool patternTrace = [] {
+            const char* value = std::getenv("SUMMIT_PATTERN_TRACE");
+            return value && *value && std::strcmp(value, "0");
+        }();
+        if (patternTrace) {
+            SkMatrix traceInverse;
+            SkRect traceRect = SkRect::MakeEmpty();
+            if (shaderMatrix.invert(&traceInverse))
+                traceInverse.mapRect(&traceRect, SkRect::MakeXYWH(destRect.x(), destRect.y(), destRect.width(), destRect.height()));
+            fprintf(stderr, "summit-pattern tile=%.2f,%.2f %.2fx%.2f image=%dx%d spacing=%.2fx%.2f dest=%.2f,%.2f %.2fx%.2f pattern=%.2f,%.2f..%.2f,%.2f texture=%d\n", tileRect.x(), tileRect.y(), tileRect.width(), tileRect.height(), size.width(), size.height(), spacing.width(), spacing.height(), destRect.x(), destRect.y(), destRect.width(), destRect.height(), traceRect.left(), traceRect.top(), traceRect.right(), traceRect.bottom(), image->isTextureBacked());
+        }
+        SkMatrix inverse;
+        if (singleTilePattern && !image->isTextureBacked()
+            && std::abs(tileRect.x()) < 1 && std::abs(tileRect.y()) < 1
+            && std::abs(tileRect.maxX() - size.width()) < 1 && std::abs(tileRect.maxY() - size.height()) < 1
+            && shaderMatrix.invert(&inverse)) {
+            SkRect patternRect;
+            inverse.mapRect(&patternRect, SkRect::MakeXYWH(destRect.x(), destRect.y(), destRect.width(), destRect.height()));
+            // Within a device pixel: an image buffer of 901.7 CSS pixels at
+            // 175 % is 1577 pixels tall for a destination of 1577.98, whose
+            // last row the repeating shader filled from the tile's first one.
+            constexpr float tolerance = 1;
+            if (patternRect.left() >= -tolerance && patternRect.top() >= -tolerance
+                && patternRect.right() <= tileRect.width() + tolerance && patternRect.bottom() <= tileRect.height() + tolerance) {
+                auto imageMatrix = SkMatrix::Concat(shaderMatrix, SkMatrix::Translate(-tileRect.x(), -tileRect.y()));
+                paint.setShader(image->makeShader(SkTileMode::kClamp, SkTileMode::kClamp, samplingOptions, &imageMatrix));
+                m_canvas.drawRect(destRect, paint);
+                return;
+            }
+        }
+#endif
         auto tileFloatRectWithSpacing = FloatRect(0, 0, tileRect.width() + spacing.width() / patternTransform.a(), tileRect.height() + spacing.height() / patternTransform.d());
         if (image->isTextureBacked()) {
             auto enclosingTileIntRect = enclosingIntRect(tileRect);
@@ -1180,20 +1480,35 @@ void GraphicsContextSkia::drawPattern(const NativeImage& nativeImage, const Floa
                 surface->getCanvas()->drawImageRect(image, tileRect, dstRect, samplingOptions, nullptr, SkCanvas::kStrict_SrcRectConstraint);
                 auto tileImage = surface->makeImageSnapshot();
 
+#if USE(TEXTURE_MAPPER)
+                auto* recordingContext = surface->recordingContext();
+                auto* grContext = recordingContext ? recordingContext->asDirectContext() : nullptr;
+                trackAcceleratedRenderingFenceIfNeeded(tileImage, grContext);
+#else
                 if (m_threadSafeGrContext)
                     tileImage = SkiaUtilities::createPromiseImageIfNeeded(tileImage, m_threadSafeGrContext);
+#endif
 
                 paint.setShader(tileImage->makeShader(SkTileMode::kRepeat, SkTileMode::kRepeat, samplingOptions, &shaderMatrix));
             }
         } else {
-            auto dstRect = SkRect::MakeWH(tileRect.width(), tileRect.height());
-            auto clipRect = SkRect::MakeWH(tileFloatRectWithSpacing.width(), tileFloatRectWithSpacing.height());
-            // For raster images we can save creating a copy altogether, by using SkPicture recording instead.
-            SkPictureRecorder recorder;
-            auto* recordCanvas = recorder.beginRecording(clipRect);
-            // The below call effectively extracts a tile from the image thus performing a clipping.
-            recordCanvas->drawImageRect(image, tileRect, dstRect, samplingOptions, nullptr, SkCanvas::kStrict_SrcRectConstraint);
-            auto picture = recorder.finishRecordingAsPicture();
+            auto makePicture = [&] {
+                auto dstRect = SkRect::MakeWH(tileRect.width(), tileRect.height());
+                auto clipRect = SkRect::MakeWH(tileFloatRectWithSpacing.width(), tileFloatRectWithSpacing.height());
+                // For raster images we can save creating a copy altogether, by using SkPicture recording instead.
+                SkPictureRecorder recorder;
+                auto* recordCanvas = recorder.beginRecording(clipRect);
+                // The below call effectively extracts a tile from the image thus performing a clipping.
+                recordCanvas->drawImageRect(image, tileRect, dstRect, samplingOptions, nullptr, SkCanvas::kStrict_SrcRectConstraint);
+                return recorder.finishRecordingAsPicture();
+            };
+#if USE(SUMMIT)
+            auto picture = PatternPictureCacheHaiku::enabled()
+                ? PatternPictureCacheHaiku::picture(image, tileRect, tileFloatRectWithSpacing.size(), samplingOptions, makePicture)
+                : makePicture();
+#else
+            auto picture = makePicture();
+#endif
             paint.setShader(picture->makeShader(SkTileMode::kRepeat, SkTileMode::kRepeat, samplingOptions.filter, &shaderMatrix, nullptr));
         }
     }
@@ -1208,7 +1523,9 @@ void GraphicsContextSkia::beginRecording(RecordingMode recordingMode, const sk_s
     case RecordingMode::Tile:
         m_contextMode = ContextMode::TileRecordingMode;
         if (m_renderingMode == RenderingMode::Accelerated) {
+#if !USE(TEXTURE_MAPPER)
             ASSERT(threadSafeGrContext);
+#endif
             m_threadSafeGrContext = threadSafeGrContext;
             m_atlasLayoutBuilder = makeUnique<SkiaImageAtlasLayoutBuilder>();
         } else
@@ -1244,12 +1561,16 @@ SkiaRecordingData GraphicsContextSkia::endRecording()
             imageSetFingerprint = m_atlasLayoutBuilder->imageSetFingerprint();
             m_atlasLayoutBuilder = nullptr;
         }
+#if USE(TEXTURE_MAPPER)
+        return { WTF::move(m_imageToFenceMap), WTF::move(atlasLayouts), imageSetFingerprint };
+#else
 
         if (m_renderingMode == RenderingMode::Accelerated) {
             ASSERT(m_threadSafeGrContext);
             m_threadSafeGrContext = nullptr;
         }
         return { WTF::move(atlasLayouts), imageSetFingerprint };
+#endif
     }
     case ContextMode::CanvasRecordingMode:
         ASSERT(!m_threadSafeGrContext);
@@ -1293,6 +1614,46 @@ void GraphicsContextSkia::replayStateOnCanvas(SkCanvas& canvas) const
     canvas.setMatrix(m_canvas.getTotalMatrix());
 }
 
+#if USE(TEXTURE_MAPPER)
+void GraphicsContextSkia::trackAcceleratedRenderingFenceIfNeeded(const sk_sp<SkImage>& image, GrDirectContext* grContext)
+{
+    ASSERT(!m_threadSafeGrContext);
+
+    if (m_contextMode != ContextMode::TileRecordingMode)
+        return;
+
+    if (!image || !image->isTextureBacked())
+        return;
+
+#if USE(SUMMIT)
+    // When no GL fence can be made (none came on the X399, NVK through zink)
+    // the flush waits for the GPU instead; the image is still listed, so that
+    // the painting thread replays the tile through SkiaReplayCanvas, which
+    // rewraps the texture for its own GrContext. Played back directly, a
+    // texture of the main thread's context drew nothing: GPU view
+    // transition snapshots on GPU tiles were blank (#198).
+    m_imageToFenceMap.add(image.get(), SkiaUtilities::flushAndSubmitImageWithFence(grContext, image));
+#else
+    if (auto fence = SkiaUtilities::flushAndSubmitImageWithFence(grContext, image))
+        m_imageToFenceMap.add(image.get(), WTF::move(fence));
+#endif
+}
+
+void GraphicsContextSkia::trackAcceleratedRenderingFenceIfNeeded(const Pattern& pattern)
+{
+    ASSERT(!m_threadSafeGrContext);
+
+    if (m_contextMode != ContextMode::TileRecordingMode)
+        return;
+
+    auto nativeImage = pattern.tileNativeImage();
+    if (!nativeImage)
+        return;
+
+    trackAcceleratedRenderingFenceIfNeeded(nativeImage->platformImage(), nativeImage->grContext());
+}
+#endif
+
 void GraphicsContextSkia::drawSkiaText(const sk_sp<SkTextBlob>& blob, SkScalar x, SkScalar y, bool enableAntialias, bool isVertical)
 {
     if (isVertical) {
@@ -1311,7 +1672,7 @@ void GraphicsContextSkia::drawSkiaText(const sk_sp<SkTextBlob>& blob, SkScalar x
         if (hasDropShadow()) {
             inExtraTransparencyLayer = drawOutsetShadow(paint, [&](const SkPaint& paint) {
                 m_canvas.drawTextBlob(blob, x, y, paint);
-            });
+            }, ShadowSource::SolidShape);
         }
         m_canvas.drawTextBlob(blob, x, y, paint);
         if (inExtraTransparencyLayer)

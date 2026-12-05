@@ -19,6 +19,9 @@
 
 #include "config.h"
 #include "GLFenceEGL.h"
+#if USE(SUMMIT)
+#include "GLContext.h"
+#endif
 
 #if HAVE(GL_FENCE)
 #include "GLDisplay.h"
@@ -86,12 +89,19 @@ GLFenceEGL::GLFenceEGL(const GLDisplay& display, EGLSyncKHR sync, [[maybe_unused
     , m_isExportable(isExportable)
 #endif
 {
+#if USE(SUMMIT)
+    m_contextState = GLContext::currentState();
+#endif
 }
 
 GLFenceEGL::~GLFenceEGL()
 {
+#if USE(SUMMIT)
+    if (m_contextState && m_contextState->isLost())
+        return;
+#endif
     auto display = m_display.get();
-    if (!display)
+    if (!display || display->eglDisplay() == EGL_NO_DISPLAY)
         return;
 
     if (display->checkVersion(1, 5))
@@ -102,8 +112,12 @@ GLFenceEGL::~GLFenceEGL()
 
 void GLFenceEGL::clientWait()
 {
+#if USE(SUMMIT)
+    if (m_contextState && m_contextState->isLost())
+        return;
+#endif
     auto display = m_display.get();
-    if (!display)
+    if (!display || display->eglDisplay() == EGL_NO_DISPLAY)
         return;
 
     if (display->checkVersion(1, 5))
@@ -114,8 +128,12 @@ void GLFenceEGL::clientWait()
 
 void GLFenceEGL::serverWait()
 {
+#if USE(SUMMIT)
+    if (m_contextState && m_contextState->isLost())
+        return;
+#endif
     auto display = m_display.get();
-    if (!display)
+    if (!display || display->eglDisplay() == EGL_NO_DISPLAY)
         return;
 
     // Fences are nearly always signaled by the time they are waited on, so skip the server wait in
@@ -143,11 +161,15 @@ void GLFenceEGL::serverWait()
 #if OS(UNIX)
 UnixFileDescriptor GLFenceEGL::exportFD()
 {
+#if USE(SUMMIT)
+    if (m_contextState && m_contextState->isLost())
+        return { };
+#endif
     if (!m_isExportable)
         return { };
 
     auto display = m_display.get();
-    if (!display)
+    if (!display || display->eglDisplay() == EGL_NO_DISPLAY)
         return { };
 
     return UnixFileDescriptor { eglDupNativeFenceFDANDROID(display->eglDisplay(), m_sync), UnixFileDescriptor::Adopt };

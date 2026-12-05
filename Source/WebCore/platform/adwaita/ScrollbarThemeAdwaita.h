@@ -52,6 +52,11 @@ protected:
 
     int scrollbarThickness(ScrollbarStyle, ScrollbarWidth, OverlayScrollbarSizeRelevancy = OverlayScrollbarSizeRelevancy::IncludeOverlayScrollbarSize) override;
     int minimumThumbLength(Scrollbar&) override;
+#if USE(SUMMIT)
+    // Space and Page Down page by the view less 40 px, as Safari does (not 80% of it): with
+    // mandatory scroll snapping, a page then reaches the snap position Safari reaches (#181).
+    int maxOverlapBetweenPages() override { return 40; }
+#endif
 
     bool hasButtons(Scrollbar&) override;
     bool hasThumb(Scrollbar&) override;

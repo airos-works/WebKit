@@ -34,6 +34,7 @@
 #include <android/sharedmem.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -148,6 +149,26 @@ auto SharedMemory::createHandle([[maybe_unused]] Protection protection) -> std::
         ASSERT_NOT_REACHED();
         return std::nullopt;
     }
+
+#if USE(SUMMIT)
+    // A mapped file (wrapMap: compiled content rule lists, #346) is not
+    // ashmem: ASharedMemory_setProt is an ashmem ioctl, which SELinux denies
+    // on an app's files, and no list reached a web process. Read-only, the
+    // other process gets the file opened again read-only.
+    struct stat status;
+    if (!fstat(duplicate.value(), &status) && S_ISREG(status.st_mode)) {
+        if (protection == SharedMemory::Protection::ReadWrite)
+            return { Handle(WTF::move(duplicate), m_size) };
+        char path[64];
+        snprintf(path, sizeof(path), "/proc/self/fd/%d", duplicate.value());
+        UnixFileDescriptor readOnly { open(path, O_RDONLY | O_CLOEXEC), UnixFileDescriptor::Adopt };
+        if (!readOnly) {
+            SAFE_WTFLOGALWAYS("Failed to open a mapped file read-only: %s", safeStrerror(errno));
+            return std::nullopt;
+        }
+        return { Handle(WTF::move(readOnly), m_size) };
+    }
+#endif
 
     int protectionMode;
     switch (protection) {

@@ -384,6 +384,7 @@ Modules/push-api/ServiceWorkerRegistrationPushAPI.cpp
 Modules/remoteplayback/RemotePlayback.cpp
 Modules/reporting/DeprecationReportBody.cpp
 Modules/reporting/IntegrityPolicyViolationReportBody.cpp
+Modules/reporting/PermissionsPolicyViolationReportBody.cpp
 Modules/reporting/Report.cpp
 Modules/reporting/ReportBody.cpp
 Modules/reporting/ReportingObserver.cpp
@@ -393,6 +394,15 @@ Modules/screen-wake-lock/NavigatorScreenWakeLock.cpp
 Modules/screen-wake-lock/WakeLock.cpp
 Modules/screen-wake-lock/WakeLockManager.cpp
 Modules/screen-wake-lock/WakeLockSentinel.cpp
+Modules/sensors/Accelerometer.cpp
+Modules/sensors/AmbientLightSensor.cpp
+Modules/sensors/Gyroscope.cpp
+Modules/sensors/Magnetometer.cpp
+Modules/sensors/OrientationSensor.cpp
+Modules/sensors/Sensor.cpp
+Modules/sensors/SensorController.cpp
+Modules/sensors/SensorDeviceClients.cpp
+Modules/sensors/SensorErrorEvent.cpp
 Modules/speech/LocalDOMWindowSpeechSynthesis.cpp
 Modules/speech/SpeechRecognition.cpp
 Modules/speech/SpeechRecognitionAlternative.cpp
@@ -898,6 +908,7 @@ contentextensions/ContentExtensionParser.cpp
 contentextensions/ContentExtensionRule.cpp
 contentextensions/ContentExtensionStringSerialization.cpp
 contentextensions/ContentExtensionStyleSheet.cpp
+contentextensions/ContentExtensionURLConditions.cpp
 contentextensions/ContentExtensionsBackend.cpp
 contentextensions/DFA.cpp
 contentextensions/DFABytecodeCompiler.cpp
@@ -908,6 +919,7 @@ contentextensions/DFANode.cpp
 contentextensions/NFA.cpp
 contentextensions/NFAToDFA.cpp
 contentextensions/SerializedNFA.cpp
+contentextensions/SummitContentBlocker.cpp
 contentextensions/URLFilterParser.cpp
 crypto/CryptoAlgorithm.cpp
 crypto/CryptoAlgorithmRegistry.cpp
@@ -3964,6 +3976,8 @@ WebCoreJSBuiltins.cpp @cost:4
 // IDL bindings
 // FIXME: We should probably move these into ${DerivedSources}/bindings/js/ so they get bundled with the custom bindings.
 
+JSAbsoluteOrientationSensor.cpp
+JSAmbientLightSensor.cpp
 JSANGLEInstancedArrays.cpp
 JSAacEncoderConfig.cpp
 JSAbortAlgorithm.cpp
@@ -3971,6 +3985,8 @@ JSAbortController.cpp
 JSAbortSignal.cpp
 JSAbstractRange.cpp
 JSAbstractWorker.cpp
+JSAccelerometer.cpp
+JSAccelerometerSensorOptions.cpp
 JSAddEventListenerOptions.cpp
 JSAddressErrors.cpp
 JSAesCbcCfbParams.cpp
@@ -4163,6 +4179,7 @@ JSCanvasFontKerning.cpp
 JSCanvasFontStretch.cpp
 JSCanvasFontVariantCaps.cpp
 JSCanvasGradient.cpp
+JSCanvasHitRegionOptions.cpp @no-unify
 JSCanvasImageData.cpp
 JSCanvasImageSmoothing.cpp
 JSCanvasLineCap.cpp
@@ -4241,7 +4258,15 @@ JSCredentialPropertiesOutput.cpp
 JSCredentialRequestOptions.cpp
 JSCredentialsContainer.cpp
 JSFederatedCredentialRequestOptions.cpp
+JSGravitySensor.cpp
+JSGyroscope.cpp
+JSGyroscopeSensorOptions.cpp
 JSIdentityCredentialRequestOptions.cpp
+JSLinearAccelerationSensor.cpp
+JSMagnetometer.cpp
+JSMagnetometerSensorOptions.cpp
+JSOrientationSensor.cpp
+JSOrientationSensorOptions.cpp
 JSOTPCredentialRequestOptions.cpp
 JSCrypto.cpp
 JSCryptoAesKeyAlgorithm.cpp
@@ -4996,6 +5021,7 @@ JSQueuingStrategy.cpp
 JSQueuingStrategySize.cpp
 JSQuotaExceededError.cpp
 JSQuotaExceededErrorOptions.cpp
+JSRelativeOrientationSensor.cpp
 JSRTCAnswerOptions.cpp
 JSRTCCertificate.cpp
 JSRTCConfiguration.cpp
@@ -5013,6 +5039,7 @@ JSRTCErrorDetailType.cpp
 JSRTCErrorEvent.cpp
 JSRTCIceCandidate.cpp
 JSRTCIceCandidateInit.cpp
+JSRTCIceCandidatePair.cpp
 JSRTCIceCandidateType.cpp
 JSRTCIceComponent.cpp
 JSRTCIceConnectionState.cpp
@@ -5040,6 +5067,7 @@ JSRTCRtpCodec.cpp
 JSRTCRtpCodecParameters.cpp
 JSRTCRtpContributingSource.cpp
 JSRTCRtpEncodingParameters.cpp
+JSRTCRtpHeaderExtensionCapability.cpp
 JSRTCRtpHeaderExtensionParameters.cpp
 JSRTCRtpParameters.cpp
 JSRTCRtpReceiver.cpp
@@ -5229,6 +5257,9 @@ JSScrollTimelineOptions.cpp
 JSScrollToOptions.cpp
 JSSecurityPolicyViolationEvent.cpp
 JSSecurityPolicyViolationEventDisposition.cpp
+JSSensor.cpp
+JSSensorErrorEvent.cpp
+JSSensorOptions.cpp
 JSServiceWorker.cpp
 JSServiceWorkerClient.cpp
 JSServiceWorkerClientType.cpp

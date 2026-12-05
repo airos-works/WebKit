@@ -336,6 +336,9 @@ MouseEvent::MouseEvent(
     , m_buttons(initializer.buttons)
     , m_buttonDown(true)
     , m_relatedTarget(initializer.relatedTarget)
+#if ENABLE(CANVAS_HIT_REGIONS)
+    , m_region(initializer.region)
+#endif
 {
     initCoordinates({ initializer.clientX, initializer.clientY });
 }

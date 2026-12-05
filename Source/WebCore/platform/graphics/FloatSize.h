@@ -38,6 +38,10 @@
 #include <CoreGraphics/CoreGraphics.h>
 #endif
 
+#if USE(SUMMIT)
+class BSize;
+#endif
+
 #if USE(CG)
 typedef struct CGSize CGSize;
 #endif
@@ -182,6 +186,11 @@ public:
     {
         return FloatSize(m_width * scaleX, m_height * scaleY);
     }
+
+#if USE(SUMMIT)
+    FloatSize(const BSize&);
+    operator BSize() const;
+#endif
 
 #if USE(CG)
     NODELETE WEBCORE_EXPORT explicit FloatSize(const CGSize&); // don't do this implicitly since it's lossy

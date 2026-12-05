@@ -30,17 +30,46 @@
 #include "JSWebExtensionAPIMenus.h"
 #include "WebExtensionAPIEvent.h"
 #include "WebExtensionAPIObject.h"
+#include <wtf/JSONValues.h>
 #include "WebExtensionMenuItemParameters.h"
+#include "WebPageProxyIdentifier.h"
+#include <wtf/JSONValues.h>
+#if USE(SUMMIT_EXTENSIONS)
+#include "WebExtensionMenuClickHandlerStore.h"
+#endif
 
 OBJC_CLASS NSDictionary;
 OBJC_CLASS NSString;
 
 namespace WebKit {
 
+class WebExtensionMenuClickHandlerStore;
+
 class WebExtensionAPIMenus : public WebExtensionAPIObject, public JSWebExtensionWrappable {
     WEB_EXTENSION_DECLARE_JS_WRAPPER_CLASS(WebExtensionAPIMenus, menus, menus);
 
 public:
+#if USE(SUMMIT_EXTENSIONS)
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    RefPtr<JSON::Object> enumContextType();
+    RefPtr<JSON::Object> enumItemType();
+#endif
+    JSValueRef createMenu(WebPage&, WebFrame&, JSContextRef, JSValueRef properties, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void update(WebPage&, WebFrame&, JSContextRef, JSValueRef identifier, JSValueRef properties, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void remove(JSContextRef, JSValueRef identifier, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void removeAll(Ref<WebExtensionCallbackHandler>&&);
+    WebExtensionAPIEvent& onClicked() LIFETIME_BOUND;
+#if USE(SUMMIT_EXTENSIONS)
+    WebExtensionAPIEvent& onShown() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onHidden() LIFETIME_BOUND;
+    void refresh(Ref<WebExtensionCallbackHandler>&&);
+    JSValueRef getTargetElement(WebFrame&, JSContextRef, JSValueRef targetElementId);
+    void overrideContext(WebPageProxyIdentifier, RefPtr<JSON::Value> contextOptions, String& exception);
+#endif
+    double actionMenuTopLevelLimit() const { return webExtensionActionMenuItemTopLevelLimit; }
+#if USE(SUMMIT_EXTENSIONS)
+    ~WebExtensionAPIMenus();
+#endif
 #if PLATFORM(COCOA)
     using ClickHandlerMap = HashMap<String, Ref<WebExtensionCallbackHandler>>;
 
@@ -48,11 +77,6 @@ public:
     void update(WebPage&, WebFrame&, id identifier, NSDictionary *properties, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
 
     void remove(id identifier, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
-    void removeAll(Ref<WebExtensionCallbackHandler>&&);
-
-    WebExtensionAPIEvent& onClicked() LIFETIME_BOUND;
-
-    double actionMenuTopLevelLimit() const { return webExtensionActionMenuItemTopLevelLimit; }
 
     NODELETE NSDictionary *contextType();
     NODELETE NSDictionary *itemType();
@@ -64,8 +88,17 @@ private:
     bool parseCreateAndUpdateProperties(ForUpdate, NSDictionary *, const URL& baseURL, std::optional<WebExtensionMenuItemParameters>&, RefPtr<WebExtensionCallbackHandler>&, NSString **outExceptionString);
 
     Markable<WebCore::FrameIdentifier> m_frameIdentifier;
-    const RefPtr<WebExtensionAPIEvent> m_onClicked;
     ClickHandlerMap m_clickHandlerMap;
+#endif
+private:
+    RefPtr<WebExtensionAPIEvent> m_onClicked;
+#if USE(SUMMIT_EXTENSIONS)
+    RefPtr<WebExtensionAPIEvent> m_onShown;
+    RefPtr<WebExtensionAPIEvent> m_onHidden;
+#endif
+#if USE(SUMMIT_EXTENSIONS)
+    RefPtr<WebExtensionMenuClickHandlerStore> ensureClickHandlerStore(JSContextRef, WebFrame&, String& exception);
+    Vector<Ref<WebExtensionMenuClickHandlerStore>> m_clickHandlerStores;
 #endif
 };
 

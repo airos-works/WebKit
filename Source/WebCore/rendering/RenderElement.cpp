@@ -44,6 +44,9 @@
 #include "HTMLHtmlElement.h"
 #include "HTMLImageElement.h"
 #include "HTMLNames.h"
+#if USE(SUMMIT)
+#include <wtf/text/MakeString.h>
+#endif
 #include "HTMLTableCellElement.h"
 #include "HTMLTableElement.h"
 #include "ImageAnimationTimeline.h"
@@ -118,17 +121,31 @@
 #include "TextAutoSizing.h"
 #include "TextManipulationController.h"
 #include "ViewTransition.h"
+#include <cstdlib>
 #include <wtf/MathExtras.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/ScopedLambda.h>
 #include <wtf/StackStats.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
+#if USE(SUMMIT)
+#include <wtf/NeverDestroyed.h>
+#endif
 
 #if ENABLE(CONTENT_CHANGE_OBSERVER)
 #include "ContentChangeObserver.h"
 #endif
 
 namespace WebCore {
+
+#if USE(SUMMIT)
+// Asked on every repaint: getenv() searches the whole environment.
+static bool fullRepaintTraceRenderElementHaiku()
+{
+    static const bool enabled = getenv("SUMMIT_FULL_REPAINT_TRACE");
+    return enabled;
+}
+#endif
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderElement);
 
@@ -670,6 +687,180 @@ static void logStyleDifference(const RenderElement& renderer, const Style::Compu
 }
 #endif
 
+#if USE(SUMMIT) && ENABLE(DARK_MODE_CSS)
+// color-scheme is inherited and any change of it is a repaint, so setting it
+// on <html> (sites set `light`, or swap `light dark` for `light`, while their
+// theme script runs) repainted every renderer: the whole page. What it paints
+// depends only on whether the appearance used is dark (form controls,
+// scroll bars, the canvas; light-dark() and system colours are resolved into
+// the colours themselves and differ on their own), so when that is the same
+// for both styles the difference is taken as if color-scheme had not
+// changed. SUMMIT_COLOR_SCHEME_REPAINT=1 repaints for any change as before.
+static bool colorSchemeChangeRepaintsHaiku()
+{
+    static const bool repaints = [] {
+        const char* value = getenv("SUMMIT_COLOR_SCHEME_REPAINT");
+        return value && value[0] == '1' && !value[1];
+    }();
+    return repaints;
+}
+
+static Style::Difference differenceIgnoringUnusedColorSchemeHaiku(const RenderElement& renderer, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle, Style::Difference diff)
+{
+    if (diff.result == Style::DifferenceResult::Equal || oldStyle.colorScheme() == newStyle.colorScheme() || colorSchemeChangeRepaintsHaiku())
+        return diff;
+    Ref document = renderer.document();
+    if (document->useDarkAppearance(&oldStyle) != document->useDarkAppearance(&newStyle))
+        return diff;
+    auto styleWithOldColorScheme = Style::ComputedStyle::clone(newStyle);
+    styleWithOldColorScheme->setColorScheme(Style::ColorScheme { oldStyle.colorScheme() });
+    auto adjusted = Style::difference(oldStyle, styleWithOldColorScheme);
+    if ((renderer.isDocumentElementRenderer() || renderer.isBody()) && fullRepaintTraceRenderElementHaiku())
+        fprintf(stderr, "Summit root style: %s color-scheme change, same appearance: difference %u -> %u\n", renderer.isBody() ? "body" : "html",
+            static_cast<unsigned>(diff.result), static_cast<unsigned>(adjusted.result));
+    return adjusted;
+}
+#endif
+
+#if USE(SUMMIT)
+// In RenderBox.cpp.
+bool summitRootStyleRepaintsAllHaiku();
+bool summitRootBackgroundMayChangeHaiku(Style::Difference, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle);
+
+// <html> and <body> repaint all they contain (their visual overflow) for a
+// style change that needs a repaint, which for these two is the whole page,
+// though what they paint themselves is their background (the root's is the
+// canvas's, see RenderBox::styleWillChange), borders, outline and shadows,
+// and text of their own. The properties that make such changes are mostly
+// inherited (colour, user-select, accent-color, ...), and every descendant
+// whose painting they change gets a style change of its own and repaints
+// itself. Chrome rasterizes nothing for, say, a colour on <html> that <body>
+// overrides; WebCore repainted the page. This tells when they paint nothing
+// differently themselves, and pass nothing to descendants that the
+// descendants' own style changes would miss (text decorations, highlights,
+// generated images).
+// Highlight pseudo-elements on <html> or <body> (sites style ::selection
+// there) are inherited by every descendant, which compare their own; for the
+// root itself only a change of which kinds there are, or a highlight other
+// than the selection, or a selection now on the page, could matter.
+static bool highlightsMayChangeHaiku(const RenderElement& renderer, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle)
+{
+    auto types = oldStyle.highlightPseudoElementTypes();
+    if (types != newStyle.highlightPseudoElementTypes())
+        return true;
+    if (types.isEmpty())
+        return false;
+    for (auto type : types) {
+        if (type != PseudoElementType::Selection)
+            return true;
+    }
+    return renderer.frame().selection().isRange();
+}
+
+static bool rootRendererRepaintsNothingOfItsOwnHaiku(const RenderElement& renderer, Style::Difference diff, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle)
+{
+    if (diff != Style::DifferenceResult::Repaint || summitRootStyleRepaintsAllHaiku())
+        return false;
+    if (summitRootBackgroundMayChangeHaiku(diff, oldStyle, newStyle))
+        return false;
+    for (auto* style : { &oldStyle, &newStyle }) {
+        if (Style::hasImageInAnyLayer(style->maskLayers()) || style->border().hasBorderImage())
+            return false;
+        if (!style->textDecorationLine().isNone())
+            return false;
+        if (style->userModify() != UserModify::ReadOnly || style->specifiesColumns())
+            return false;
+    }
+    if (oldStyle.outline() != newStyle.outline() || oldStyle.boxShadow() != newStyle.boxShadow()
+        || oldStyle.textDecorationColor() != newStyle.textDecorationColor()
+        || oldStyle.viewTransitionName() != newStyle.viewTransitionName())
+        return false;
+    if (oldStyle.color() != newStyle.color()) {
+        // currentcolor in what the box paints itself.
+        if (oldStyle.border().hasVisibleBorderDecoration() || oldStyle.hasOutline() || !oldStyle.boxShadow().isNone())
+            return false;
+    }
+    if (highlightsMayChangeHaiku(renderer, oldStyle, newStyle))
+        return false;
+    // Text of its own (anonymous blocks restyle and repaint themselves).
+    if (hasNonWhitespaceTextContent(renderer))
+        return false;
+    return true;
+}
+
+// The same for a style change of <html> or <body> that needs a layout (a
+// web font of their family loaded, a font size, a margin): a renderer that
+// needs layout itself repaints all it holds after the layout, which for these
+// two is the whole page (and, for <html>, its layer). When they paint nothing
+// themselves that depends on their geometry and all they hold are blocks,
+// those blocks repaint where they moved or changed (as for any change deeper
+// down), so the layout after this change only compares their old and new
+// bounds. Kept by the frame's layout count at the change (that layout, and
+// the layer positions updated after it).
+static ASCIILiteral rootRendererLayoutRepaintsOwnHaiku(const RenderElement& renderer, Style::Difference diff, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle)
+{
+    if (diff < Style::DifferenceResult::LayoutOutOfFlowMovementOnly || diff == Style::DifferenceResult::NewStyle)
+        return "not a layout"_s;
+    if (summitRootStyleRepaintsAllHaiku())
+        return "SUMMIT_ROOT_STYLE_REPAINT=1"_s;
+    auto* block = dynamicDowncast<RenderBlockFlow>(renderer);
+    if (!block)
+        return "not a block flow"_s;
+    if (block->childrenInline())
+        return "inline children"_s;
+    if (block->containsFloats())
+        return "floats"_s;
+    if (summitRootBackgroundMayChangeHaiku(diff, oldStyle, newStyle))
+        return "root background"_s;
+    for (auto* style : { &oldStyle, &newStyle }) {
+        if (Style::hasImageInAnyLayer(style->maskLayers()) || style->border().hasVisibleBorderDecoration() || style->hasOutline() || !style->boxShadow().isNone())
+            return "own decorations"_s;
+        if (!style->textDecorationLine().isNone())
+            return "text decorations"_s;
+        if (style->userModify() != UserModify::ReadOnly || style->specifiesColumns())
+            return "editable or columns"_s;
+    }
+    if (oldStyle.position() != newStyle.position() || oldStyle.display() != newStyle.display() || oldStyle.floating() != newStyle.floating()
+        || oldStyle.overflowX() != newStyle.overflowX() || oldStyle.overflowY() != newStyle.overflowY()
+        || oldStyle.viewTransitionName() != newStyle.viewTransitionName())
+        return "position, display, float or overflow"_s;
+    if (highlightsMayChangeHaiku(renderer, oldStyle, newStyle))
+        return "highlights"_s;
+    return { };
+}
+
+struct RootLayoutWithoutOwnRepaintHaiku {
+    SingleThreadWeakPtr<const RenderElement> renderer;
+    unsigned layoutCount;
+};
+
+static Vector<RootLayoutWithoutOwnRepaintHaiku>& rootLayoutsWithoutOwnRepaintHaiku()
+{
+    static NeverDestroyed<Vector<RootLayoutWithoutOwnRepaintHaiku>> entries;
+    return entries;
+}
+
+static void noteRootLayoutWithoutOwnRepaintHaiku(const RenderElement& renderer, bool repaintsNothingOfItsOwn)
+{
+    auto& entries = rootLayoutsWithoutOwnRepaintHaiku();
+    entries.removeAllMatching([&](auto& entry) {
+        return !entry.renderer || entry.renderer.get() == &renderer;
+    });
+    if (repaintsNothingOfItsOwn)
+        entries.append({ renderer, renderer.view().frameView().layoutContext().layoutUpdateCount() });
+}
+
+bool summitRootLayoutComparesBoundsOnlyHaiku(const RenderElement& renderer)
+{
+    auto count = renderer.view().frameView().layoutContext().layoutUpdateCount();
+    for (auto& entry : rootLayoutsWithoutOwnRepaintHaiku()) {
+        if (entry.renderer.get() == &renderer)
+            return count == entry.layoutCount || count == entry.layoutCount + 1;
+    }
+    return false;
+}
+#endif
+
 UniqueRef<Style::ComputedStyle> RenderElement::setStyle(UniqueRef<Style::ComputedStyle>&& style, Style::DifferenceResult minimalStyleDifference)
 {
     // FIXME: Should change RenderView so it can use initializeStyle too.
@@ -680,6 +871,9 @@ UniqueRef<Style::ComputedStyle> RenderElement::setStyle(UniqueRef<Style::Compute
     auto diff = Style::Difference { };
     if (m_hasInitializedStyle) {
         diff = Style::difference(protect(this->style()), style);
+#if USE(SUMMIT) && ENABLE(DARK_MODE_CSS)
+        diff = differenceIgnoringUnusedColorSchemeHaiku(*this, protect(this->style()), style, diff);
+#endif
 #if !LOG_DISABLED
         logStyleDifference(*this, this->style(), style, diff);
 #endif
@@ -690,7 +884,20 @@ UniqueRef<Style::ComputedStyle> RenderElement::setStyle(UniqueRef<Style::Compute
 
     Style::loadPendingResources(style, protect(document()), protect(element()).get());
 
+#if USE(SUMMIT)
+    bool repaintsNothingOfItsOwn = (isDocumentElementRenderer() || isBody()) && m_hasInitializedStyle
+        && rootRendererRepaintsNothingOfItsOwnHaiku(*this, diff, protect(this->style()), style);
+    if ((isDocumentElementRenderer() || isBody()) && m_hasInitializedStyle && diff >= Style::DifferenceResult::LayoutOutOfFlowMovementOnly) {
+        auto repaintsOwnReason = rootRendererLayoutRepaintsOwnHaiku(*this, diff, protect(this->style()), style);
+        noteRootLayoutWithoutOwnRepaintHaiku(*this, repaintsOwnReason.isNull());
+        if (fullRepaintTraceRenderElementHaiku())
+            fprintf(stderr, "Summit root style: %s layout %s%s\n", isBody() ? "body" : "html", repaintsOwnReason.isNull() ? "compares bounds only" : "repaints all it holds: ",
+                repaintsOwnReason.isNull() ? "" : repaintsOwnReason.characters());
+    }
+    auto didRepaint = !repaintsNothingOfItsOwn && repaintBeforeStyleChange(diff, protect(this->style()), style);
+#else
     auto didRepaint = repaintBeforeStyleChange(diff, protect(this->style()), style);
+#endif
     styleWillChange(diff, style);
     auto oldStyle = mutableStyle().replace(WTF::move(style));
     bool detachedFromParent = !parent();
@@ -730,7 +937,20 @@ UniqueRef<Style::ComputedStyle> RenderElement::setStyle(UniqueRef<Style::Compute
     if (diff <= Style::DifferenceResult::LayoutOutOfFlowMovementOnly)
         setNeedsLayoutForStyleDifference(updatedDiff, &oldStyle);
 
-    if (!didRepaint && (updatedDiff.result == Style::DifferenceResult::RepaintLayer || shouldRepaintForStyleDifference(updatedDiff))) {
+    bool repaintsAfter = !didRepaint && (updatedDiff.result == Style::DifferenceResult::RepaintLayer || shouldRepaintForStyleDifference(updatedDiff));
+#if USE(SUMMIT)
+    if (repaintsNothingOfItsOwn && updatedDiff == diff)
+        repaintsAfter = false;
+    if (repaintsNothingOfItsOwn && fullRepaintTraceRenderElementHaiku())
+        fprintf(stderr, "Summit root style: %s repaints nothing of its own\n", isBody() ? "body" : "html");
+    // SUMMIT_FULL_REPAINT_TRACE=1: how much of the page <html> or <body> repaints for its own style change.
+    if ((didRepaint || repaintsAfter) && (isDocumentElementRenderer() || isBody()) && fullRepaintTraceRenderElementHaiku()) {
+        auto rect = clippedOverflowRectForRepaint(containerForRepaint().renderer.get());
+        fprintf(stderr, "Summit root style: %s repaints itself %s, %.0fx%.0f\n", isBody() ? "body" : "html", didRepaint ? "before" : "after",
+            rect.width().toFloat(), rect.height().toFloat());
+    }
+#endif
+    if (repaintsAfter) {
         // Do a repaint with the new style now, e.g., for example if we go from
         // not having an outline to having an outline.
         repaint();
@@ -1025,7 +1245,9 @@ static inline bool rendererHasBackground(const RenderElement* renderer)
 
 void RenderElement::styleWillChange(Style::Difference diff, const Style::ComputedStyle& newStyle)
 {
+#if !(USE(SUMMIT) && PLATFORM(HAIKU))
     ASSERT(settings().shouldAllowUserInstalledFonts() || newStyle.fontDescription().shouldAllowUserInstalledFonts() == AllowUserInstalledFonts::No);
+#endif
 
     CheckedPtr oldStyle = hasInitializedStyle() ? &style() : nullptr;
 
@@ -1629,6 +1851,13 @@ bool RenderElement::repaintAfterLayoutIfNeeded(SingleThreadWeakPtr<const RenderL
     if (view().printing())
         return false; // Don't repaint if we're printing.
 
+#if USE(SUMMIT)
+    if (requiresFullRepaint == RequiresFullRepaint::Yes && (isDocumentElementRenderer() || isBody()) && summitRootLayoutComparesBoundsOnlyHaiku(*this)) {
+        requiresFullRepaint = RequiresFullRepaint::No;
+        if (fullRepaintTraceRenderElementHaiku())
+            fprintf(stderr, "Summit root style: %s compares bounds after layout\n", isBody() ? "body" : "html");
+    }
+#endif
     auto oldClippedOverflowRect = oldRects.clippedOverflowRect;
     auto newClippedOverflowRect = newRects.clippedOverflowRect;
     bool haveOutlinesBoundsRects = oldRects.outlineBoundsRect && newRects.outlineBoundsRect;
@@ -1667,30 +1896,60 @@ bool RenderElement::repaintAfterLayoutIfNeeded(SingleThreadWeakPtr<const RenderL
         return false;
     };
 
+#if USE(SUMMIT)
+    const char* fullRepaintReason = "";
+#define SUMMIT_REPAINT_REASON(reason) fullRepaintReason = reason
+#else
+#define SUMMIT_REPAINT_REASON(reason)
+#endif
     auto fullRepaint = [&]() {
-        if (requiresFullRepaint == RequiresFullRepaint::Yes)
+        if (requiresFullRepaint == RequiresFullRepaint::Yes) {
+            SUMMIT_REPAINT_REASON("its layout asked for it");
             return true;
+        }
 
-        if (oldClippedOverflowRect.isEmpty() || newClippedOverflowRect.isEmpty())
+        if (oldClippedOverflowRect.isEmpty() || newClippedOverflowRect.isEmpty()) {
+            SUMMIT_REPAINT_REASON("it was or is empty");
             return true;
+        }
 
-        if (!oldClippedOverflowRect.intersects(newClippedOverflowRect))
+        if (!oldClippedOverflowRect.intersects(newClippedOverflowRect)) {
+            SUMMIT_REPAINT_REASON("it is elsewhere");
             return true;
+        }
 
         if (!haveOutlinesBoundsRects)
             return false;
 
         // If our outline bounds rect moved, we have to repaint everything.
-        if (oldRects.outlineBoundsRect->location() != newRects.outlineBoundsRect->location())
+        if (oldRects.outlineBoundsRect->location() != newRects.outlineBoundsRect->location()) {
+            SUMMIT_REPAINT_REASON("it moved");
             return true;
+        }
 
         // If our outline bounds rect resized (as a proxy for a border box resize),
         // we have to repaint if we paint content that scales with the size.
-        if (oldRects.outlineBoundsRect->size() != newRects.outlineBoundsRect->size() && mustFullRepaintOnSizeChange(*oldRects.outlineBoundsRect, *newRects.outlineBoundsRect))
+        if (oldRects.outlineBoundsRect->size() != newRects.outlineBoundsRect->size() && mustFullRepaintOnSizeChange(*oldRects.outlineBoundsRect, *newRects.outlineBoundsRect)) {
+            SUMMIT_REPAINT_REASON("its size changed and its decorations depend on the size");
             return true;
+        }
 
         return false;
     }();
+#undef SUMMIT_REPAINT_REASON
+#if USE(SUMMIT)
+    // SUMMIT_FULL_REPAINT_TRACE=1: a renderer of a megapixel and more that is painted again whole.
+    if (fullRepaint && fullRepaintTraceRenderElementHaiku()) {
+        auto larger = unionRect(oldClippedOverflowRect, newClippedOverflowRect);
+        if (larger.width().toFloat() * larger.height().toFloat() >= 1e6f) {
+            auto name = renderName();
+            auto element = this->element();
+            auto described = element ? makeUTF8CString(makeString(element->tagName(), " id='"_s, element->getIdAttribute(), "' class='"_s, element->getAttribute(HTMLNames::classAttr), '\'')) : UTF8CString();
+            fprintf(stderr, "Summit full repaint: %s %s %.0fx%.0f -> %.0fx%.0f because %s\n", name.characters(), described.legacyCStringPointer() ? described.legacyCStringPointer() : "",
+                oldClippedOverflowRect.width().toFloat(), oldClippedOverflowRect.height().toFloat(), newClippedOverflowRect.width().toFloat(), newClippedOverflowRect.height().toFloat(), fullRepaintReason);
+        }
+    }
+#endif
 
     if (!repaintContainer)
         repaintContainer = &view();
@@ -3002,7 +3261,21 @@ void RenderElement::layoutIfNeeded()
         clearNeedsLayoutForSkippedContent();
         return;
     }
+#if USE(SUMMIT)
+    static bool summitPageUpdateTraceEnabled = [] {
+        const char* value = std::getenv("SUMMIT_PAGE_UPDATE_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    auto traceStart = summitPageUpdateTraceEnabled ? MonotonicTime::now() : MonotonicTime { };
+#endif
     layout();
+#if USE(SUMMIT)
+    if (summitPageUpdateTraceEnabled) {
+        auto duration = MonotonicTime::now() - traceStart;
+        if (duration >= 10_ms)
+            WTFLogAlways("Summit renderer layout: renderer=%p type=%s total=%.1f\n", this, renderName().characters(), duration.milliseconds());
+    }
+#endif
     if (Style::AnchorPositionEvaluator::isAnchorPositioned(style()))
         Style::AnchorPositionEvaluator::captureScrollSnapshots(downcast<RenderBox>(*this));
 }

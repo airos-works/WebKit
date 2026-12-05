@@ -26,6 +26,11 @@
 #include "config.h"
 #include "WorkerOrWorkletThread.h"
 
+#if USE(SKIA) && USE(SUMMIT)
+#include "GLContext.h"
+#include "PlatformDisplay.h"
+#endif
+
 #include "ThreadGlobalData.h"
 #include "WorkerEventLoop.h"
 #include "WorkerLoaderProxy.h"
@@ -250,6 +255,16 @@ void WorkerOrWorkletThread::destroyWorkerGlobalScope(Ref<WorkerOrWorkletThread>&
     // Clean up WebCore::ThreadGlobalData before WTF::Thread goes away!
     threadGlobalDataSingleton().destroy();
 
+#if USE(SKIA) && USE(SUMMIT)
+    // A canvas of the worker (OffscreenCanvas) gave this thread a Skia GL
+    // context: release it now, while the thread is whole. Released by its
+    // thread_local destructor as the thread exits, it made GL calls after the
+    // GL driver's own thread state was gone (the Android emulator's driver
+    // crashed in glGetGraphicsResetStatusEXT: summit#316).
+    if (auto* display = PlatformDisplay::sharedDisplayIfExists())
+        display->setSkiaGLContextForCurrentThread(nullptr);
+#endif
+
     // Send the last WorkerThread Ref to be Deref'ed on the main thread.
     callOnMainThread([protectedThis = WTF::move(protectedThis)] { });
 
@@ -345,7 +360,13 @@ void WorkerOrWorkletThread::suspend()
     if (is<WorkerMainRunLoop>(m_runLoop))
         return;
 
+#if USE(SUMMIT)
+    m_reachedSuspensionHaiku = false;
+#endif
     m_runLoop->postTask([protectedThis = Ref { *this }](ScriptExecutionContext&) {
+#if USE(SUMMIT)
+        protectedThis->m_reachedSuspensionHaiku = true;
+#endif
         if (RefPtr globalScope = protectedThis->m_globalScope)
             globalScope->suspend();
 

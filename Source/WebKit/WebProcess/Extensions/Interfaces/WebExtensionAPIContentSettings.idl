@@ -1,0 +1,48 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.contentSettings (Summit #394), on the browser's per-site settings.
+// https://developer.chrome.com/docs/extensions/reference/api/contentSettings
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    UseCPPAPI,
+] interface WebExtensionAPIContentSettings {
+
+    readonly attribute WebExtensionAPIContentSetting autoVerify;
+    readonly attribute WebExtensionAPIContentSetting automaticDownloads;
+    readonly attribute WebExtensionAPIContentSetting camera;
+    readonly attribute WebExtensionAPIContentSetting clipboard;
+    readonly attribute WebExtensionAPIContentSetting cookies;
+    readonly attribute WebExtensionAPIContentSetting fullscreen;
+    readonly attribute WebExtensionAPIContentSetting images;
+    readonly attribute WebExtensionAPIContentSetting javascript;
+    readonly attribute WebExtensionAPIContentSetting location;
+    readonly attribute WebExtensionAPIContentSetting microphone;
+    readonly attribute WebExtensionAPIContentSetting mouselock;
+    readonly attribute WebExtensionAPIContentSetting notifications;
+    readonly attribute WebExtensionAPIContentSetting plugins;
+    readonly attribute WebExtensionAPIContentSetting popups;
+    readonly attribute WebExtensionAPIContentSetting unsandboxedPlugins;
+
+    [ImplementedAs=scopes] readonly attribute any Scope;
+    [ImplementedAs=enumAutoVerifyContentSetting] readonly attribute any AutoVerifyContentSetting;
+    [ImplementedAs=enumClipboardContentSetting] readonly attribute any ClipboardContentSetting;
+    [ImplementedAs=enumCookiesContentSetting] readonly attribute any CookiesContentSetting;
+    [ImplementedAs=enumImagesContentSetting] readonly attribute any ImagesContentSetting;
+    [ImplementedAs=enumJavascriptContentSetting] readonly attribute any JavascriptContentSetting;
+    [ImplementedAs=enumLocationContentSetting] readonly attribute any LocationContentSetting;
+    [ImplementedAs=enumPluginsContentSetting] readonly attribute any PluginsContentSetting;
+    [ImplementedAs=enumPopupsContentSetting] readonly attribute any PopupsContentSetting;
+    [ImplementedAs=enumNotificationsContentSetting] readonly attribute any NotificationsContentSetting;
+    [ImplementedAs=enumFullscreenContentSetting] readonly attribute any FullscreenContentSetting;
+    [ImplementedAs=enumMouselockContentSetting] readonly attribute any MouselockContentSetting;
+    [ImplementedAs=enumMicrophoneContentSetting] readonly attribute any MicrophoneContentSetting;
+    [ImplementedAs=enumCameraContentSetting] readonly attribute any CameraContentSetting;
+    [ImplementedAs=enumSoundContentSetting] readonly attribute any SoundContentSetting;
+    [ImplementedAs=enumPpapiBrokerContentSetting] readonly attribute any PpapiBrokerContentSetting;
+    [ImplementedAs=enumMultipleAutomaticDownloadsContentSetting] readonly attribute any MultipleAutomaticDownloadsContentSetting;
+
+};

@@ -37,6 +37,59 @@ using namespace WebCore;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(WebExtensionAlarm);
 
+#if USE(SUMMIT_EXTENSIONS)
+// The timer runs in steps of at most a minute and the alarm fires once the
+// wall clock has reached its time: an alarm due while the computer slept
+// fires soon after it wakes, as in Chrome, and once, however many periods
+// it missed.
+static constexpr Seconds maximumTimerStep { 60_s };
+
+void WebExtensionAlarm::schedule()
+{
+    scheduleAt(WallTime::now() + initialInterval());
+}
+
+void WebExtensionAlarm::scheduleAt(WallTime time)
+{
+    m_scheduledWallTime = time;
+    m_parameters.nextScheduledTime = MonotonicTime::now() + std::max(0_s, time - WallTime::now());
+    RELEASE_LOG_DEBUG(Extensions, "Scheduled alarm; in %" PUBLIC_LOG "f seconds; repeat = %" PUBLIC_LOG "f seconds", (time - WallTime::now()).seconds(), repeatInterval().seconds());
+    if (!m_timer)
+        m_timer = makeUnique<RunLoop::Timer>(RunLoop::currentSingleton(), "WebExtensionAlarm::Timer"_s, this, &WebExtensionAlarm::fire);
+    armTimer();
+}
+
+void WebExtensionAlarm::armTimer()
+{
+    m_timer->startOneShot(std::clamp(m_scheduledWallTime - WallTime::now(), 0_s, maximumTimerStep));
+}
+
+void WebExtensionAlarm::fire()
+{
+    auto now = WallTime::now();
+    if (now < m_scheduledWallTime) {
+        armTimer();
+        return;
+    }
+    // The handler can remove it (a one-time alarm is removed once it fired).
+    Ref protectedThis { *this };
+    bool repeats = !!repeatInterval();
+    if (repeats) {
+        // From now, not from the missed time, so a computer waking from sleep
+        // gets one event, not one per missed period.
+        m_scheduledWallTime = std::max(now, m_scheduledWallTime + repeatInterval());
+        if (m_scheduledWallTime < now + repeatInterval() / 2)
+            m_scheduledWallTime = now + repeatInterval();
+    }
+    m_handler(*this);
+    if (!repeats) {
+        m_timer = nullptr;
+        return;
+    }
+    m_parameters.nextScheduledTime = MonotonicTime::now() + std::max(0_s, m_scheduledWallTime - WallTime::now());
+    armTimer();
+}
+#else
 void WebExtensionAlarm::schedule()
 {
     m_parameters.nextScheduledTime = MonotonicTime::now() + initialInterval();
@@ -67,6 +120,7 @@ void WebExtensionAlarm::fire()
 
     m_parameters.nextScheduledTime = nextScheduledTime;
 }
+#endif
 
 } // namespace WebKit
 

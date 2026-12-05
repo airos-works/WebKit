@@ -1,0 +1,33 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPIManagement {
+
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumExtensionType] readonly attribute any ExtensionType;
+    [Platform=SUMMIT, ImplementedAs=enumExtensionInstallType] readonly attribute any ExtensionInstallType;
+    [Platform=SUMMIT, ImplementedAs=enumExtensionDisabledReason] readonly attribute any ExtensionDisabledReason;
+    [Platform=SUMMIT, ImplementedAs=enumLaunchType] readonly attribute any LaunchType;
+    // Any extension may ask about and remove itself, and read the warnings
+    // of a manifest; the rest needs the management permission (Dynamic).
+    void getSelf([Optional, CallbackHandler] function callback);
+    void uninstallSelf([Optional, JSONValue] any options, [Optional, CallbackHandler] function callback);
+    void getPermissionWarningsByManifest(DOMString manifestStr, [Optional, CallbackHandler] function callback);
+
+    [Dynamic] void getAll([Optional, CallbackHandler] function callback);
+    [Dynamic] void get(DOMString identifier, [Optional, CallbackHandler] function callback);
+    [Dynamic] void setEnabled(DOMString identifier, boolean enabled, [Optional, CallbackHandler] function callback);
+    [Dynamic] void uninstall(DOMString identifier, [Optional, JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [Dynamic] void getPermissionWarningsById(DOMString identifier, [Optional, CallbackHandler] function callback);
+    // Firefox's, for themes from Firefox Add-ons: Summit has no themes, it answers with an error.
+    [Dynamic] void install([Optional, JSONValue] any options, [Optional, CallbackHandler] function callback);
+
+    [Dynamic] readonly attribute WebExtensionAPIEvent onDisabled;
+    [Dynamic] readonly attribute WebExtensionAPIEvent onEnabled;
+    [Dynamic] readonly attribute WebExtensionAPIEvent onInstalled;
+    [Dynamic] readonly attribute WebExtensionAPIEvent onUninstalled;
+};

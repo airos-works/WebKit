@@ -1085,11 +1085,40 @@ void LineBuilder::candidateContentForLine(LineCandidate& lineCandidate, std::pai
     auto isFirstFormattedLineCandidate = this->isFirstFormattedLineCandidate();
     lineCandidate.reset();
 
+#if USE(SUMMIT)
+    // A glyph run stays fractional internally. At a change of font or an
+    // atomic box, use the same edge as the LayoutUnit-based intrinsic size.
+    auto widthAtTextBoundary = [&](size_t index, InlineLayoutUnit width, InlineLayoutUnit wordSpacing) {
+        auto nextIndex = index + 1;
+        while (nextIndex < layoutRange.endIndex() && m_inlineItemList[nextIndex].isInlineBoxStartOrEnd())
+            ++nextIndex;
+        if (nextIndex == layoutRange.endIndex() || width <= 0)
+            return width;
+
+        auto& item = m_inlineItemList[index];
+        auto& next = m_inlineItemList[nextIndex];
+        if (!next.isAtomicInlineBox()) {
+            if (!next.isText() || &item.layoutBox() == &next.layoutBox())
+                return width;
+            auto& currentStyle = isFirstFormattedLineCandidate ? item.firstLineStyle() : item.style();
+            auto& nextStyle = isFirstFormattedLineCandidate ? next.firstLineStyle() : next.style();
+            if (currentStyle.fontCascade() == nextStyle.fontCascade())
+                return width;
+        }
+        auto right = currentLogicalRight + width + wordSpacing;
+        auto adjustment = LayoutUnit::fromFloatCeil(right).toFloat() - right;
+        return adjustment > 0 && adjustment <= LayoutUnit::epsilon() ? width + adjustment : width;
+    };
+#endif
+
     auto isLeadingPartiaContent = startEndIndex.first == layoutRange.startIndex() && m_partialLeadingTextItem;
     if (isLeadingPartiaContent) {
         ASSERT(!m_overflowingLogicalWidth);
         // Handle leading partial content first (overflowing text from the previous line).
         auto itemWidth = formattingContext().formattingUtils().inlineItemWidth(*m_partialLeadingTextItem, m_lineContentEdgeOffset + currentLogicalRight, isFirstFormattedLineCandidate);
+#if USE(SUMMIT)
+        itemWidth = widthAtTextBoundary(startEndIndex.first, itemWidth, 0);
+#endif
         lineCandidate.inlineContent.appendInlineItem(*m_partialLeadingTextItem, protect(m_partialLeadingTextItem->style()), itemWidth);
         currentLogicalRight += itemWidth;
         ++startEndIndex.first;
@@ -1128,6 +1157,9 @@ void LineBuilder::candidateContentForLine(LineCandidate& lineCandidate, std::pai
                 if (auto trimmableSpacing = m_textSpacingContext.trimmableTextSpacings.find(index); trimmableSpacing != m_textSpacingContext.trimmableTextSpacings.end())
                     logicalWidth -= trimmableSpacing->value;
             }
+#if USE(SUMMIT)
+            logicalWidth = widthAtTextBoundary(index, logicalWidth, inlineTextItem->isWordSeparator() ? style->fontCascade().wordSpacing() : 0.f);
+#endif
             lineCandidate.inlineContent.appendInlineItem(*inlineTextItem, style, logicalWidth);
             // Word spacing does not make the run longer, but it produces an offset instead. See Line::appendTextContent as well.
             currentLogicalRight += logicalWidth + (inlineTextItem->isWordSeparator() ? style->fontCascade().wordSpacing() : 0.f);

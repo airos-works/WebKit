@@ -244,6 +244,18 @@ bool ScrollAnimator::handleSteppedScrolling(const PlatformWheelEvent& wheelEvent
     return handled;
 }
 
+#if PLATFORM(HAIKU)
+void ScrollAnimator::startKeyboardScrollHaiku(const KeyboardScroll& scrollData)
+{
+    m_scrollController.startKeyboardScroll(scrollData);
+}
+
+void ScrollAnimator::finishKeyboardScrollHaiku(bool immediate)
+{
+    m_scrollController.finishKeyboardScroll(immediate);
+}
+#endif
+
 void ScrollAnimator::stopKeyboardScrollAnimation()
 {
     m_scrollController.stopKeyboardScrolling();

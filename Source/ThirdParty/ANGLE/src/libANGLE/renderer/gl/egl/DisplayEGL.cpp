@@ -195,7 +195,14 @@ egl::Error DisplayEGL::initializeContext(EGLContext shareContext,
         {
             egl::AttributeMap attribsWithRobustness(attribs);
 
-            attribsWithRobustness.insert(EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY,
+            // EGL 1.5's token: an EGL 1.4 display with the extension (Mesa on
+            // Haiku) takes only the extension's for OpenGL ES contexts. The
+            // non-robust fallback below cannot share with robust contexts.
+            bool hasEGL15 = mEGL->majorVersion > 1 ||
+                            (mEGL->majorVersion == 1 && mEGL->minorVersion >= 5);
+            attribsWithRobustness.insert(hasEGL15
+                                             ? EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY
+                                             : EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT,
                                          EGL_LOSE_CONTEXT_ON_RESET);
             if (mHasNVRobustnessVideoMemoryPurge)
             {

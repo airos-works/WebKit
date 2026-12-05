@@ -26,6 +26,8 @@
 #include "config.h"
 #include "CSSFontFace.h"
 
+#include "AdvancedPrivacyProtections.h"
+
 #include "CSSFontFaceSource.h"
 #include "CSSFontFaceSrcValue.h"
 #include "CSSFontFamilyNameValue.h"
@@ -98,6 +100,16 @@ Ref<CSSFontFace> CSSFontFace::create(CSSFontSelector& fontSelector, StyleRuleFon
     RefPtr context = fontSelector.scriptExecutionContext();
     const auto* settings = context ? &context->settingsValues() : nullptr;
     auto result = adoptRef(*new CSSFontFace(settings, cssConnection, wrapper, isLocalFallback));
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #323): local() finds only the
+    // fonts every Summit has.
+    if (context && context->advancedPrivacyProtections().contains(AdvancedPrivacyProtections::FingerprintingProtections))
+        result->m_allowUserInstalledFonts = AllowUserInstalledFonts::No;
+#if PLATFORM(HAIKU) || OS(ANDROID)
+    else
+        result->m_allowUserInstalledFonts = AllowUserInstalledFonts::Yes;
+#endif
+#endif
     result->addClient(fontSelector);
     return result;
 }

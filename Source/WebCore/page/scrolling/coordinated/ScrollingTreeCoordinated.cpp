@@ -106,6 +106,25 @@ void ScrollingTreeCoordinated::applyLayerPositionsInternal()
         rootContentsLayer->didApplyLayerScrollingPositions();
 }
 
+#if USE(SUMMIT)
+MonotonicTime ScrollingTreeCoordinated::scrollAnimationSampleTimeHaiku(MonotonicTime now)
+{
+    // Haiku has no display link: refreshes come from a timer in the web
+    // process, at any time between two frames. Sampled at the refresh's own
+    // time, the animations moved by whatever time the timer's period and the
+    // compositor's had drifted apart: a frame showed two refreshes' worth or
+    // none, two or three times a second. Each frame now shows them where they
+    // are when it is due. SUMMIT_SCROLL_FRAME_TIMES=0 samples at the refresh.
+    auto* rootScrollingNode = rootNode();
+    if (!rootScrollingNode)
+        return now;
+    auto rootContentsLayer = static_cast<ScrollingTreeFrameScrollingNodeCoordinated*>(rootScrollingNode)->rootContentsLayer();
+    if (!rootContentsLayer)
+        return now;
+    return rootContentsLayer->nextFrameTimeHaiku(now).value_or(now);
+}
+#endif
+
 void ScrollingTreeCoordinated::didCompleteRenderingUpdate()
 {
     // If there's a composition requested or ongoing, wait for didCompletePlatformRenderingUpdate() that will be

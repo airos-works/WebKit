@@ -505,6 +505,9 @@ LayoutUnit FlexLayout::staticCrossAxisPositionForPositionedFlexItem(const Render
         align = ItemPosition::FlexEnd;
     if (availableSpace < 0 && safety == OverflowAlignment::Safe)
         align = ItemPosition::FlexStart;
+    // An out-of-flow child has no baseline-sharing group. Last baseline uses the container's logical end.
+    else if (align == ItemPosition::LastBaseline)
+        align = ItemPosition::FlexEnd;
     return FlexFormattingUtils::alignmentOffset(availableSpace, align, { }, { }, FlexFormattingUtils::isWrapReverse(flexBox()));
 }
 

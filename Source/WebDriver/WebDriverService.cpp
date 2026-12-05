@@ -347,6 +347,8 @@ const WebDriverService::Command WebDriverService::s_commands[] = {
     { HTTPMethod::Post, "/session/$sessionId/execute/sync", &WebDriverService::executeScript },
     { HTTPMethod::Post, "/session/$sessionId/execute/async", &WebDriverService::executeAsyncScript },
 
+    { HTTPMethod::Post, "/session/$sessionId/permissions", &WebDriverService::setPermission },
+
     { HTTPMethod::Get, "/session/$sessionId/cookie", &WebDriverService::getAllCookies },
     { HTTPMethod::Get, "/session/$sessionId/cookie/$name", &WebDriverService::getNamedCookie },
     { HTTPMethod::Post, "/session/$sessionId/cookie", &WebDriverService::addCookie },
@@ -834,7 +836,10 @@ static std::optional<Proxy> deserializeProxy(JSON::Object& proxyObject)
             if (!sslProxy)
                 return std::nullopt;
 
-            proxy.httpsURL = URL({ }, makeString("https://"_s, sslProxy));
+            // The proxy for TLS traffic, reached in plain HTTP with CONNECT (as
+            // Selenium and the other drivers mean it): an https:// proxy URI
+            // made libsoup speak TLS to the proxy itself (Summit #306).
+            proxy.httpsURL = URL({ }, makeString("http://"_s, sslProxy));
             if (!proxy.httpsURL->isValid())
                 return std::nullopt;
         }
@@ -2310,6 +2315,31 @@ void WebDriverService::executeAsyncScript(RefPtr<JSON::Object>&& parameters, Fun
         }
         protectedSession->executeScript(script, WTF::move(arguments), Session::ExecuteScriptMode::Async, WTF::move(completionHandler));
     });
+}
+
+void WebDriverService::setPermission(RefPtr<JSON::Object>&& parameters, Function<void(CommandResult&&)>&& completionHandler)
+{
+    if (!findSessionOrCompleteWithError(*parameters, completionHandler))
+        return;
+
+    auto descriptor = parameters->getObject("descriptor"_s);
+    if (!descriptor || descriptor->getString("name"_s).isEmpty()) {
+        completionHandler(CommandResult::fail(CommandResult::ErrorCode::InvalidArgument, "Expected a permission descriptor with a name"_s));
+        return;
+    }
+
+    auto state = parameters->getString("state"_s);
+    if (state != "granted"_s && state != "denied"_s && state != "prompt"_s) {
+        completionHandler(CommandResult::fail(CommandResult::ErrorCode::InvalidArgument, "Invalid permission state"_s));
+        return;
+    }
+
+    if (descriptor->getString("name"_s) != "storage-access"_s) {
+        completionHandler(CommandResult::fail(CommandResult::ErrorCode::UnsupportedOperation, "Unknown permission name"_s));
+        return;
+    }
+
+    protect(m_session)->setStorageAccessPermission(state, WTF::move(completionHandler));
 }
 
 void WebDriverService::getAllCookies(RefPtr<JSON::Object>&& parameters, Function<void (CommandResult&&)>&& completionHandler)

@@ -26,6 +26,8 @@
 #include "config.h"
 #include "VideoFrame.h"
 
+#include "NativeImage.h"
+
 #if ENABLE(VIDEO)
 
 #include <cmath>
@@ -35,7 +37,7 @@
 #include "VideoFrameGStreamer.h"
 #endif
 
-#if !PLATFORM(COCOA) && !USE(GSTREAMER)
+#if !PLATFORM(COCOA) && !USE(GSTREAMER) && !PLATFORM(HAIKU)
 #include "ImageOrientation.h"
 #endif
 
@@ -264,7 +266,8 @@ bool VideoFrame::is10bits() const
 }
 #endif
 
-#if !PLATFORM(COCOA) && !USE(GSTREAMER)
+// Haiku: VideoFrameHaiku.cpp.
+#if !PLATFORM(COCOA) && !USE(GSTREAMER) && !PLATFORM(HAIKU)
 RefPtr<VideoFrame> VideoFrame::fromNativeImage(NativeImage&)
 {
     // FIXME: Add support.
@@ -343,7 +346,7 @@ bool VideoFrame::is10bits() const
     return false;
 }
 
-#endif // !PLATFORM(COCOA) && !USE(GSTREAMER)
+#endif // !PLATFORM(COCOA) && !USE(GSTREAMER) && !PLATFORM(HAIKU)
 
 }
 

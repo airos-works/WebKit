@@ -47,7 +47,7 @@ public:
 
     static ExceptionOr<Ref<RTCIceCandidate>> create(const RTCIceCandidateInit&);
     static Ref<RTCIceCandidate> create(const String& candidate, const String& sdpMid, std::optional<unsigned short> sdpMLineIndex);
-    static Ref<RTCIceCandidate> create(const String& candidate, const String& sdpMid, Fields&& fields) { return adoptRef(*new RTCIceCandidate(candidate, sdpMid, { }, WTF::move(fields))); }
+    static Ref<RTCIceCandidate> create(const String& candidate, const String& sdpMid, Fields&& fields, std::optional<unsigned short> sdpMLineIndex = std::nullopt) { return adoptRef(*new RTCIceCandidate(candidate, sdpMid, sdpMLineIndex, WTF::move(fields))); }
 
     const String& candidate() const LIFETIME_BOUND { return m_candidate; }
     const String& sdpMid() const LIFETIME_BOUND { return m_sdpMid; }

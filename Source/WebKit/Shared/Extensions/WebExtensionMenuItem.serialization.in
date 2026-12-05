@@ -41,6 +41,9 @@ struct WebKit::WebExtensionMenuItemParameters {
     std::optional<Vector<String>> targetURLPatterns;
 
     std::optional<OptionSet<WebKit::WebExtensionMenuItemContextType>> contexts;
+#if USE(SUMMIT_EXTENSIONS)
+    std::optional<Vector<String>> viewTypes;
+#endif
 }
 
 enum class WebKit::WebExtensionMenuItemType : uint8_t {
@@ -61,6 +64,11 @@ enum class WebKit::WebExtensionMenuItemType : uint8_t {
     Selection,
     Tab,
     Video,
+#if USE(SUMMIT_EXTENSIONS)
+    Bookmark,
+    ToolsMenu,
+    PageAction,
+#endif
 };
 
 struct WebKit::WebExtensionMenuItemContextParameters {
@@ -77,6 +85,14 @@ struct WebKit::WebExtensionMenuItemContextParameters {
 
     String selectionString;
     bool editable;
+#if USE(SUMMIT_EXTENSIONS)
+    URL pageURL;
+    Vector<String> modifiers;
+    std::optional<int32_t> button;
+    std::optional<uint64_t> targetElementIdentifier;
+    String viewType;
+    String bookmarkIdentifier;
+#endif
 };
 
 #endif

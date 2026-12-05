@@ -247,6 +247,43 @@ NODELETE static void adjustNeighborColorBounds(std::array<int, 4>& neighborColor
     neighborColor2[3] = alphaUpperBound;
 }
 
+#if USE(SUMMIT)
+static inline bool NODELETE isWithinOne(std::span<uint8_t> bytes, size_t index1, size_t index2)
+{
+    for (size_t channel = 0; channel < 4; ++channel) {
+        if (std::abs(static_cast<int>(bytes[index1 + channel]) - static_cast<int>(bytes[index2 + channel])) > 1)
+            return false;
+    }
+    return true;
+}
+
+// Summit (#322): whether the noise leaves the pixel at index as it is. That is
+// so when a pair of its bounding neighbours that boundingNeighbors() compares
+// (left and right, or above and below; only the first in the first and last
+// rows and columns) is within 1 of it and of each other in every channel:
+// both bounds are then the pixel's own colour, whatever the other pairs are,
+// and the noise is clamped to 0. Flat areas are made of such pixels, and
+// skipping the neighbour search and the hash for them makes getImageData()
+// much cheaper (MotionMark's Images) with the same result.
+static bool NODELETE keepsColorUnderNoise(std::span<uint8_t> bytes, size_t index, size_t x, size_t y, size_t width, size_t height)
+{
+    constexpr size_t bytesPerPixel = 4;
+    const bool inFirstOrLastRow = !y || y == height - 1;
+    const bool inFirstOrLastColumn = !x || x == width - 1;
+    if (inFirstOrLastRow && inFirstOrLastColumn)
+        return false;
+    const auto isFlatPair = [&](size_t offset) {
+        return isWithinOne(bytes, index - offset, index) && isWithinOne(bytes, index, index + offset) && isWithinOne(bytes, index - offset, index + offset);
+    };
+    const size_t rowBytes = width * bytesPerPixel;
+    if (inFirstOrLastRow)
+        return isFlatPair(bytesPerPixel);
+    if (inFirstOrLastColumn)
+        return isFlatPair(rowBytes);
+    return isFlatPair(bytesPerPixel) || isFlatPair(rowBytes);
+}
+#endif
+
 bool CanvasNoiseInjection::postProcessPixelBufferResults(PixelBuffer& pixelBuffer, NoiseInjectionHashSalt salt) const
 {
     ASSERT(pixelBuffer.format().pixelFormat == PixelFormat::RGBA8);
@@ -259,7 +296,22 @@ bool CanvasNoiseInjection::postProcessPixelBufferResults(PixelBuffer& pixelBuffe
     if (!salt)
         return true;
 
+#if USE(SUMMIT)
+    const size_t width = pixelBuffer.size().width();
+    const size_t height = pixelBuffer.size().height();
+    const bool canSkipFlatPixels = width && height && bytes.size_bytes() == width * height * bytesPerPixel;
+    size_t column = 0;
+    size_t row = 0;
+#endif
     for (size_t i = 0; i < bytes.size_bytes(); i += bytesPerPixel) {
+#if USE(SUMMIT)
+        const size_t x = column;
+        const size_t y = row;
+        if (++column == width) {
+            column = 0;
+            ++row;
+        }
+#endif
         auto& redChannel = bytes[i];
         auto& greenChannel = bytes[i + 1];
         auto& blueChannel = bytes[i + 2];
@@ -268,6 +320,13 @@ bool CanvasNoiseInjection::postProcessPixelBufferResults(PixelBuffer& pixelBuffe
 
         if (!alphaChannel)
             continue;
+
+#if USE(SUMMIT)
+        if (canSkipFlatPixels && keepsColorUnderNoise(bytes, i, x, y, width, height)) {
+            wasPixelBufferModified = true;
+            continue;
+        }
+#endif
 
         const auto clampedColorComponentOffset = [](int colorComponentOffset, int originalComponentValue, int minValue, int maxValue) {
             if (originalComponentValue > maxValue)
@@ -313,5 +372,35 @@ bool CanvasNoiseInjection::postProcessPixelBufferResults(PixelBuffer& pixelBuffe
     }
     return wasPixelBufferModified;
 }
+
+#if USE(SUMMIT)
+void CanvasNoiseInjection::addReadbackNoise(std::span<uint8_t> bytes, NoiseInjectionHashSalt salt)
+{
+    if (!salt)
+        return;
+    constexpr size_t bytesPerPixel = 4;
+    for (size_t i = 0; i + bytesPerPixel <= bytes.size(); i += bytesPerPixel) {
+        if (!bytes[i + 3])
+            continue;
+        unsigned hash = computeHash(salt, static_cast<uint64_t>(i), bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]);
+        if (hash & 3)
+            continue;
+        auto& channel = bytes[i + (hash >> 2) % 3];
+        if (channel == 255 || (channel && (hash & 0x100)))
+            --channel;
+        else
+            ++channel;
+    }
+}
+
+float CanvasNoiseInjection::measurementNoiseFactor(NoiseInjectionHashSalt salt)
+{
+    if (!salt)
+        return 1;
+    // 1 +/- 3e-5, never exactly 1.
+    int step = static_cast<int>(computeHash(salt, 0x6d656173u) % 2000) - 1000;
+    return 1 + (step >= 0 ? step + 1 : step) * 3e-8f;
+}
+#endif
 
 } // namespace WebCore

@@ -197,6 +197,12 @@ private:
     void didChangeWebPageID() const override;
 
     void selectionDidChange() override;
+#if USE(SUMMIT) && USE(ATSPI)
+    void accessibilityChangedHaiku(uint64_t focusedNode, const String& announcement, bool assertive, const String& nodes, bool treeChanged) override;
+#endif
+#if USE(SUMMIT)
+    void pageDidScroll(const WebCore::IntPoint&) override;
+#endif
 
     WebKitWebResourceLoadManager* webResourceLoadManager() override;
 

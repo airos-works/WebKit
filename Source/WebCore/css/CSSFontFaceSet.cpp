@@ -27,6 +27,8 @@
 #include "config.h"
 #include "CSSFontFaceSet.h"
 
+#include "AdvancedPrivacyProtections.h"
+
 #include "CSSFontFaceSource.h"
 #include "CSSFontFamilyNameValue.h"
 #include "CSSFontSelector.h"
@@ -45,6 +47,13 @@
 #include <wtf/Borrow.h>
 
 namespace WebCore {
+
+#if USE(SUMMIT)
+// In CSSFontSelector.cpp: which family the face being added or removed is for,
+// while the observers run.
+void summitNoteModifiedFontFamilyHaiku(const AtomString*);
+AtomString summitFontFaceFamilyNameHaiku(const CSSFontFace&);
+#endif
 
 CSSFontFaceSet::CSSFontFaceSet(CSSFontSelector* owningFontSelector)
     : m_owningFontSelector(owningFontSelector)
@@ -123,6 +132,16 @@ void CSSFontFaceSet::ensureLocalFontFacesForFamilyRegistered(const AtomString& f
     if (!owningFontSelector->scriptExecutionContext())
         return;
     auto allowUserInstalledFonts = protect(owningFontSelector->scriptExecutionContext())->settingsValues().shouldAllowUserInstalledFonts ? AllowUserInstalledFonts::Yes : AllowUserInstalledFonts::No;
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #323): document.fonts.check() and
+    // friends see only the fonts every Summit has.
+    if (protect(owningFontSelector->scriptExecutionContext())->advancedPrivacyProtections().contains(AdvancedPrivacyProtections::FingerprintingProtections))
+        allowUserInstalledFonts = AllowUserInstalledFonts::No;
+#if PLATFORM(HAIKU) || OS(ANDROID)
+    else
+        allowUserInstalledFonts = AllowUserInstalledFonts::Yes;
+#endif
+#endif
     auto capabilities = protect(FontCache::forCurrentThread())->getFontSelectionCapabilitiesInFamily(familyName, allowUserInstalledFonts);
     if (capabilities.isEmpty())
         return;
@@ -204,9 +223,16 @@ void CSSFontFaceSet::add(CSSFontFace& face)
 {
     ASSERT(!hasFace(face));
 
+#if USE(SUMMIT)
+    auto addedFamily = summitFontFaceFamilyNameHaiku(face);
+    summitNoteModifiedFontFamilyHaiku(&addedFamily);
+#endif
     m_fontModifiedObservers.forEach([] (auto& observer) {
         observer();
     });
+#if USE(SUMMIT)
+    summitNoteModifiedFontFamilyHaiku(nullptr);
+#endif
 
     face.addClient(*this);
     emptyCaches();
@@ -259,9 +285,16 @@ void CSSFontFaceSet::remove(const CSSFontFace& face)
 
     emptyCaches();
 
+#if USE(SUMMIT)
+    auto removedFamily = summitFontFaceFamilyNameHaiku(face);
+    summitNoteModifiedFontFamilyHaiku(&removedFamily);
+#endif
     m_fontModifiedObservers.forEach([](auto& observer) {
         observer();
     });
+#if USE(SUMMIT)
+    summitNoteModifiedFontFamilyHaiku(nullptr);
+#endif
     
     if (auto family = face.familyCSSValue())
         removeFromFacesLookupTable(face, *family);

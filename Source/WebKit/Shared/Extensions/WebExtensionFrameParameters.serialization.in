@@ -28,6 +28,13 @@ struct WebKit::WebExtensionFrameParameters {
     WebKit::WebExtensionFrameIdentifier parentFrameIdentifier;
     std::optional<WebKit::WebExtensionFrameIdentifier> frameIdentifier;
     Markable<WTF::UUID> documentIdentifier;
+#if USE(SUMMIT_EXTENSIONS)
+    Markable<WTF::UUID> parentDocumentIdentifier;
+    std::optional<int64_t> processIdentifier;
+    String transitionType;
+    Vector<String> transitionQualifiers;
+    String error;
+#endif
 };
 
 #endif

@@ -95,6 +95,17 @@ GetDefaultEnabledRtpHeaderCapabilities(
 RTCError CheckScalabilityModeValues(const RtpParameters& rtp_parameters,
                                     std::span<const Codec> send_codecs,
                                     std::optional<Codec> send_codec) {
+  // A single-stream simulcast mode cannot share the sender with another
+  // active RTP encoding.
+  if (absl::c_any_of(rtp_parameters.encodings, [](const auto& encoding) {
+        return encoding.active && encoding.scalability_mode &&
+               encoding.scalability_mode->starts_with("S");
+      }) &&
+      absl::c_count_if(rtp_parameters.encodings,
+                       [](const auto& encoding) { return encoding.active; }) > 1) {
+    return RTCError(RTCErrorType::INVALID_MODIFICATION,
+                    "An S mode requires a single active encoding.");
+  }
   if (send_codecs.empty()) {
     // This is an audio sender or an extra check in the stack where the codec
     // list is not available and we can't check the scalability_mode values.
@@ -102,17 +113,18 @@ RTCError CheckScalabilityModeValues(const RtpParameters& rtp_parameters,
   }
 
   for (size_t i = 0; i < rtp_parameters.encodings.size(); ++i) {
-    if (rtp_parameters.encodings[i].codec) {
+    const auto& encoding = rtp_parameters.encodings[i];
+    if (encoding.codec) {
+      // WEBRTC_WEBKIT_BUILD change (Summit): an encoding's own codec is checked
+      // here and does not become the send codec the later encodings are
+      // checked against.
       bool codec_found = false;
       bool scalability_mode_supported = false;
       for (const Codec& codec : send_codecs) {
-        if (IsSameRtpCodecIgnoringLevel(codec,
-                                        *rtp_parameters.encodings[i].codec)) {
+        if (IsSameRtpCodecIgnoringLevel(codec, *encoding.codec)) {
           codec_found = true;
-          if (SupportsMode(codec,
-                           rtp_parameters.encodings[i].scalability_mode)) {
+          if (SupportsMode(codec, encoding.scalability_mode)) {
             scalability_mode_supported = true;
-            send_codec = codec;
             break;
           }
         }
@@ -132,44 +144,17 @@ RTCError CheckScalabilityModeValues(const RtpParameters& rtp_parameters,
             << rtp_parameters.encodings[i].codec->name << " in encodings[" << i
             << "].");
       }
+      continue;
     }
-    if (rtp_parameters.encodings[i].scalability_mode) {
-      if (!send_codec) {
-        bool scalabilityModeFound = false;
-        for (const Codec& codec : send_codecs) {
-          for (const auto& scalability_mode : codec.scalability_modes) {
-            if (ScalabilityModeToString(scalability_mode) ==
-                *rtp_parameters.encodings[i].scalability_mode) {
-              scalabilityModeFound = true;
-              break;
-            }
-          }
-          if (scalabilityModeFound)
-            break;
-        }
-
-        if (!scalabilityModeFound) {
-          return RTC_LOG_ERROR(
-              RTCError(RTCErrorType::INVALID_MODIFICATION)
-              << "Attempted to set RtpParameters scalabilityMode "
-                 "to an unsupported value for the current codecs.");
-        }
-      } else {
-        bool scalabilityModeFound = false;
-        for (const auto& scalability_mode : send_codec->scalability_modes) {
-          if (ScalabilityModeToString(scalability_mode) ==
-              *rtp_parameters.encodings[i].scalability_mode) {
-            scalabilityModeFound = true;
-            break;
-          }
-        }
-        if (!scalabilityModeFound) {
-          return RTC_LOG_ERROR(
-              RTCError(RTCErrorType::INVALID_MODIFICATION)
-              << "Attempted to set RtpParameters scalabilityMode "
-                 "to an unsupported value for the current codecs.");
-        }
-      }
+    if (encoding.scalability_mode &&
+        !(send_codec ? SupportsMode(*send_codec, encoding.scalability_mode)
+                     : absl::c_any_of(send_codecs, [&](const Codec& codec) {
+                         return SupportsMode(codec, encoding.scalability_mode);
+                       }))) {
+      return RTC_LOG_ERROR(
+          RTCError(RTCErrorType::INVALID_MODIFICATION)
+          << "Attempted to set RtpParameters scalabilityMode "
+             "to an unsupported value for the current codecs.");
     }
   }
 

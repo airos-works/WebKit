@@ -62,7 +62,12 @@ public:
     static String appCodeName();
     static String product();
     static String productSub();
+#if USE(SUMMIT) && OS(HAIKU)
+    // The vendor the user agent's browser reports (Summit #323).
+    String vendor() const;
+#else
     static String vendor();
+#endif
     NODELETE static String vendorSub();
 
     virtual bool onLine() const = 0;

@@ -20,7 +20,8 @@
 #include "config.h"
 #include "WebExtensionAPIPort.h"
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+// Summit WebExtensions (WPE) has its own, in API/WebExtensionAPIPort.cpp.
+#if ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)
 
 #include <WebCore/NotImplemented.h>
 
@@ -33,4 +34,4 @@ void WebExtensionAPIPort::add()
 
 } // namespace WebKit
 
-#endif // ENABLE(WK_WEB_EXTENSIONS)
+#endif // ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)

@@ -527,6 +527,19 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(stdPowFloat, float, (float x, float y))
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(fmodDouble, double, (double x, double y))
 {
+#if USE(SUMMIT)
+    // Integral operands below 2^63: the integer remainder is fmod's exact
+    // result (fmod is always exact, so it converts back without rounding).
+    // libm's fmod shifts one bit per step of exponent difference: a hash or
+    // PRNG step like (134775813 * seed + 1) % 2**32 took ~120 ns in bionic
+    // where V8 takes ~12, and the WebGL aquarium spent ~15 % of its frame on
+    // it (five per fish).
+    constexpr double twoTo63 = 9223372036854775808.0;
+    if (std::trunc(x) == x && std::trunc(y) == y && std::fabs(x) < twoTo63 && std::fabs(y) < twoTo63 && y) {
+        int64_t remainder = static_cast<int64_t>(x) % static_cast<int64_t>(y);
+        return remainder ? static_cast<double>(remainder) : std::copysign(0.0, x);
+    }
+#endif
     return fmod(x, y);
 }
 

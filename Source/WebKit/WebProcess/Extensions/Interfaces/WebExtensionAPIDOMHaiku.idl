@@ -1,0 +1,17 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// dom.openOrClosedShadowRoot for content scripts (Chrome and Firefox; Cocoa's
+// WebExtensionAPIDOM is Objective-C). Claude in Chrome reads closed shadow
+// roots with it.
+// https://developer.chrome.com/docs/extensions/reference/api/dom
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    UseCPPAPI,
+] interface WebExtensionAPIDOMHaiku {
+
+    [NeedsScriptContext] any openOrClosedShadowRoot([ValuesAllowed] any element);
+
+};

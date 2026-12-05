@@ -186,6 +186,9 @@
 
 #if !OS(WINDOWS)
 #include <unistd.h>
+#if PLATFORM(HAIKU)
+#include "StartupTraceHaiku.h"
+#endif
 #endif
 
 #if ENABLE(MEDIA_STREAM)
@@ -317,6 +320,50 @@ static const Seconds nonVisibleProcessEarlyMemoryCleanupDelay { 10_s };
 static const Seconds nonVisibleProcessMemoryCleanupDelay { 120_s };
 #endif
 
+
+#if OS(HAIKU)
+#include <WebCore/ContentSecurityPolicy.h>
+#include <wtf/haiku/CurrentProcessMemoryStatus.h>
+#include <wtf/haiku/ProcessPriorityHaiku.h>
+#if ENABLE(MEDIA_STREAM)
+#include <WebCore/HaikuCaptureNode.h>
+#endif
+
+// The process yields the CPUs while the user can neither see nor hear any of
+// its pages. Extension pages (background, popup) are never shown as tabs but
+// answer content scripts and toolbar popups, so a process hosting one stays
+// at normal priority; so does a hidden page playing audio or capturing media,
+// and a process without pages yet. Check the extension configuration as well
+// as the URL: background startup and service-worker hosts can still be at
+// about:blank while compiling scripts or deriving the unlocked vault's keys.
+template<typename PageMap> static void updateProcessPriorityHaiku(const PageMap& pages)
+{
+    bool background = !pages.isEmpty();
+    for (auto& page : pages.values()) {
+        if (page->isVisible() || page->activityState().containsAny({ WebCore::ActivityState::IsAudible, WebCore::ActivityState::IsCapturingMedia })
+            || (page->corePage() && page->corePage()->contentSecurityPolicyModeForExtension() != WebCore::ContentSecurityPolicyModeForExtension::None)
+            || page->mainWebFrame().url().protocolIs("webkit-extension"_s) || page->mainWebFrame().url().protocolIs("chrome-extension"_s) || page->mainWebFrame().url().protocolIs("moz-extension"_s)) {
+            background = false;
+            break;
+        }
+    }
+    setProcessBackgroundedHaiku(background);
+}
+#endif
+
+#if OS(ANDROID)
+// Summit's Android shell keeps the main thread of a web process that shows a
+// page on the SoC's fastest cores (android/wpeview Service/
+// MainThreadPlacement.cpp, summit#308) and asks here which processes do.
+static std::atomic<bool> s_hasVisibleWebPageAndroid;
+
+extern "C" __attribute__((visibility("default"))) bool webkit_summit_web_process_has_visible_page();
+extern "C" __attribute__((visibility("default"))) bool webkit_summit_web_process_has_visible_page()
+{
+    return s_hasVisibleWebPageAndroid.load(std::memory_order_relaxed);
+}
+#endif
+
 namespace WebKit {
 using namespace WebCore;
 
@@ -325,7 +372,127 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(WebProcess);
 #if !PLATFORM(GTK) && !PLATFORM(WPE)
 [[noreturn]] static void callExit(IPC::Connection*)
 {
+#if PLATFORM(HAIKU) && ENABLE(MEDIA_STREAM)
+    // Free the cameras and microphones in use: _exit() leaves them
+    // connected to nodes that no longer exist.
+    HaikuCaptureConnection::disconnectAllBeforeExit();
+#endif
     terminateProcess(EXIT_SUCCESS);
+}
+#endif
+
+#if OS(HAIKU)
+// Hidden tabs stay in their window on Haiku (the browser's card layout only
+// hides their views), so pageWillLeaveWindow() and the cleanup WebKit gives a
+// process with nothing on screen never ran for them. A process none of whose
+// pages has been visible for two minutes now releases memory as a suspended
+// one does (WebProcess::releaseMemory: a full collection, JIT code, caches,
+// every thread's free malloc pages), and again every ten minutes while it
+// stays hidden; not while a page plays sound or captures.
+// SUMMIT_HIDDEN_PROCESS_RELEASE_S sets the first delay (0 turns this off);
+// SUMMIT_HIDDEN_PROCESS_TRACE=1 logs each release.
+static void hiddenProcessReleaseFiredHaiku();
+
+// When this process last released memory for being hidden (the timer below,
+// or a memory warning promoted to critical in the low-memory handler).
+static MonotonicTime& lastHiddenProcessReleaseHaiku()
+{
+    static MonotonicTime time;
+    return time;
+}
+
+static bool hiddenProcessTraceHaiku()
+{
+    static const bool trace = [] {
+        const char* value = getenv("SUMMIT_HIDDEN_PROCESS_TRACE");
+        return value && !strcmp(value, "1");
+    }();
+    return trace;
+}
+
+// A memory warning (90% of the RAM in use) reaches every process every few
+// seconds while memory stays that full, and a critical release is a full
+// collection and the JIT code thrown away: a hidden-only process treats a
+// warning as critical at most once every ten minutes.
+static bool shouldPromoteMemoryWarningHaiku()
+{
+    auto now = MonotonicTime::now();
+    auto& last = lastHiddenProcessReleaseHaiku();
+    if (last && now - last < 600_s)
+        return false;
+    last = now;
+    if (hiddenProcessTraceHaiku())
+        fprintf(stderr, "Summit hidden process %d: memory warning released as critical\n", getpid());
+    return true;
+}
+
+static RunLoop::Timer& hiddenProcessReleaseTimerHaiku()
+{
+    static NeverDestroyed<RunLoop::Timer> timer(RunLoop::mainSingleton(), "WebProcess::HiddenProcessReleaseHaiku"_s, hiddenProcessReleaseFiredHaiku);
+    return timer;
+}
+
+static Seconds hiddenProcessReleaseDelayHaiku()
+{
+    static const Seconds delay = [] {
+        const char* value = getenv("SUMMIT_HIDDEN_PROCESS_RELEASE_S");
+        return Seconds(value && *value ? std::max(0.0, atof(value)) : 120.0);
+    }();
+    return delay;
+}
+
+static void updateHiddenProcessReleaseHaiku(bool hidden)
+{
+    if (!hiddenProcessReleaseDelayHaiku())
+        return;
+    auto& timer = hiddenProcessReleaseTimerHaiku();
+    if (!hidden)
+        timer.stop();
+    else if (!timer.isActive())
+        timer.startOneShot(hiddenProcessReleaseDelayHaiku());
+}
+
+static void hiddenProcessReleaseFiredHaiku()
+{
+    // A process without pages counts too: a service worker's process (Slack's
+    // held 347 MiB on the laptop) or one kept for later.
+    bool shown = false;
+    bool busy = false;
+    WebCore::Page::forEachPage([&](WebCore::Page& page) {
+        RefPtr webPage = WebPage::fromCorePage(page);
+        if (!webPage)
+            return;
+        shown = shown || page.isVisible();
+        // Playing sound or capturing (music, a call): try again later.
+        busy = busy || webPage->activityState().containsAny({ WebCore::ActivityState::IsAudible, WebCore::ActivityState::IsCapturingMedia });
+    });
+    if (shown)
+        return;
+    if (busy) {
+        hiddenProcessReleaseTimerHaiku().startOneShot(600_s);
+        return;
+    }
+    // A memory warning released it lately.
+    auto sinceLast = MonotonicTime::now() - lastHiddenProcessReleaseHaiku();
+    if (lastHiddenProcessReleaseHaiku() && sinceLast < 600_s) {
+        hiddenProcessReleaseTimerHaiku().startOneShot(600_s - sinceLast);
+        return;
+    }
+    const bool trace = hiddenProcessTraceHaiku();
+    lastHiddenProcessReleaseHaiku() = MonotonicTime::now();
+    ProcessMemoryStatus before;
+    if (trace)
+        currentProcessMemoryStatus(before);
+    auto started = MonotonicTime::now();
+    WebProcess::singleton().releaseMemory([trace, before, started] {
+        if (!trace)
+            return;
+        ProcessMemoryStatus after;
+        currentProcessMemoryStatus(after);
+        fprintf(stderr, "Summit hidden process %d: released memory in %.0f ms, resident %.1f -> %.1f MiB\n", getpid(),
+            (MonotonicTime::now() - started).milliseconds(), before.resident / 1048576.0, after.resident / 1048576.0);
+    });
+    hiddenProcessReleaseTimerHaiku().startOneShot(600_s);
 }
 #endif
 
@@ -414,7 +581,7 @@ WebProcess::WebProcess()
     addSupplement<WebMediaKeyStorageManager>();
 #endif
 
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+#if (PLATFORM(COCOA) || PLATFORM(HAIKU)) && ENABLE(MEDIA_STREAM)
     addSupplementWithoutRefCountedCheck<UserMediaCaptureManager>();
 #endif
 
@@ -544,6 +711,12 @@ void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters,
     // Match the QoS of the UIProcess and the scrolling thread but use a slightly lower priority.
     WTF::Thread::setCurrentThreadIsUserInteractive(-1);
 
+#if OS(HAIKU)
+    // No page is shown yet: a process that never shows one (a service
+    // worker's, a spare) is released like a hidden tab's.
+    updateHiddenProcessReleaseHaiku(!hasVisibleWebPage());
+#endif
+
     m_suppressMemoryPressureHandler = parameters.shouldSuppressMemoryPressureHandler;
     if (!m_suppressMemoryPressureHandler) {
         auto& memoryPressureHandler = MemoryPressureHandler::singleton();
@@ -551,7 +724,12 @@ void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters,
             // If this process contains only non-visible content (e.g. only contains background
             // tabs), then treat the memory warning as if it was a critical warning to maximize the
             // amount of memory released for foreground apps to use.
+            // (On Haiku hidden tabs stay in their windows: count what is shown.)
+#if OS(HAIKU)
+            if (!hasVisibleWebPage() && critical == Critical::No && shouldPromoteMemoryWarningHaiku())
+#else
             if (m_pagesInWindows.isEmpty() && critical == Critical::No)
+#endif
                 critical = Critical::Yes;
 
             if (JSC::Options::dumpHeapOnLowMemory()) [[unlikely]]
@@ -1105,6 +1283,12 @@ WebPage* WebProcess::webPage(PageIdentifier pageID) const
 
 void WebProcess::createWebPage(PageIdentifier pageID, WebPageCreationParameters&& parameters)
 {
+#if PLATFORM(HAIKU)
+    auto creationStart = MonotonicTime::now();
+    auto traceCreation = makeScopeExit([&] {
+        SUMMIT_NAV_TRACE("web page created in %.1f ms", (MonotonicTime::now() - creationStart).milliseconds());
+    });
+#endif
     m_hasEverHadAnyWebPages = true;
 
     // Read before the parameters are moved from.
@@ -1136,6 +1320,12 @@ void WebProcess::createWebPage(PageIdentifier pageID, WebPageCreationParameters&
 
 #if OS(LINUX)
         HighPriorityThreads::singleton().setEnabled(hasVisibleWebPage());
+#elif OS(HAIKU)
+        updateProcessPriorityHaiku(m_pageMap);
+        updateHiddenProcessReleaseHaiku(!hasVisibleWebPage());
+#endif
+#if OS(ANDROID)
+        s_hasVisibleWebPageAndroid.store(hasVisibleWebPage(), std::memory_order_relaxed);
 #endif
     } else
         page->reinitializeWebPage(WTF::move(parameters));
@@ -1169,6 +1359,12 @@ void WebProcess::removeWebPage(PageIdentifier pageID)
 
 #if OS(LINUX)
     HighPriorityThreads::singleton().setEnabled(hasVisibleWebPage());
+#elif OS(HAIKU)
+    updateProcessPriorityHaiku(m_pageMap);
+    updateHiddenProcessReleaseHaiku(!hasVisibleWebPage());
+#endif
+#if OS(ANDROID)
+    s_hasVisibleWebPageAndroid.store(hasVisibleWebPage(), std::memory_order_relaxed);
 #endif
 }
 
@@ -1940,7 +2136,17 @@ void WebProcess::pageActivityStateDidChange(PageIdentifier, OptionSet<WebCore::A
 #if OS(LINUX)
         HighPriorityThreads::singleton().setEnabled(hasVisibleWebPage());
 #endif
+#if OS(ANDROID)
+        s_hasVisibleWebPageAndroid.store(hasVisibleWebPage(), std::memory_order_relaxed);
+#endif
     }
+#if OS(HAIKU)
+    // A hidden tab that starts playing sound gets its priority back too.
+    if (changed.containsAny({ WebCore::ActivityState::IsVisible, WebCore::ActivityState::IsAudible, WebCore::ActivityState::IsCapturingMedia }))
+        updateProcessPriorityHaiku(m_pageMap);
+    if (changed & WebCore::ActivityState::IsVisible)
+        updateHiddenProcessReleaseHaiku(!hasVisibleWebPage());
+#endif
 }
 
 void WebProcess::releaseMemory(CompletionHandler<void()>&& completionHandler)

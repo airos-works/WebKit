@@ -49,6 +49,16 @@
 #include "ScriptSourceCode.h"
 #include "Settings.h"
 #include "UserContentController.h"
+#if USE(SUMMIT)
+#include "CSSPropertyNames.h"
+#include "CSSValueKeywords.h"
+#include "FrameInlines.h"
+#include "HTMLFrameOwnerElement.h"
+#include "SummitContentBlocker.h"
+#include "NavigationAction.h"
+#include "NavigationRequester.h"
+#include "SecurityOrigin.h"
+#endif
 #include <ranges>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -113,25 +123,7 @@ auto ContentExtensionsBackend::actionsFromContentRuleList(const ContentExtension
     auto actionLocations = contentExtension.interpretURLFilters(urlString, flags);
     auto& topURLActions = contentExtension.topURLActions(resourceLoadInfo.mainDocumentURL);
     auto& frameURLActions = contentExtension.frameURLActions(resourceLoadInfo.frameURL);
-
-    actionLocations.removeIf([&](uint64_t actionAndFlags) {
-        ResourceFlags flags = actionAndFlags >> 32;
-        auto actionCondition = static_cast<ActionCondition>(flags & ActionConditionMask);
-        switch (actionCondition) {
-        case ActionCondition::None:
-            return false;
-        case ActionCondition::IfTopURL:
-            return !topURLActions.contains(actionAndFlags);
-        case ActionCondition::UnlessTopURL:
-            return topURLActions.contains(actionAndFlags);
-        case ActionCondition::IfFrameURL:
-            return !frameURLActions.contains(actionAndFlags);
-        case ActionCondition::UnlessFrameURL:
-            return frameURLActions.contains(actionAndFlags);
-        }
-        ASSERT_NOT_REACHED();
-        return false;
-    });
+    filterActionsByURLConditions(actionLocations, topURLActions, frameURLActions);
 
     auto serializedActions = compiledExtension.serializedActions();
 
@@ -145,6 +137,10 @@ auto ContentExtensionsBackend::actionsFromContentRuleList(const ContentExtension
             return static_cast<uint32_t>(actionLocation);
         });
         std::ranges::sort(vector);
+        // An unflagged action can match both a specific URL alternative and
+        // a universal alternative. These collections share serialized action
+        // locations; a single action must only be deserialized and applied once.
+        removeRepeatedElements(vector);
 
         // We need to handle IgnoreFollowingRules...
         for (size_t i = 0; i < vector.size(); i++) {
@@ -238,13 +234,75 @@ std::optional<String> customTrackerBlockingMessageForConsole(const ContentRuleLi
 #endif
 }
 
-ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(Page& page, const URL& url, OptionSet<ResourceType> resourceType, DocumentLoader& initiatingDocumentLoader, const URL& redirectFrom, NOESCAPE const RuleListFilter& ruleListFilter) const
+#if USE(SUMMIT)
+// The names B_WEBKIT_PROTECTION_EVENT gives the application.
+static ASCIILiteral summitResourceTypeName(OptionSet<ResourceType> type)
+{
+    if (type.contains(ResourceType::TopDocument))
+        return "document"_s;
+    if (type.contains(ResourceType::ChildDocument))
+        return "child-document"_s;
+    if (type.contains(ResourceType::Script))
+        return "script"_s;
+    if (type.contains(ResourceType::Image))
+        return "image"_s;
+    if (type.contains(ResourceType::StyleSheet))
+        return "style-sheet"_s;
+    if (type.contains(ResourceType::Font))
+        return "font"_s;
+    if (type.contains(ResourceType::Media))
+        return "media"_s;
+    if (type.contains(ResourceType::Fetch))
+        return "fetch"_s;
+    if (type.contains(ResourceType::WebSocket))
+        return "websocket"_s;
+    if (type.contains(ResourceType::Ping))
+        return "ping"_s;
+    return "other"_s;
+}
+#endif
+
+#if USE(SUMMIT)
+// The URL a declarativeNetRequest initiator condition sees (#367): the
+// document that started the load, as a URL, or its origin when the document
+// has no URL of its own; empty for an opaque origin (no initiator domain).
+static URL initiatorURLForDocument(const URL& documentURL, const SecurityOrigin& origin)
+{
+    if (documentURL.protocolIsInHTTPFamily() || documentURL.protocolIsFile())
+        return documentURL;
+    if (origin.isOpaque())
+        return { };
+    return URL { origin.toString() };
+}
+
+static URL initiatorURLForContentRules(DocumentLoader& initiatingDocumentLoader, OptionSet<ResourceType> resourceType, Document* currentDocument, const URL& frameURL)
+{
+    // A page's navigation: as before (the document it leaves, or the URL).
+    if (resourceType.contains(ResourceType::TopDocument))
+        return frameURL;
+    if (resourceType.contains(ResourceType::ChildDocument)) {
+        if (auto& requester = initiatingDocumentLoader.triggeringAction().requester())
+            return initiatorURLForDocument(requester->url, requester->securityOrigin.get());
+        RefPtr frame = initiatingDocumentLoader.frame();
+        RefPtr parent = frame ? dynamicDowncast<LocalFrame>(frame->tree().parent()) : nullptr;
+        if (RefPtr parentDocument = parent ? parent->document() : nullptr)
+            return initiatorURLForDocument(parentDocument->url(), parentDocument->securityOrigin());
+        return frameURL;
+    }
+    if (currentDocument && currentDocument->url().isValid())
+        return initiatorURLForDocument(currentDocument->url(), currentDocument->securityOrigin());
+    return frameURL;
+}
+#endif
+
+ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(Page& page, const URL& url, OptionSet<ResourceType> resourceType, DocumentLoader& initiatingDocumentLoader, const URL& redirectFrom, NOESCAPE const RuleListFilter& ruleListFilter, const String& loadRequestMethod) const
 {
     RefPtr<Document> currentDocument;
     URL mainDocumentURL;
     URL frameURL;
     bool mainFrameContext = false;
-    RequestMethod requestMethod = readRequestMethod(initiatingDocumentLoader.request().httpMethod()).value_or(RequestMethod::None);
+    // The load's own method: the loader's request is its document's (#367).
+    RequestMethod requestMethod = readRequestMethod(loadRequestMethod.isNull() ? initiatingDocumentLoader.request().httpMethod() : loadRequestMethod).value_or(RequestMethod::None);
     auto requestId = WTF::UUID::createVersion4Weak().toString();
     double frameId;
     double parentFrameId;
@@ -269,16 +327,145 @@ ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(
         frameURL = url;
 
     ResourceLoadInfo resourceLoadInfo { url, mainDocumentURL, frameURL, resourceType, mainFrameContext, requestMethod };
+#if USE(SUMMIT)
+    // declarativeNetRequest's initiatorDomains / excludedInitiatorDomains
+    // (#367) become frame-URL conditions; Chrome matches them against the
+    // request's initiator: the parent (or the navigating) document for a
+    // frame's document, and the origin of documents without a URL of their
+    // own (about:blank, srcdoc, blob:, data:). Lists other than Summit's own
+    // ("summit-*", whose rules mean the frame) see that URL as the frame URL.
+    URL initiatorURL = initiatorURLForContentRules(initiatingDocumentLoader, resourceType, currentDocument.get(), frameURL);
+    auto actionsForLoad = [&](const ResourceLoadInfo& info, NOESCAPE const RuleListFilter& filter) {
+        if (initiatorURL == info.frameURL)
+            return actionsForResourceLoad(info, filter);
+        auto actions = actionsForResourceLoad(info, [&](const String& identifier) {
+            return isSummitContentRuleList(identifier) ? filter(identifier) : ShouldSkipRuleList::Yes;
+        });
+        auto initiatorInfo = info;
+        initiatorInfo.frameURL = initiatorURL;
+        actions.appendVector(actionsForResourceLoad(initiatorInfo, [&](const String& identifier) {
+            return isSummitContentRuleList(identifier) ? ShouldSkipRuleList::Yes : filter(identifier);
+        }));
+        return actions;
+    };
+    // Summit's own lists ("summit-*", SummitContentBlocker.h; #319 #321).
+    // At Standard (the main frame's navigation left a marker list off) a
+    // site's own requests are not blocked, except by the lists of trackers
+    // behind its own names ("summit-cname-", #341).
+    const bool summitStandard = ruleListFilter("summit-level-standard"_s) == ShouldSkipRuleList::Yes;
+    const bool firstParty = !mainDocumentURL.isEmpty() && RegistrableDomain { url } == RegistrableDomain { mainDocumentURL };
+    auto summitSpares = [&](const String& identifier) {
+        return summitStandard && firstParty && isSummitContentRuleList(identifier) && !identifier.startsWith("summit-cname-"_s);
+    };
+    // So a site's own subresources are not run through the lists that spare
+    // them (what those ask of a document, styles, scripts and policies, is
+    // for document loads), nor through the CNAME ones when they are on the
+    // page's own host, which those never name: every list for every image
+    // was 15% of Speedometer's NewsSite suites.
+    const bool summitSkipsOwn = summitStandard && firstParty && !resourceType.containsAny({ ResourceType::TopDocument, ResourceType::ChildDocument });
+    const bool ownHost = summitSkipsOwn && url.host() == mainDocumentURL.host();
+    auto actions = actionsForLoad(resourceLoadInfo, [&](const String& identifier) {
+        if (summitSkipsOwn && (summitSpares(identifier) || (ownHost && isSummitContentRuleList(identifier))))
+            return ShouldSkipRuleList::Yes;
+        return ruleListFilter(identifier);
+    });
+#else
     auto actions = actionsForResourceLoad(resourceLoadInfo, ruleListFilter);
+#endif
 
     ContentRuleListResults results;
     if (page.httpsUpgradeEnabled())
         makeSecureIfNecessary(results, url, redirectFrom);
+#if USE(SUMMIT)
+    // The request of the document a loader is loading (not a navigation
+    // policy check on the loader of the document that is there).
+    const bool isDocumentLoad = resourceType.containsAny({ ResourceType::TopDocument, ResourceType::ChildDocument })
+        && initiatingDocumentLoader.isLoadingMainResource() && !initiatingDocumentLoader.isCommitted();
+    if (isDocumentLoad)
+        initiatingDocumentLoader.summitRequests().reset();
+    // A stand-in of Summit's lists ($redirect) wins over blocking, as in
+    // uBlock Origin, whatever list blocks; one marked "#summit-redirect-rule"
+    // ($redirect-rule) only replaces what something blocks.
+    std::optional<std::pair<RedirectAction, String>> summitRedirect;
+    {
+        static constexpr auto marker = "#summit-redirect-rule"_s;
+        bool blocked = false;
+        std::optional<std::pair<RedirectAction, String>> plain, ifBlocked;
+        for (const auto& list : actions) {
+            if (summitSpares(list.contentRuleListIdentifier))
+                continue;
+            for (const auto& action : list.actions) {
+                if (std::holds_alternative<BlockLoadAction>(action.data()))
+                    blocked = true;
+                auto* redirect = std::get_if<RedirectAction>(&action.data());
+                if (!redirect || !isSummitContentRuleList(list.contentRuleListIdentifier))
+                    continue;
+                auto* target = std::get_if<RedirectAction::URLAction>(&redirect->action);
+                if (!target)
+                    continue;
+                if (target->url.endsWith(marker)) {
+                    if (!ifBlocked)
+                        ifBlocked = { RedirectAction { RedirectAction::URLAction { target->url.left(target->url.length() - marker.length()) } }, list.contentRuleListIdentifier };
+                } else if (!plain)
+                    plain = { *redirect, list.contentRuleListIdentifier };
+            }
+        }
+        if (plain)
+            summitRedirect = WTF::move(plain);
+        else if (ifBlocked && blocked)
+            summitRedirect = WTF::move(ifBlocked);
+    }
+    if (summitRedirect) {
+        results.summary.redirected = true;
+        results.summary.redirectActions.append({ summitRedirect->first, URL { } });
+    }
+    bool blockedBySummit = false;
+#endif
     results.results.reserveInitialCapacity(actions.size());
     for (const auto& actionsFromContentRuleList : actions) {
         const String& contentRuleListIdentifier = actionsFromContentRuleList.contentRuleListIdentifier;
         ContentRuleListResults::Result result;
+#if USE(SUMMIT)
+        const bool summitList = isSummitContentRuleList(contentRuleListIdentifier);
+        RefPtr summitExtension = summitList ? m_contentExtensions.get(contentRuleListIdentifier) : nullptr;
+        if (summitRedirect && summitRedirect->second == contentRuleListIdentifier)
+            result.redirected = true;
+#endif
         for (const auto& action : actionsFromContentRuleList.actions) {
+#if USE(SUMMIT)
+            if (summitList) {
+                bool handled = false;
+                WTF::switchOn(action.data(), [&](const BlockLoadAction&) {
+                    handled = summitSpares(contentRuleListIdentifier);
+                    if (!handled && !results.summary.redirected)
+                        blockedBySummit = true;
+                }, [&](const RedirectAction&) {
+                    // Chosen above.
+                    handled = true;
+                }, [&](const NotifyAction& notify) {
+                    if (isDocumentLoad && summitExtension)
+                        handled = initiatingDocumentLoader.summitRequests().add(*summitExtension, notify.string, url, summitStandard);
+                    else
+                        handled = notify.string.startsWith("summit:"_s);
+                }, [&](const ModifyHeadersAction& modify) {
+                    // $csp: the document's response gets the policy.
+                    handled = true;
+                    if (!isDocumentLoad)
+                        return;
+                    for (auto& header : modify.responseHeaders) {
+                        WTF::switchOn(header.operation, [&](const ModifyHeadersAction::ModifyHeaderInfo::AppendOperation& operation) {
+                            if (equalLettersIgnoringASCIICase(operation.header, "content-security-policy"_s))
+                                initiatingDocumentLoader.summitRequests().addContentSecurityPolicy(operation.value);
+                        }, [&](const ModifyHeadersAction::ModifyHeaderInfo::SetOperation& operation) {
+                            if (equalLettersIgnoringASCIICase(operation.header, "content-security-policy"_s))
+                                initiatingDocumentLoader.summitRequests().addContentSecurityPolicy(operation.value);
+                        }, [&](const ModifyHeadersAction::ModifyHeaderInfo::RemoveOperation&) { });
+                    }
+                }, [&](const auto&) { });
+                if (handled)
+                    continue;
+            }
+#endif
             WTF::switchOn(action.data(), [&](const BlockLoadAction&) {
                 if (results.summary.redirected)
                     return;
@@ -366,8 +553,32 @@ ContentRuleListResults ContentExtensionsBackend::processContentRuleListsForLoad(
             }
         }
 
+#if USE(SUMMIT)
+        if (summitList) {
+            // The cookie notice lists hide something on the main frame's
+            // document: look whether they did (#337).
+            if (isDocumentLoad && mainFrameContext && contentRuleListIdentifier.startsWith("summit-cookies-"_s))
+                initiatingDocumentLoader.summitRequests().setChecksHiddenNotices();
+            // What the request was, for the shield panel (#319).
+            if (result.blockedLoad || result.redirected) {
+                result.notifications.append(makeString("summit:type:"_s, summitResourceTypeName(resourceType)));
+                results.summary.hasNotifications = true;
+            }
+        }
+#endif
         results.results.append({ contentRuleListIdentifier, WTF::move(result) });
     }
+
+#if USE(SUMMIT)
+    // A frame Summit's lists blocked leaves no empty box, as with uBlock
+    // Origin (#321).
+    if (blockedBySummit && resourceType.contains(ResourceType::ChildDocument)) {
+        if (RefPtr frame = initiatingDocumentLoader.frame(); frame && !frame->isMainFrame()) {
+            if (RefPtr owner = frame->ownerElement())
+                owner->setInlineStyleProperty(CSSPropertyID::Display, CSSValueID::None, IsImportant::Yes);
+        }
+    }
+#endif
 
     if (currentDocument) {
         if (results.summary.madeHTTPS) {
@@ -480,6 +691,11 @@ void applyResultsToRequestIfCrossOriginRedirect(ContentRuleListResults&& results
 
 void applyResultsToRequest(ContentRuleListResults&& results, Page* page, ResourceRequest& request, const URL& redirectURL)
 {
+#if USE(SUMMIT)
+    // The application is told of the request asked for, not of its
+    // stand-in (a data: URL of $redirect).
+    URL requestedURL = request.url();
+#endif
     if (results.summary.blockedCookies)
         request.setAllowCookies(false);
 
@@ -504,7 +720,11 @@ void applyResultsToRequest(ContentRuleListResults&& results, Page* page, Resourc
         results.results.removeAllMatching([](const auto& pair) {
             return !pair.second.shouldNotifyApplication();
         });
+#if USE(SUMMIT)
+        page->chrome().client().contentRuleListNotification(requestedURL, results);
+#else
         page->chrome().client().contentRuleListNotification(request.url(), results);
+#endif
     }
 }
     

@@ -78,6 +78,12 @@ public:
     std::optional<bool> overrideShouldReportViewportSizeAsScreenSize;
     std::optional<bool> overrideShouldReportDesktopClassPointingDevice;
     std::optional<bool> globalPrivacyControlEnabled;
+#if USE(SUMMIT)
+    // Fingerprinting protection's noise salt for the page's site (Summit
+    // #322): the embedder derives it from a secret of the browsing session,
+    // so a site reads the same noise in every tab of the session.
+    std::optional<uint64_t> noiseInjectionHashSalt;
+#endif
     WebsiteAutoplayPolicy autoplayPolicy { WebsiteAutoplayPolicy::Default };
     WebsitePopUpPolicy popUpPolicy { WebsitePopUpPolicy::Default };
     WebsiteMetaViewportPolicy metaViewportPolicy { WebsiteMetaViewportPolicy::Default };

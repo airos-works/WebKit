@@ -28,6 +28,8 @@
 enum RTCEncodedVideoFrameType { "empty", "key", "delta" };
 
 // https://w3c.github.io/webrtc-encoded-transform/#RTCEncodedVideoFrameMetadata
+typedef double DOMHighResTimeStamp;
+
 [
     Conditional=WEB_RTC,
     JSGenerateToJSObject,
@@ -44,11 +46,10 @@ enum RTCEncodedVideoFrameType { "empty", "key", "delta" };
     sequence<unsigned long> contributingSources;
     long long timestamp;
     unsigned long rtpTimestamp;
-    // FIXME: add additional time metadata
-    // DOMHighResTimeStamp receiveTime;
-    // DOMHighResTimeStamp captureTime;
-    // DOMHighResTimeStamp senderCaptureTimeOffset;
     DOMString mimeType;
+    DOMHighResTimeStamp receiveTime;
+    DOMHighResTimeStamp captureTime;
+    DOMHighResTimeStamp senderCaptureTimeOffset;
 };
 
 // https://w3c.github.io/webrtc-encoded-transform/#dictdef-rtcencodedvideoframeoptions
@@ -65,10 +66,10 @@ enum RTCEncodedVideoFrameType { "empty", "key", "delta" };
     Exposed=(Window,DedicatedWorker),
     Serializable,
 ] interface RTCEncodedVideoFrame {
-    constructor(RTCEncodedVideoFrame originalFrame, optional RTCEncodedVideoFrameOptions options = {});
+    [CallWith=CurrentScriptExecutionContext] constructor(RTCEncodedVideoFrame originalFrame, optional RTCEncodedVideoFrameOptions options = {});
 
     readonly attribute RTCEncodedVideoFrameType type;
     readonly attribute unsigned long long timestamp;
     attribute ArrayBuffer data;
-    RTCEncodedVideoFrameMetadata getMetadata();
+    [CallWith=RelevantScriptExecutionContext] RTCEncodedVideoFrameMetadata getMetadata();
 };

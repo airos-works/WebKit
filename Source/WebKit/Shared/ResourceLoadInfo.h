@@ -50,7 +50,11 @@ struct ResourceLoadInfo {
         Script,
         Stylesheet,
         XMLHTTPRequest,
-        XSLT
+        XSLT,
+#if USE(SUMMIT_EXTENSIONS)
+        // Only blocking webRequest decisions describe WebSocket connections.
+        WebSocket,
+#endif
     };
 
     NetworkResourceLoadIdentifier resourceLoadID;
@@ -63,6 +67,21 @@ struct ResourceLoadInfo {
     bool loadedFromCache { false };
     Type type { Type::Other };
     bool parentFrameIsMainFrame { false };
+#if USE(SUMMIT_EXTENSIONS)
+    // webRequest details beyond the common ones (#371, #372). The network
+    // process fills these; the UI process adds incognito and extraDetailsJSON
+    // per extension before it forwards a request to an extension.
+    String initiatorOrigin; // Chrome's initiator: "null" for an opaque origin, empty when the browser started the load.
+    URL documentURL; // Firefox's documentUrl: the document the resource loads into.
+    URL originURL; // Firefox's originUrl: the document that caused the request.
+    bool thirdParty { false }; // Firefox's thirdParty: another site than the top document's.
+    bool isSynchronous { false }; // A synchronous XMLHttpRequest: its WebProcess waits.
+    bool incognito { false };
+    String remoteIP;
+    uint64_t requestSize { 0 };
+    uint64_t responseSize { 0 };
+    String extraDetailsJSON; // Fields only the UI process knows (cookieStoreId, frameAncestors, ...), merged into the details.
+#endif
 };
 
 } // namespace WebKit

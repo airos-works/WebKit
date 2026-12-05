@@ -33,7 +33,7 @@
 #include <wtf/glib/GWeakPtr.h>
 #include <wtf/glib/WTFGType.h>
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)
 constexpr auto WEBKIT_CONTEXT_ERROR_DOMAIN = "WKWebExtensionContextErrorDomain"_s;
 #endif
 
@@ -51,7 +51,7 @@ constexpr auto WEBKIT_CONTEXT_ERROR_DOMAIN = "WKWebExtensionContextErrorDomain"_
 static void gInitableInterfaceInit(GInitableIface*);
 
 struct _WebKitWebExtensionContextPrivate {
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
     RefPtr<WebKit::WebExtensionContext> context;
     GWeakPtr<WebKitWebExtension> extension;
     UTF8CString baseURI;
@@ -210,7 +210,7 @@ static void webkit_web_extension_context_class_init(WebKitWebExtensionContextCla
 
 static gboolean webkitWebExtensionContextInitableInit(GInitable* initable, GCancellable* cancellable, GError** error)
 {
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
     WebKitWebExtensionContext* self = WEBKIT_WEB_EXTENSION_CONTEXT(initable);
     if (!self->priv->extension) {
         g_set_error_literal(error, webkit_web_extension_context_error_quark(),
@@ -246,7 +246,7 @@ static void gInitableInterfaceInit(GInitableIface* iface)
     iface->init = webkitWebExtensionContextInitableInit;
 }
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
 
 void webkitWebExtensionContextSetWebExtension(WebKitWebExtensionContext* context, WebKitWebExtension* extension)
 {

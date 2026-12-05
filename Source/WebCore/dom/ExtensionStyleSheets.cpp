@@ -34,6 +34,7 @@
 #include "FrameDestructionObserverInlines.h"
 #include "HTMLLinkElement.h"
 #include "HTMLStyleElement.h"
+#include "Page.h"
 #include "ProcessingInstruction.h"
 #include "SVGStyleElement.h"
 #include "Settings.h"
@@ -46,6 +47,7 @@
 #include "UserContentURLPattern.h"
 #include "UserStyleSheet.h"
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/text/StringHash.h>
 
 namespace WebCore {
 
@@ -193,6 +195,10 @@ void ExtensionStyleSheets::updateInjectedStyleSheetCache() const
     userContentProvider->forEachUserStyleSheet([&](const UserStyleSheet& userStyleSheet) {
         if (userStyleSheet.pageID() && !shouldApplyPageScopedStyleSheet(userStyleSheet))
             return;
+#if USE(SUMMIT)
+        if (RefPtr page = document->page(); page && !UserContentURLPattern::matchesSession(userStyleSheet.allowlist(), page->sessionID().toUInt64(), page->sessionID().isEphemeral()))
+            return;
+#endif
 
         if (!shouldInjectStyleSheet(userStyleSheet))
             return;
@@ -201,10 +207,38 @@ void ExtensionStyleSheets::updateInjectedStyleSheetCache() const
     });
 }
 
+#if USE(SUMMIT)
+// In StyleDocumentScope.cpp.
+bool summitAddExtensionStyleSheetIncrementally(Document&, CSSStyleSheet&);
+#endif
+
 void ExtensionStyleSheets::injectPageSpecificUserStyleSheet(const UserStyleSheet& userStyleSheet)
 {
+#if USE(SUMMIT)
+    // When the sheets already made from the injected style sheets are all the page's own, the new
+    // one comes after them: it is made alone and added, in place of making every sheet again.
+    bool newSheetComesLast = m_injectedStyleSheetCacheValid
+        && m_injectedUserStyleSheets.size() + m_injectedAuthorStyleSheets.size() == m_pageSpecificStyleSheets.size();
+    m_pageSpecificStyleSheets.append(userStyleSheet);
+    if (!newSheetComesLast && getenv("SUMMIT_EXTENSION_CSS_TRACE")) {
+        WTFLogAlways("Summit extension css: sheet restyles everything: the injected sheets %s (%u user, %u author sheets made, %u for the page)\n",
+            m_injectedStyleSheetCacheValid ? "are not all the page's own" : "were not made yet", static_cast<unsigned>(m_injectedUserStyleSheets.size()),
+            static_cast<unsigned>(m_injectedAuthorStyleSheets.size()), static_cast<unsigned>(m_pageSpecificStyleSheets.size()));
+    }
+    if (newSheetComesLast && userStyleSheet.level() == UserStyleLevel::User) {
+        Ref document = m_document;
+        Ref sheet = createExtensionsStyleSheet(document, userStyleSheet.url(), userStyleSheet.source(), userStyleSheet.level());
+        m_injectedStyleSheetToSource.set(sheet.copyRef(), userStyleSheet.source());
+        m_injectedUserStyleSheets.append(sheet.copyRef());
+        if (!summitAddExtensionStyleSheetIncrementally(document, sheet))
+            document->styleScope().didChangeExtensionStyleSheets();
+        return;
+    }
+    invalidateInjectedStyleSheetCache();
+#else
     m_pageSpecificStyleSheets.append(userStyleSheet);
     invalidateInjectedStyleSheetCache();
+#endif
 }
 
 void ExtensionStyleSheets::removePageSpecificUserStyleSheet(const UserStyleSheet& userStyleSheet)
@@ -290,6 +324,38 @@ void ExtensionStyleSheets::maybeAddContentExtensionSheet(const String& identifie
     document->styleScope().didChangeExtensionStyleSheets();
 
 }
+
+#if USE(SUMMIT)
+void ExtensionStyleSheets::summitContentExtensionSheets(StringView prefix, Vector<Ref<StyleSheetContents>>& shared, Vector<Ref<StyleSheetContents>>& own) const
+{
+    for (auto& entry : m_contentExtensionSheets) {
+        if (entry.key.startsWith(prefix))
+            shared.append(entry.value->contents());
+    }
+    for (auto& entry : m_contentExtensionSelectorSheets) {
+        if (entry.key.startsWith(prefix))
+            own.append(entry.value->styleSheet().contents());
+    }
+}
+
+void ExtensionStyleSheets::summitAddDisplayNoneSelectors(const String& identifier, const Vector<String>& selectors)
+{
+    Ref document = m_document;
+    auto result = m_contentExtensionSelectorSheets.ensure(identifier, [&] {
+        return ContentExtensionStyleSheet::create(protect(document));
+    });
+    if (result.isNewEntry)
+        m_userStyleSheets.append(result.iterator->value->styleSheet());
+    Ref sheet = protect(result.iterator->value);
+    bool added = false;
+    for (auto& selector : selectors) {
+        // Each selector once, by its hash as its ID (ever below the "none" ID).
+        added |= sheet->addDisplayNoneSelector(selector, StringHash::hash(selector) & 0x7fffffff);
+    }
+    if (added && !summitAddExtensionStyleSheetIncrementally(document, sheet->styleSheet()))
+        document->styleScope().didChangeExtensionStyleSheets();
+}
+#endif
 #endif // ENABLE(CONTENT_EXTENSIONS)
 
 String ExtensionStyleSheets::contentForInjectedStyleSheet(CSSStyleSheet& styleSheet) const

@@ -26,6 +26,7 @@
 #pragma once
 
 #include <WebCore/IntRect.h>
+#include <span>
 
 namespace WebCore {
 
@@ -43,6 +44,17 @@ public:
     NODELETE void updateDirtyRect(const IntRect&);
     NODELETE void clearDirtyRect();
     bool haveDirtyRects() const { return !m_postProcessDirtyRect.isEmpty(); }
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #322) for pixels read back from a
+    // WebGL or WebGPU canvas, 8-bit RGBA: about one opaque pixel in four
+    // changes one colour channel by one, chosen by a hash of the salt, the
+    // pixel's place and its colour. The same read of the same picture gives
+    // the same result for a salt; transparent pixels never change. Cheap
+    // enough for large reads (a hash a pixel), unlike the 2D canvas noise.
+    static void addReadbackNoise(std::span<uint8_t> rgba, NoiseInjectionHashSalt);
+    // A factor near 1 (within 0.003 %) for text measurements of a salt.
+    static float measurementNoiseFactor(NoiseInjectionHashSalt);
+#endif
 
 private:
     IntRect m_postProcessDirtyRect;

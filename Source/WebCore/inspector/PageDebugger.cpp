@@ -48,6 +48,10 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
 
+#if PLATFORM(HAIKU)
+#include <OS.h>
+#endif
+
 #if PLATFORM(IOS_FAMILY)
 #include "WebCoreThreadInternal.h"
 #endif
@@ -210,7 +214,19 @@ void PageDebugger::setJavaScriptPaused(LocalFrame& frame, bool paused)
     }
 }
 
-#if !PLATFORM(MAC)
+#if PLATFORM(HAIKU)
+bool PageDebugger::platformShouldContinueRunningEventLoopWhilePaused()
+{
+    // Haiku's RunLoop::cycle() says Stop when no work is waiting (a worker's
+    // loop relies on that), not that the loop was stopped: ending the pause
+    // there let the page run on at once while the frontend saw it paused,
+    // and step, resume and evaluate went unanswered. Wait for the next work
+    // instead, until the debugger continues.
+    if (RunLoop::cycle() == RunLoop::CycleResult::Stop)
+        snooze(2000);
+    return true;
+}
+#elif !PLATFORM(MAC)
 bool PageDebugger::platformShouldContinueRunningEventLoopWhilePaused()
 {
     return RunLoop::cycle() != RunLoop::CycleResult::Stop;

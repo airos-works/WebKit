@@ -47,6 +47,13 @@ public:
 private:
     HashMap<String, std::unique_ptr<FontSetCache>> m_cache;
     HashMap<std::pair<String, int>, sk_sp<SkTypeface>> m_typefaceCache;
+#if USE(SUMMIT)
+    // The answer for a cluster in a locale, whatever font asked (null when
+    // no font has it): SystemFallbackFontCache keeps one map per Font, so
+    // every size and weight of a family looked up the same character again,
+    // each time comparing it with the character set of every system font.
+    HashMap<String, sk_sp<SkTypeface>> m_clusterCacheHaiku;
+#endif
 };
 
 } // namespace WebCore

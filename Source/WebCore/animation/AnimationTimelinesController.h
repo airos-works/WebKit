@@ -40,7 +40,6 @@ namespace WebCore {
 
 class AnimationTimeline;
 class Document;
-class ScrollTimeline;
 class WeakPtrImplWithEventTargetData;
 class WebAnimation;
 
@@ -64,6 +63,7 @@ public:
     void updateAnimationsAndSendEvents(ReducedResolutionSeconds);
     void updateStaleScrollTimelines();
     bool hasProgressBasedScrollDrivenAnimation() const;
+    void scheduleAnimationUpdate();
     void addPendingAnimation(WebAnimation&);
 
     std::optional<ReducedResolutionSeconds> currentTime(UseCachedCurrentTime = UseCachedCurrentTime::Yes);
@@ -97,7 +97,6 @@ private:
 #endif
 
     Timer m_cachedCurrentTimeClearanceTimer;
-    Vector<Ref<ScrollTimeline>> m_updatedScrollTimelines;
     WeakHashSet<AnimationTimeline> m_timelines;
     WeakHashSet<WebAnimation, WeakPtrImplWithEventTargetData> m_pendingAnimations;
     TaskCancellationGroup m_pendingAnimationsProcessingTaskCancellationGroup;

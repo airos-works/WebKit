@@ -53,6 +53,11 @@ public:
 
     static void clampToSizeIfRectIsInfinite(FloatRect&, const FloatSize&);
 
+#if USE(SUMMIT)
+    // Fixed (and what moves with it): RenderLayerBacking::updateGeometry().
+    void setStaysInViewportHaiku(bool);
+#endif
+
 private:
     bool isGraphicsLayerCoordinated() const override { return true; }
 
@@ -89,12 +94,16 @@ private:
     void setContentsClipShapePath(const Path&) override;
     void setContentsNeedsDisplay() override;
     void setContentsNeedsDisplayInRect(const FloatRect&) override;
-#if ENABLE(VIDEO) && USE(GSTREAMER)
+#if ENABLE(VIDEO) && (USE(GSTREAMER) || USE(SUMMIT))
     void setContentsToMediaPlayer(MediaPlayer*, ContentsLayerPurpose) override;
 #endif
     void setContentsDisplayDelegate(RefPtr<GraphicsLayerContentsDisplayDelegate>&&, ContentsLayerPurpose) override;
     RefPtr<GraphicsLayerAsyncContentsDisplayDelegate> createAsyncContentsDisplayDelegate(GraphicsLayerAsyncContentsDisplayDelegate*) override;
     void setContentsToNativeImage(NativeImage*) override;
+#if USE(SUMMIT)
+    void setContentsToImageBuffer(ImageBuffer*) override;
+    bool shouldDirectlyCompositeImageBuffer(ImageBuffer*) const override;
+#endif
     void setContentsToSolidColor(const Color&) override;
     bool usesContentsLayer() const override;
     bool hasContentsDisplayDelegate() const override { return !!m_contentsDisplayDelegate; }
@@ -137,6 +146,9 @@ private:
 #endif
 
     void setNeedsDisplay() override;
+#if USE(SUMMIT)
+    bool shouldRepaintOnSizeChange() const override;
+#endif
     void setNeedsDisplayInRect(const FloatRect&, ShouldClipToLayer = ShouldClipToLayer::Clip) override;
 
     FloatSize pixelAlignmentOffset() const override { return m_pixelAlignmentOffset; }
@@ -191,6 +203,12 @@ private:
     };
 
     enum class ScheduleFlush : bool { No, Yes };
+public:
+#if USE(SUMMIT) && !USE(TEXTURE_MAPPER)
+    // The compositor's GL context was lost and replaced (CoordinatedPlatformLayer::resetBackingStoreAfterContextLossHaiku()).
+    void didReplaceGraphicsContextSummit();
+#endif
+private:
     void noteLayerPropertyChanged(EnumSet<Change>, ScheduleFlush);
     void setNeedsUpdateLayerTransform();
     std::pair<FloatPoint, float> computePositionRelativeToBase() const;
@@ -223,7 +241,7 @@ private:
     bool needsCommit(CommitState&) const;
     void recursiveCommitChanges(CommitState&, float pageScaleFactor = 1, const FloatPoint& positionRelativeToBase = FloatPoint(), bool affectedByPageScale = false);
 
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(TEXTURE_MAPPER)
     bool updateBackingStoresIfNeeded();
     bool updateBackingStoreIfNeeded();
 #else
@@ -234,7 +252,7 @@ private:
     const Ref<CoordinatedPlatformLayer> m_platformLayer;
     EnumSet<Change> m_pendingChanges;
     bool m_hasDescendantsWithPendingChanges { false };
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(TEXTURE_MAPPER)
     bool m_hasDescendantsWithPendingTilesCreation { false };
 #endif
     bool m_hasDescendantsWithRunningTransformAnimations { false };

@@ -49,6 +49,15 @@ struct WebExtensionMessageSenderParameters {
     Markable<WTF::UUID> documentIdentifier;
     std::optional<WebExtensionWindowIdentifier> windowIdentifier;
     bool usesStructuredCloneMessageSerialization { false };
+#if USE(SUMMIT_EXTENSIONS)
+    // A user script's message (userScripts world with messaging): its
+    // worldId, empty for the default world. It goes to onUserScriptMessage
+    // and onUserScriptConnect.
+    std::optional<String> userScriptWorldIdentifier;
+    // Chrome's deprecated extension.sendRequest(): for onRequest and
+    // onRequestExternal instead of onMessage.
+    bool isExtensionRequest { false };
+#endif
 };
 
 } // namespace WebKit

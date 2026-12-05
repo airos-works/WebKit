@@ -30,6 +30,7 @@
 #include <android/hardware_buffer.h>
 #include <drm/drm_fourcc.h>
 #include <epoxy/egl.h>
+#include <epoxy/gl.h>
 #include <wtf/glib/GUniquePtr.h>
 #include <wtf/glib/WTFGType.h>
 #include <wtf/unix/UnixFileDescriptor.h>
@@ -145,6 +146,97 @@ static gpointer wpeBufferAndroidImportToEGLImage(WPEBuffer* buffer, GError** err
     return priv->eglImage;
 }
 
+#if USE(SUMMIT)
+// The buffer's pixels (RGBA, top row first), for snapshots such as WebDriver's
+// screenshots: read back through GL on a context of its own, made when first
+// needed. Not by locking the AHardwareBuffer, which needs CPU usage when it is
+// allocated and could cost the GPU's compressed layouts on every frame.
+static GBytes* wpeBufferAndroidLockToPixels(WPEBuffer* buffer, GError** error)
+{
+    // Without the EGL import (the emulator's EGL): the buffer locked for the
+    // CPU, which drivers may refuse for a buffer not allocated for it.
+    auto* ahb = WPE_BUFFER_ANDROID(buffer)->priv->ahb;
+    AHardwareBuffer_Desc description;
+    AHardwareBuffer_describe(ahb, &description);
+    if (description.format != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM && description.format != AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM) {
+        g_set_error_literal(error, WPE_BUFFER_ERROR, WPE_BUFFER_ERROR_IMPORT_FAILED, "The buffer's format cannot be read");
+        return nullptr;
+    }
+    void* address = nullptr;
+    if (AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_READ_RARELY, -1, nullptr, &address) || !address) {
+        g_set_error_literal(error, WPE_BUFFER_ERROR, WPE_BUFFER_ERROR_IMPORT_FAILED, "The buffer cannot be read by the CPU");
+        return nullptr;
+    }
+    gsize rowBytes = static_cast<gsize>(description.width) * 4;
+    auto* data = static_cast<uint8_t*>(g_malloc(rowBytes * description.height));
+    for (uint32_t row = 0; row < description.height; ++row)
+        memcpy(data + row * rowBytes, static_cast<const uint8_t*>(address) + static_cast<gsize>(row) * description.stride * 4, rowBytes);
+    AHardwareBuffer_unlock(ahb, nullptr);
+    return g_bytes_new_take(data, rowBytes * description.height);
+}
+
+static GBytes* wpeBufferAndroidImportToPixels(WPEBuffer* buffer, GError** error)
+{
+    EGLDisplay eglDisplay = wpe_display_get_egl_display(wpe_buffer_get_display(buffer), nullptr);
+    if (eglDisplay == EGL_NO_DISPLAY || !epoxy_has_egl_extension(eglDisplay, "EGL_ANDROID_get_native_client_buffer"))
+        return wpeBufferAndroidLockToPixels(buffer, error);
+    static EGLContext context = EGL_NO_CONTEXT;
+    if (context == EGL_NO_CONTEXT) {
+        static constexpr EGLint configAttributes[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE };
+        static constexpr EGLint contextAttributes[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+        EGLConfig config;
+        EGLint count = 0;
+        if (!eglChooseConfig(eglDisplay, configAttributes, &config, 1, &count) || !count
+            || (context = eglCreateContext(eglDisplay, config, EGL_NO_CONTEXT, contextAttributes)) == EGL_NO_CONTEXT)
+            return wpeBufferAndroidLockToPixels(buffer, error);
+    }
+    EGLDisplay previousDisplay = eglGetCurrentDisplay();
+    EGLContext previousContext = eglGetCurrentContext();
+    EGLSurface previousDraw = eglGetCurrentSurface(EGL_DRAW);
+    EGLSurface previousRead = eglGetCurrentSurface(EGL_READ);
+    auto restore = [&] {
+        if (previousContext != EGL_NO_CONTEXT)
+            eglMakeCurrent(previousDisplay, previousDraw, previousRead, previousContext);
+        else
+            eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    };
+    // Current first: libepoxy finds EGL's extension functions through the
+    // current display (the import's eglGetNativeClientBufferANDROID).
+    if (!eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, context)) {
+        restore();
+        return wpeBufferAndroidLockToPixels(buffer, error);
+    }
+    auto image = static_cast<EGLImage>(wpe_buffer_import_to_egl_image(buffer, nullptr));
+    if (!image) {
+        restore();
+        return wpeBufferAndroidLockToPixels(buffer, error);
+    }
+    int width = wpe_buffer_get_width(buffer);
+    int height = wpe_buffer_get_height(buffer);
+    GLuint texture = 0;
+    GLuint framebuffer = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    GBytes* pixels = nullptr;
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        gsize size = static_cast<gsize>(width) * height * 4;
+        auto* data = static_cast<uint8_t*>(g_malloc(size));
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, data);
+        pixels = g_bytes_new_take(data, size);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteTextures(1, &texture);
+    restore();
+    return pixels ? pixels : wpeBufferAndroidLockToPixels(buffer, error);
+}
+#endif
+
 static void wpe_buffer_android_class_init(WPEBufferAndroidClass* bufferAndroidClass)
 {
     GObjectClass* objectClass = G_OBJECT_CLASS(bufferAndroidClass);
@@ -153,6 +245,9 @@ static void wpe_buffer_android_class_init(WPEBufferAndroidClass* bufferAndroidCl
     // FIXME(297316): Implement import_to_pixels vfunc.
     WPEBufferClass* bufferClass = WPE_BUFFER_CLASS(bufferAndroidClass);
     bufferClass->import_to_egl_image = wpeBufferAndroidImportToEGLImage;
+#if USE(SUMMIT)
+    bufferClass->import_to_pixels = wpeBufferAndroidImportToPixels;
+#endif
 }
 
 /**

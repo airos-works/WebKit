@@ -106,10 +106,10 @@ struct Capabilities {
     std::optional<String> targetAddr;
     std::optional<int> targetPort;
     std::optional<uint64_t> processID;
-#if PLATFORM(GTK) || PLATFORM(WPE)
+#if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(HAIKU)
     std::optional<String> browserBinary;
 #endif
-#if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(COCOA)
+#if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(COCOA) || PLATFORM(HAIKU)
     std::optional<Vector<String>> browserArguments;
 #endif
 #if PLATFORM(GTK) || PLATFORM(WPE)

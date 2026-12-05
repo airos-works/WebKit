@@ -274,6 +274,13 @@ messages -> WebProcess : AuxiliaryProcess WantsAsyncDispatchMessage {
 
     ContentWorldDestroyed(WebKit::ContentWorldIdentifier identifier)
 
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // The session's proxy, secure DNS and Global Privacy Control (#325, #329,
+    // #338) for the media player's own requests: CurlNetworkSettingsHaiku's
+    // JSON, empty for none.
+    SetNetworkSettingsHaiku(String json)
+#endif
+
 #if ENABLE(OFFSCREEN_CANVAS) && ENABLE(GPU_PROCESS)
     CommitOffscreenCanvasPlaceholderFrame(WebCore::PlaceholderRenderingContextIdentifier identifier, struct WebCore::ImageBufferTransferHandle transferHandle, WebCore::PlaceholderFrameIdentifier frame, bool originClean, bool opaque) -> (bool handled)
 #endif

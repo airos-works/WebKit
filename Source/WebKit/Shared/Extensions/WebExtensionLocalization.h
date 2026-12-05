@@ -51,7 +51,7 @@ public:
     RefPtr<JSON::Object> localizationJSON() { return m_localizationJSON; };
 
     RefPtr<JSON::Object> localizedJSONforJSON(RefPtr<JSON::Object>);
-    String localizedStringForKey(const String& key, const Vector<String>& placeholders = { });
+    String localizedStringForKey(const String& key, const Vector<String>& placeholders = { }, bool escapeLessThan = false);
     String localizedStringForString(const String&);
 
 private:

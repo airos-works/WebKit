@@ -1,0 +1,38 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.fontSettings (Summit #394), on the browser's font preferences.
+// https://developer.chrome.com/docs/extensions/reference/api/fontSettings
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIFontSettings {
+
+    [RaisesStringException] void getFont([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void setFont([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void clearFont([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    void getFontList([Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getDefaultFontSize([Optional, JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void setDefaultFontSize([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void clearDefaultFontSize([Optional, JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getDefaultFixedFontSize([Optional, JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void setDefaultFixedFontSize([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void clearDefaultFixedFontSize([Optional, JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getMinimumFontSize([Optional, JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void setMinimumFontSize([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void clearMinimumFontSize([Optional, JSONValue] any details, [Optional, CallbackHandler] function callback);
+
+    [ImplementedAs=genericFamilies] readonly attribute any GenericFamily;
+    [ImplementedAs=levelsOfControl] readonly attribute any LevelOfControl;
+    [ImplementedAs=scriptCodes] readonly attribute any ScriptCode;
+
+    readonly attribute WebExtensionAPIEvent onFontChanged;
+    readonly attribute WebExtensionAPIEvent onDefaultFontSizeChanged;
+    readonly attribute WebExtensionAPIEvent onDefaultFixedFontSizeChanged;
+    readonly attribute WebExtensionAPIEvent onMinimumFontSizeChanged;
+
+};

@@ -135,6 +135,11 @@ ResourceError::ErrorRecoveryMethod ResourceError::errorRecoveryMethod() const
         }
     } else if (m_domain == errorDomainWebKitNetwork)
         isRecoverableError = m_errorCode == errorCodeHTTPSUpgradeRedirectLoop || m_errorCode == errorCodeTimeout;
+    else if (m_domain == String::fromLatin1(g_quark_to_string(G_TLS_ERROR)) && m_errorCode == G_TLS_ERROR_NOT_TLS) {
+        // Summit (as ResourceErrorCurl.cpp): the port answered in plain HTTP,
+        // so there is no HTTPS server to prefer.
+        isRecoverableError = true;
+    }
 
     return isRecoverableError ? ErrorRecoveryMethod::HTTPFallback : ErrorRecoveryMethod::NoRecovery;
 }

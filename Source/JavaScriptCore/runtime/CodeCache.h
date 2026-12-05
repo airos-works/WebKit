@@ -100,8 +100,20 @@ public:
         prune();
 
         iterator findResult = m_map.find(key);
-        if (findResult == m_map.end())
+        if (findResult == m_map.end()) {
+#if USE(SUMMIT)
+            // Summit feeds web content through the disk cache (CachedScriptSourceProviderHaiku).
+            // Keep what it decoded in memory like a freshly generated block: otherwise every
+            // later load of the same script (reloads, same-site navigations, other tabs)
+            // decodes the program and each function it calls again (Speedometer -6 %).
+            UnlinkedCodeBlockType* codeBlock = fetchFromDisk<UnlinkedCodeBlockType>(vm, key);
+            if (codeBlock && Options::useCodeCache())
+                addCache(key, SourceCodeValue(vm, codeBlock, m_age));
+            return codeBlock;
+#else
             return fetchFromDisk<UnlinkedCodeBlockType>(vm, key);
+#endif
+        }
 
         int64_t age = m_age - findResult->value.age;
         if (age > m_capacity) {

@@ -334,64 +334,28 @@ LayoutRange PositionedLayoutConstraints::adjustForPositionArea(const LayoutRange
 
 // MARK: - Resolving margins and alignment (after sizing).
 
-std::optional<LayoutUnit> PositionedLayoutConstraints::remainingSpaceForStaticAlignment(LayoutUnit itemSize) const
+std::optional<LayoutUnit> PositionedLayoutConstraints::staticGridAlignmentOffset(LayoutUnit outerSize) const
 {
-    if (!m_useStaticPosition || m_containingAxis == LogicalBoxAxis::Inline)
+    if (!m_useStaticPosition)
+        return { };
+    CheckedPtr grid = dynamicDowncast<RenderGrid>(m_renderer->parent());
+    if (!grid || grid.get() == m_container.get())
         return { };
 
-    if (CheckedPtr parent = dynamicDowncast<RenderGrid>(m_renderer->parent())) {
-        CheckedRef itemStyle = m_renderer->style();
-        auto itemResolvedAlignSelf = itemStyle->alignSelf().resolve(protect(parent->style()).ptr());
+    // An out-of-flow child's static-position rectangle is the grid's content box,
+    // even when another ancestor establishes the positioning containing block.
+    bool isInline = m_physicalAxis == m_parentWritingMode.inlineAxis();
+    auto alignment = isInline ? m_style->justifySelf().resolve(protect(grid->style()).ptr()) : m_style->alignSelf().resolve(protect(grid->style()).ptr());
+    if (alignment.isNormalStretchOrLegacy() || alignment.position() == ItemPosition::AnchorCenter)
+        return { };
 
-        switch (itemResolvedAlignSelf.position()) {
-        case ItemPosition::Center:
-        case ItemPosition::FlexEnd:
-        case ItemPosition::SelfEnd:
-        case ItemPosition::End: {
-            if (m_container.get() == parent)
-                return { };
+    // Safe alignment of overflowing boxes also depends on the outer containing block.
+    auto space = (isInline ? grid->contentBoxLogicalWidth() : grid->contentBoxLogicalHeight()) - outerSize;
+    if (space < 0_lu && alignment.overflow() == OverflowAlignment::Safe)
+        return { };
 
-            // FIXME: This is probably not the correct set of writing mode checks.
-
-            CheckedRef containingBlockStyle = m_container->style();
-            if (!containingBlockStyle->writingMode().isHorizontal())
-                return { };
-
-            if (!containingBlockStyle->writingMode().isBidiLTR())
-                return { };
-
-            CheckedRef parentStyle = parent->style();
-            if (!parentStyle->writingMode().isHorizontal())
-                return { };
-
-            if (!parentStyle->writingMode().isBidiLTR())
-                return { };
-
-            if (!itemStyle->writingMode().isHorizontal())
-                return { };
-
-            if (!itemStyle->writingMode().isBidiLTR())
-                return { };
-
-            if (itemResolvedAlignSelf.positionType() != ItemPositionType::NonLegacy)
-                return { };
-
-            if (itemResolvedAlignSelf.overflow() != OverflowAlignment::Default)
-                return { };
-
-            auto remainingSpace = parent->contentBoxLogicalHeight() - itemSize;
-#if ASSERT_ENABLED
-            m_isEligibleForStaticRangeAlignment = remainingSpace >= 0_lu;
-#endif
-            if (remainingSpace >= 0_lu)
-                return remainingSpace;
-            return { };
-        }
-        default:
-            return { };
-        }
-    }
-    return { };
+    auto axis = isInline ? LogicalBoxAxis::Inline : LogicalBoxAxis::Block;
+    return StyleSelfAlignmentData::adjustmentFromStartEdge(space, alignment.position(), axis, m_parentWritingMode, m_writingMode);
 }
 
 bool PositionedLayoutConstraints::shouldAlignStaticPositionInInlineAxis() const
@@ -524,8 +488,8 @@ void PositionedLayoutConstraints::resolvePosition(RenderBox::LogicalExtentComput
         else if (hasAutoAfterMargin)
             usedMarginAfter = remainingSpace;
     } else {
-        if (auto staticRemainingSpace = remainingSpaceForStaticAlignment(outerSize))
-            alignmentShift = resolveAlignmentShift(*staticRemainingSpace, outerSize, m_containingWritingMode);
+        if (auto offset = staticGridAlignmentOffset(outerSize))
+            alignmentShift = hasAutoAfterInset ? *offset : remainingSpace - *offset;
         else if (shouldAlignStaticPositionInInlineAxis()) {
             // Both insets were auto (static position) and an explicit justify-self was specified:
             // align the box's margin box within its static-position rectangle.
@@ -641,18 +605,13 @@ ItemPosition PositionedLayoutConstraints::resolveAlignmentValue() const
         // At the static position an explicit justify-self aligns the box within its
         // static-position rectangle, resolving against the parent (the static-position
         // containing block); auto resolves to the parent's justify-items.
-        if (shouldAlignStaticPositionInInlineAxis()) {
-            auto alignmentPosition = m_style->justifySelf().resolve(protect(m_renderer->parentStyle()).get()).position();
-            // https://drafts.csswg.org/css-anchor-position-1/#anchor-center
-            // "If the box is not absolutely positioned, or does not have a default anchor box, this value behaves as center"
-            // captureInsets() only uses the static position when there is no default anchor box.
-            ASSERT(!m_defaultAnchorBox);
-            return alignmentPosition == ItemPosition::AnchorCenter ? ItemPosition::Center : alignmentPosition;
-        }
-#if ASSERT_ENABLED
-        ASSERT(m_isEligibleForStaticRangeAlignment);
-#endif
-        return m_style->alignSelf().resolve(protect(m_renderer->parentStyle()).get()).position();
+        ASSERT(shouldAlignStaticPositionInInlineAxis());
+        auto alignmentPosition = m_style->justifySelf().resolve(protect(m_renderer->parentStyle()).get()).position();
+        // https://drafts.csswg.org/css-anchor-position-1/#anchor-center
+        // "If the box is not absolutely positioned, or does not have a default anchor box, this value behaves as center"
+        // captureInsets() only uses the static position when there is no default anchor box.
+        ASSERT(!m_defaultAnchorBox);
+        return alignmentPosition == ItemPosition::AnchorCenter ? ItemPosition::Center : alignmentPosition;
     }
 
     auto alignmentPosition = [&] {
@@ -708,7 +667,9 @@ bool PositionedLayoutConstraints::needsGridAreaAdjustmentBeforeStaticPositioning
         return false;
 
     auto parentWritingMode = parent->writingMode();
-    if (parentWritingMode.isLogicalLeftInlineStart() && !parentWritingMode.isOrthogonal(m_writingMode))
+    // Inline static distances are measured from the grid area's physical edge.
+    // Preserve that edge when the parent, descendant and grid share an inline axis.
+    if (!parentWritingMode.isOrthogonal(m_writingMode) && (parentWritingMode.isLogicalLeftInlineStart() || !parentWritingMode.isOrthogonal(m_containingWritingMode)))
         return false;
 
     return true;

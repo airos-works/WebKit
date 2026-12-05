@@ -57,7 +57,7 @@ using PlatformThreadHandle = pthread_t;
 using PlatformMutex = pthread_mutex_t;
 using PlatformCondition = pthread_cond_t;
 using ThreadSpecificKey = pthread_key_t;
-#if OS(LINUX)
+#if OS(LINUX) || OS(HAIKU)
 using ThreadIdentifier = pid_t;
 #endif
 #elif OS(WINDOWS)

@@ -1,0 +1,7 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+dictionary HIDDeviceFilter {
+    [EnforceRange] unsigned long vendorId;
+    [EnforceRange] unsigned short productId;
+    [EnforceRange] unsigned short usagePage;
+    [EnforceRange] unsigned short usage;
+};

@@ -35,6 +35,16 @@
 #include "NetworkResourceLoadParameters.h"
 #include "PrivateRelayed.h"
 #include "ServiceWorkerTimingInfo.h"
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+#include "NetworkStreamFilterHaiku.h"
+#include "WebExtensionWebRequestGateResultHaiku.h"
+#include <WebCore/NetworkLoadMetrics.h>
+#include <WebCore/ProcessIdentifier.h>
+namespace WebCore::ContentExtensions {
+class ContentExtensionsBackend;
+struct ModifyHeadersAction;
+}
+#endif
 #include <WebCore/ContentFilterClient.h>
 #include <WebCore/ContentFilterUnblockHandler.h>
 #include <WebCore/ContentSecurityPolicyClient.h>
@@ -162,6 +172,9 @@ public:
     void didFailLoading(const WebCore::ResourceError&) final;
     void didBlockAuthenticationChallenge() final;
     void didReceiveChallenge(const WebCore::AuthenticationChallenge&) final;
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    void decideAuthenticationChallengeHaiku(const WebCore::AuthenticationChallenge&, CompletionHandler<void(std::optional<WebCore::Credential>&&)>&&) final;
+#endif
     bool shouldCaptureExtraNetworkLoadMetrics() const final;
 
 #if HAVE(BROKEN_MULTIPART_RESPONSE_FLOW_CONTROL)
@@ -274,6 +287,42 @@ private:
     void startNetworkLoad(WebCore::ResourceRequest&&, FirstLoad);
     bool shouldFetchWithCompressionDictionary(const WebCore::ResourceRequest&) const;
     void continueStartNetworkLoad(WebCore::ResourceRequest&&, NetworkLoadParameters&&);
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // Blocking webRequest (see WebExtensionWebRequestGateResultHaiku.h).
+    bool shouldConsultWebRequestHaiku(uint8_t phase) const;
+    void consultWebRequestHaiku(uint8_t phase, const WebCore::ResourceRequest&, const WebCore::ResourceResponse*, const WebCore::AuthenticationChallenge*, CompletionHandler<void(WebExtensionWebRequestGateResultHaiku&&)>&&);
+    // Runs the onBeforeRequest and onBeforeSendHeaders decisions for a request
+    // that is about to be served from the cache or the network. proceed receives
+    // the (possibly modified) request. When an extension cancels or redirects,
+    // abandon runs first and the loader fails or restarts through a synthetic
+    // redirect instead; proceed is then never called.
+    void applyBeforeRequestWebRequestHaiku(WebCore::ResourceRequest&&, Function<void(WebCore::ResourceRequest&&)>&& proceed, Function<void()>&& abandon);
+    void applyBeforeSendHeadersWebRequestHaiku(WebCore::ResourceRequest&&, Function<void(WebCore::ResourceRequest&&)>&& proceed, Function<void()>&& abandon);
+    void startWebRequestRedirectHaiku(WebCore::ResourceRequest&&, const URL&);
+    void serveWebRequestSurrogateHaiku(const WebCore::ResourceRequest&, std::pair<String, Vector<uint8_t>>&&);
+    void continueStartRequestHaiku(WebCore::ResourceRequest&&);
+    // NetworkResourceLoaderHaiku.cpp (#366, #371, #372, #383).
+    void fillWebRequestDetailsHaiku(ResourceLoadInfo&) const;
+    void deliverStreamFilterOutputHaiku(const WebCore::FragmentedSharedBuffer&);
+    void streamFiltersDidFinishHaiku();
+    bool shouldApplyDeclarativeNetRequestHaiku() const;
+    // declarativeNetRequest modifyHeaders rules of the extensions (not
+    // Summit's own lists), newest extension first, then by rule priority.
+    Vector<WebCore::ContentExtensions::ModifyHeadersAction> declarativeNetRequestModifyHeadersHaiku(const WebCore::ContentExtensions::ContentExtensionsBackend&, const WebCore::ResourceRequest&) const;
+    void applyDeclarativeNetRequestResponseHeadersHaiku(const WebCore::ContentExtensions::ContentExtensionsBackend&, WebCore::ResourceResponse&) const;
+    void continueBeforeSendHeadersWebRequestHaiku(const WebCore::ContentExtensions::ContentExtensionsBackend*, WebCore::ResourceRequest&&, Function<void(WebCore::ResourceRequest&&)>&& proceed, Function<void()>&& abandon);
+    void applyWebRequestCookieHeaderHaiku(WebCore::ResourceRequest&);
+    void prepareRequestHeadersForWebRequestHaiku(const WebCore::ContentExtensions::ContentExtensionsBackend*, WebCore::ResourceRequest&, bool forListeners);
+    void finishRequestHeadersAfterWebRequestHaiku(WebCore::ResourceRequest&, bool listenersChangedHeaders);
+    void notifyWebRequestOfCacheHitHaiku(const WebCore::ResourceRequest&, const WebCore::ResourceResponse*);
+    void consultWebRequestForCacheHitHaiku(std::unique_ptr<NetworkCache::Entry>&&, WebCore::ResourceRequest&&);
+public:
+    // Firefox's webRequest.filterResponseData (#383); false when the body has
+    // started to reach the page (or the load cannot be filtered).
+    bool attachStreamFilterHaiku(WebCore::ProcessIdentifier, uint64_t filterIdentifier);
+    NetworkStreamFilterChainHaiku* streamFiltersHaiku() const { return m_streamFiltersHaiku.get(); }
+private:
+#endif
     void restartNetworkLoad(WebCore::ResourceRequest&&, CompletionHandler<void(WebCore::ResourceRequest&&)>&&);
     void continueDidReceiveResponse();
     void didReceiveMainResourceResponse(const WebCore::ResourceResponse&);
@@ -394,6 +443,25 @@ private:
     WebCore::ResourceRequest m_requestForCacheEntryValidation;
     std::unique_ptr<NetworkCache::Entry> m_cacheEntryForMaxAgeCapValidation;
     bool m_isWaitingContinueWillSendRequestForCachedRedirect { false };
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    bool m_isApplyingWebRequestResponseHaiku { false };
+    unsigned m_webRequestCredentialAttemptsHaiku { 0 };
+    bool m_webRequestRedirectReportedHaiku { false };
+    bool m_isApplyingDeclarativeNetRequestHaiku { false };
+    std::unique_ptr<NetworkStreamFilterChainHaiku> m_streamFiltersHaiku;
+    std::optional<WebCore::NetworkLoadMetrics> m_streamFilterMetricsHaiku;
+    bool m_streamFilterDeliveredDataHaiku { false };
+    bool m_streamFilterFinishedLoadHaiku { false };
+    // The Cookie header extensions decided on (empty: none) for the next
+    // network request to this URL, instead of the cookie jar's (#366, #372).
+    std::optional<std::pair<URL, String>> m_webRequestCookieHeaderHaiku;
+    // The headers shown to onBeforeSendHeaders that libcurl adds itself.
+    String m_webRequestJarCookieHaiku;
+    String m_webRequestShownCookieHaiku;
+    std::optional<WebCore::ResourceResponse> m_cachedResponseOverrideHaiku;
+    String m_webRequestShownHostHaiku;
+    String m_webRequestShownAcceptEncodingHaiku;
+#endif
     std::unique_ptr<NetworkCache::Entry> m_cacheEntryWaitingForContinueDidReceiveResponse;
     const Ref<NetworkLoadChecker> m_networkLoadChecker;
     bool m_shouldRestartLoad { false };

@@ -27,8 +27,23 @@ Copyright (C) 2010-2024 Apple Inc. All rights reserved.
     SharedPreferencesNeedsConnection
 ]
 messages -> WebPageProxy {
+#if PLATFORM(HAIKU)
+    DidFallBackToSoftwareRenderingHaiku()
+#endif
+#if PLATFORM(HAIKU) || (USE(SUMMIT) && USE(ATSPI))
+    AccessibilityChangedHaiku(uint64_t focusedNode, String announcement, bool assertive, String nodes, bool treeChanged)
+#endif
+#if ENABLE(WEBUSB)
+    UsbRequest(WebCore::FrameIdentifier frameID, String arguments, Vector<uint8_t> bytes) -> (String response, Vector<uint8_t> data)
+#endif
+#if ENABLE(WEB_BLUETOOTH)
+    BluetoothRequest(WebCore::FrameIdentifier frameID, String arguments, Vector<uint8_t> bytes) -> (String response, Vector<uint8_t> data)
+#endif
     # UI messages
     CreateNewPage(struct WebCore::WindowFeatures windowFeatures, struct WebKit::NavigationActionData navigationActionData) -> (std::optional<WebCore::PageIdentifier> newPageID, std::optional<WebKit::WebPageCreationParameters> newPageParameters) Synchronous
+#if ENABLE(CUSTOM_PROTOCOL_HANDLERS)
+    ProtocolHandlerRequested(WebCore::FrameIdentifier frameID, String scheme, IPC::Untrusted<URL> url, bool remove)
+#endif
     ShowPage()
     ClosePage()
     RunJavaScriptAlert(WebCore::FrameIdentifier frameID, struct WebKit::FrameInfoData frameInfo, String message) -> () Synchronous
@@ -348,6 +363,10 @@ messages -> WebPageProxy {
     CheckTextOfParagraph(String text, OptionSet<WebCore::TextCheckingType> checkingTypes, int32_t insertionPoint) -> (Vector<WebCore::TextCheckingResult> results) Synchronous
 #endif
     CheckSpellingOfString(String text) -> (int32_t misspellingLocation, int32_t misspellingLength) Synchronous
+#if PLATFORM(HAIKU)
+    CheckSpellingForLanguageHaiku(String text, String language) -> (int32_t misspellingLocation, int32_t misspellingLength) Synchronous
+    GetSpellingGuessesForLanguageHaiku(String word, String language) -> (Vector<String> guesses) Synchronous
+#endif
     CheckGrammarOfString(String text) -> (Vector<WebCore::GrammarDetail> results, int32_t badGrammarLocation, int32_t badGrammarLength) Synchronous
     SpellingUIIsShowing() -> (bool isShowing) Synchronous
     UpdateSpellingUIWithMisspelledWord(String misspelledWord)
@@ -365,6 +384,10 @@ messages -> WebPageProxy {
 #endif
 #if (PLATFORM(GTK) || PLATFORM(WPE)) && ENABLE(DRAG_SUPPORT)
     StartDrag(WebCore::SelectionData selectionData, OptionSet<WebCore::DragOperation> dragOperationMask, std::optional<WebCore::ShareableBitmapHandle> dragImage, WebCore::IntPoint dragImageHotspot)
+#endif
+
+#if PLATFORM(HAIKU) && ENABLE(DRAG_SUPPORT)
+    StartDragHaiku(WebCore::PasteboardCustomData data, OptionSet<WebCore::DragOperation> operations, std::optional<WebCore::ShareableBitmapHandle> image, WebCore::IntPoint hotspot, String title)
 #endif
 
 #if PLATFORM(IOS_FAMILY) && ENABLE(DRAG_SUPPORT)

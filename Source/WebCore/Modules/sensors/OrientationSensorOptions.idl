@@ -1,0 +1,12 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// https://w3c.github.io/orientation-sensor/#dictdef-orientationsensoroptions
+[
+    Conditional=GENERIC_SENSORS
+] enum OrientationSensorLocalCoordinateSystem { "device", "screen" };
+
+[
+    Conditional=GENERIC_SENSORS
+] dictionary OrientationSensorOptions : SensorOptions {
+    OrientationSensorLocalCoordinateSystem referenceFrame = "device";
+};

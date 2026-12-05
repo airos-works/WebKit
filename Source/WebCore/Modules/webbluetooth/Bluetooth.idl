@@ -1,0 +1,11 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+[Conditional=WEB_BLUETOOTH, Exposed=Window, SecureContext, ActiveDOMObject]
+interface Bluetooth : EventTarget {
+    Promise<boolean> getAvailability();
+    attribute EventHandler onavailabilitychanged;
+    attribute EventHandler ongattserverdisconnected;
+    attribute EventHandler oncharacteristicvaluechanged;
+    [SameObject] readonly attribute BluetoothDevice? referringDevice;
+    Promise<sequence<BluetoothDevice>> getDevices();
+    Promise<BluetoothDevice> requestDevice(optional RequestDeviceOptions options = {});
+};

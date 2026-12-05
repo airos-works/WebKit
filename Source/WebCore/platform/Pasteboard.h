@@ -54,6 +54,10 @@ OBJC_CLASS NSArray;
 #include "SelectionData.h"
 #endif
 
+#if PLATFORM(HAIKU)
+#include "ShareableBitmap.h"
+#endif
+
 #if PLATFORM(WIN)
 #include "COMPtr.h"
 #include "ShareableBitmap.h"
@@ -133,7 +137,7 @@ struct PasteboardImage {
     String dataInHTMLFormat;
     String resourceUTI;
 #endif
-#if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+#if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN) || PLATFORM(HAIKU)
     RefPtr<ShareableBitmap> bitmap;
 #endif
 #if !PLATFORM(WIN)
@@ -271,7 +275,13 @@ public:
     WEBCORE_EXPORT virtual void setDragImage(DragImage&&, const IntPoint& hotSpot);
 #endif
 
-#if PLATFORM(WIN)
+#if PLATFORM(HAIKU)
+    // A drag has its own contents; it never reads or changes the clipboard.
+    Pasteboard(std::unique_ptr<PasteboardContext>&&, Vector<String>&& dragFileNames, const PasteboardCustomData& = { });
+    const PasteboardCustomData& dragDataHaiku() const { return m_dragData; }
+#endif
+
+#if PLATFORM(WIN) || PLATFORM(HAIKU)
     RefPtr<DocumentFragment> documentFragment(LocalFrame&, const SimpleRange&, bool allowPlainText, bool& chosePlainText); // FIXME: Layering violation.
     void writeSelection(const std::optional<SimpleRange>&, bool canSmartCopyOrDelete, LocalFrame&, ShouldSerializeSelectedTextForDataTransfer = DefaultSelectedTextType); // FIXME: Layering violation.
 #endif
@@ -394,6 +404,12 @@ private:
     Vector<String> m_promisedFilePaths;
 #endif
     Vector<String> m_promisedFileMIMETypes;
+
+#if PLATFORM(HAIKU)
+    bool m_forDragAndDrop { false };
+    Vector<String> m_dragFileNames;
+    PasteboardCustomData m_dragData;
+#endif
 
 #if PLATFORM(WIN)
     HWND m_owner;

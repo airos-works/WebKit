@@ -26,6 +26,9 @@
 #pragma once
 
 #include "WebPageProxyIdentifier.h"
+#if USE(SUMMIT_COOKIE_CHANGES)
+#include <WebCore/CookieChange.h>
+#endif
 #include <WebCore/CookieChangeObserver.h>
 #include <WebCore/CookieStorageSession.h>
 #include <WebCore/FrameIdentifier.h>
@@ -128,6 +131,10 @@ public:
     void setCookieStorage(GRefPtr<SoupCookieJar>&&);
     void setCookieAcceptPolicy(WebCore::HTTPCookieAcceptPolicy);
     void setCookieObserverHandler(Function<void ()>&&);
+#if USE(SUMMIT_COOKIE_CHANGES)
+    // Each change of the jar, with its cookie and cause.
+    void setCookieChangesHandler(Function<void(Vector<WebCore::CookieChange>&&)>&&);
+#endif
     void getCredentialFromPersistentStorage(const WebCore::ProtectionSpace&, GCancellable*, Function<void (WebCore::Credential&&)>&& completionHandler);
     void saveCredentialToPersistentStorage(const WebCore::ProtectionSpace&, const WebCore::Credential&);
     void replaceCookies(const Vector<WebCore::Cookie>&);
@@ -137,6 +144,7 @@ public:
 
     WebCore::CookieJarDB& cookieDatabase() const;
     void setCookieDatabase(UniqueRef<WebCore::CookieJarDB>&&);
+    void setCookieChangeHandler(RefPtr<WebCore::CookieJarDB::ChangeHandler>&&);
     void setCookiesFromHTTPResponse(const URL& firstParty, const URL&, const String&) const;
     void setCookieAcceptPolicy(WebCore::CookieAcceptPolicy) const;
     void setProxySettings(const WebCore::CurlProxySettings&);
@@ -266,12 +274,24 @@ private:
 
 #if USE(SOUP)
     static void cookiesDidChange(NetworkStorageSession*, SoupCookie* oldCookie, SoupCookie* newCookie, SoupCookieJar*);
+    void deleteCookieExplicitlySummit(SoupCookieJar*, SoupCookie*) const;
 
     WebCore::HTTPCookieAcceptPolicy m_cookieAcceptPolicy;
     GRefPtr<SoupCookieJar> m_cookieStorage;
     Function<void ()> m_cookieObserverHandler;
+#if USE(SUMMIT_COOKIE_CHANGES)
+    Function<void(Vector<WebCore::CookieChange>&&)> m_cookieChangesHandler;
+    mutable bool m_deletingCookieExplicitlySummit { false };
+#endif
 #elif USE(CURL)
+    // The jar has one change handler: it serves both the cookie observer
+    // (setCookieChangeHandler) and the cookieStore change listeners.
+    void updateCookieDatabaseChangeHandler();
+    void cookieDatabaseDidChange(Vector<WebCore::CookieChange>&&);
+
     mutable UniqueRef<WebCore::CookieJarDB> m_cookieDatabase;
+    RefPtr<WebCore::CookieJarDB::ChangeHandler> m_cookieChangeHandler;
+    RefPtr<WebCore::CookieJarDB::ChangeHandler> m_cookieDatabaseChangeHandler;
 #endif
 
 #if HAVE(COOKIE_CHANGE_LISTENER_API)

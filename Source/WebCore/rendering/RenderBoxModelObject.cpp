@@ -91,6 +91,11 @@
 #include <wtf/RuntimeApplicationChecks.h>
 #endif
 
+#if USE(SUMMIT)
+#include <cstdlib>
+#include <cstring>
+#endif
+
 namespace WebCore {
 
 using namespace HTMLNames;
@@ -371,7 +376,23 @@ DecodingMode RenderBoxModelObject::decodingModeForImageDraw(const Image& image, 
             return DecodingMode::Synchronous;
 
         // First tile paint.
+#if USE(SUMMIT)
+        // Any paint, not only a layer's first one: an element that has never
+        // painted a picture has none to flicker with, so its first one is
+        // decoded on the decoder's thread, as pictures being loaded show up
+        // when they are ready. A picture that loads or lazy-loads while it
+        // is in view was otherwise decoded in the paint on the main thread
+        // (github.com: 2000-pixel WebP and PNG pictures, 14-44 ms each,
+        // while the page scrolls). SUMMIT_FIRST_IMAGE_ASYNC=0 restores the
+        // first-tile-paint rule.
+        static const bool firstImageAsync = [] {
+            const char* value = std::getenv("SUMMIT_FIRST_IMAGE_ASYNC");
+            return !value || std::strcmp(value, "0");
+        }();
+        if (firstImageAsync || paintInfo.paintBehavior.contains(PaintBehavior::DefaultAsynchronousImageDecode)) {
+#else
         if (paintInfo.paintBehavior.contains(PaintBehavior::DefaultAsynchronousImageDecode)) {
+#endif
             // No image has been painted in this element yet and it should not flicker with previous painting.
             auto observer = bitmapImage->imageObserver();
             bool mayOverlapOtherClients = observer && observer->numberOfClients() > 1 && bitmapImage->currentFrameDecodingOptions().decodingMode() == DecodingMode::Asynchronous;
@@ -411,7 +432,18 @@ DecodingMode RenderBoxModelObject::decodingModeForImageDraw(const Image& image, 
     }
 
     // Large image case.
-    if (!(bitmapImage->isLargeForDecoding() && settings().largeImageAsyncDecodingEnabled()))
+#if USE(SUMMIT)
+    // Any picture bigger than a small icon (32 KB decoded, about 90x90): an
+    // element's first image is then decoded on the decoder's thread rather
+    // than in the paint on the main thread. A news front page decodes dozens
+    // of AVIF and WebP thumbnails (The Guardian: about 100 ms of the main
+    // thread in dav1d while it loads). Pictures an element already shows
+    // are still decoded in place (defaultDecodingMode()), so none flickers.
+    bool decodesAsLarge = bitmapImage->isLargeForDecoding() || bitmapImage->size().area() * sizeof(uint32_t) > 32 * KB;
+#else
+    bool decodesAsLarge = bitmapImage->isLargeForDecoding();
+#endif
+    if (!(decodesAsLarge && settings().largeImageAsyncDecodingEnabled()))
         return DecodingMode::Synchronous;
 
     // Choose a decodingMode such that the image does not flicker.

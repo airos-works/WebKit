@@ -1,0 +1,7 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+[Conditional=WEBUSB, Exposed=Window, SecureContext]
+interface USBInTransferResult {
+    [Custom] constructor(USBTransferStatus status, optional DataView? data = null);
+    [CachedAttribute] readonly attribute DataView? data;
+    readonly attribute USBTransferStatus status;
+  };

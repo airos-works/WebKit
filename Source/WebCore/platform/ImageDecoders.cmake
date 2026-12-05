@@ -40,6 +40,20 @@ list(APPEND WebCore_LIBRARIES
     WebP::demux
 )
 
+if (USE_JPEGXR)
+    list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
+        "${WEBCORE_DIR}/platform/image-decoders/jpegxr" ${JPEGXR_INCLUDE_DIRS})
+    list(APPEND WebCore_SOURCES platform/image-decoders/jpegxr/JPEGXRCodec.cpp
+        platform/image-decoders/jpegxr/JPEGXRImageDecoder.cpp)
+    list(APPEND WebCore_LIBRARIES ${JPEGXR_LINK_LIBRARIES})
+endif ()
+
+if (USE_HEIF)
+    list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES "${WEBCORE_DIR}/platform/image-decoders/heif")
+    list(APPEND WebCore_SOURCES platform/image-decoders/heif/HEIFImageDecoder.cpp)
+    list(APPEND WebCore_LIBRARIES PkgConfig::HEIF)
+endif ()
+
 if (USE_JPEGXL)
     list(APPEND WebCore_LIBRARIES JPEGXL::jxl)
 endif ()

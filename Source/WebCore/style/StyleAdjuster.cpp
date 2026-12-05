@@ -639,22 +639,6 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
         if (display.isInternalTableBox() && display != DisplayType::TableCell)
             style.setWritingMode(m_parentStyle.writingMode().computedWritingMode());
 
-        // FIXME: Adjust this once CSSWG clarifies exactly how the initial value should compute on other display types.
-        // For now, this gives mostly backwards-compatible behavior.
-        auto adjustGridAutoFlow = [&](GridAutoFlow::Direction direction) {
-            if (auto gridAutoFlow = style.gridAutoFlow(); gridAutoFlow.direction() == GridAutoFlow::Direction::Normal) {
-                gridAutoFlow.setDirection(direction);
-                style.setGridAutoFlow(gridAutoFlow);
-            }
-        };
-        if (display.isGridBox())
-            adjustGridAutoFlow(GridAutoFlow::Direction::Row);
-        else if (display.isGridLanesBox()) {
-            auto direction = (!style.gridTemplateRows().isNone() && style.gridTemplateColumns().isNone())
-                ? GridAutoFlow::Direction::Column : GridAutoFlow::Direction::Row;
-            adjustGridAutoFlow(direction);
-        }
-
         if (display.isDeprecatedFlexibleBox()) {
             // FIXME: Since we don't support block-flow on flexible boxes yet, disallow setting
             // of block-flow to anything other than StyleWritingMode::HorizontalTb.
@@ -1188,6 +1172,16 @@ void Adjuster::adjustThemeStyle(Style::ComputedStyle& style, const Style::Comput
     auto isOldMinHeightAuto = style.minHeight().isAuto();
 
     RenderTheme::singleton().adjustStyle(style, parentStyle, m_element.get());
+
+    // Flex and grid layout need the automatic axes to resolve stretching. The
+    // theme supplies the natural dimensions during intrinsic size calculation.
+    if ((style.usedAppearance() == StyleAppearance::Checkbox || style.usedAppearance() == StyleAppearance::Radio)
+        && m_parentBoxStyle.display().isFlexibleOrGridFormattingContextBox() && !style.hasOutOfFlowPosition()) {
+        if (isOldWidthAuto)
+            style.setWidth(CSS::Keyword::Auto { });
+        if (isOldHeightAuto)
+            style.setHeight(CSS::Keyword::Auto { });
+    }
 
     if (style.usedAppearance() == StyleAppearance::None || style.usedAppearance() == StyleAppearance::Base)
         return;

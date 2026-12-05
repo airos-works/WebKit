@@ -235,6 +235,15 @@ private:
 
     void runOpenPanel(WebCore::LocalFrame&, WebCore::FileChooser&) final;
     void transcodeChosenFiles(Vector<String>&&, String&& destinationUTI, String&& destinationExtension, CompletionHandler<void(Vector<String>&&)>&&) final;
+#if ENABLE(CUSTOM_PROTOCOL_HANDLERS)
+    void protocolHandlerRequested(WebCore::LocalFrame&, const String&, const URL&, bool) final;
+#endif
+#if ENABLE(WEBUSB)
+    void usbRequest(WebCore::LocalFrame&, const String&, Vector<uint8_t>&&, CompletionHandler<void(String&&, Vector<uint8_t>&&)>&&) final;
+#endif
+#if ENABLE(WEB_BLUETOOTH)
+    void bluetoothRequest(WebCore::LocalFrame&, const String&, Vector<uint8_t>&&, CompletionHandler<void(String&&, Vector<uint8_t>&&)>&&) final;
+#endif
     void showShareSheet(WebCore::ShareDataWithParsedURL&&, WTF::CompletionHandler<void(bool)>&&) final;
     void showContactPicker(WebCore::ContactsRequestData&&, WTF::CompletionHandler<void(std::optional<Vector<WebCore::ContactInfo>>&&)>&&) final;
 
@@ -266,6 +275,9 @@ private:
     bool scheduleRenderingUpdate() final;
     void renderingUpdateFramesPerSecondChanged() final;
     void syncLocalFrameInfoToRemote() final;
+#if PLATFORM(HAIKU)
+    std::optional<std::pair<MonotonicTime, Seconds>> compositorFrameGridHaiku() const final;
+#endif
     unsigned remoteImagesCountForTesting() const final;
     void registerBlobPathForTesting(const String& path, CompletionHandler<void()>&&) final;
 
@@ -280,7 +292,7 @@ private:
     void AXFinishFrameLoad() final { }
 #endif
 
-#if PLATFORM(PLAYSTATION)
+#if PLATFORM(PLAYSTATION) || PLATFORM(HAIKU) || (USE(SUMMIT) && USE(ATSPI))
     void postAccessibilityNotification(WebCore::AccessibilityObject&, WebCore::AXNotification) final;
     void postAccessibilityNodeTextChangeNotification(WebCore::AccessibilityObject*, WebCore::AXTextChange, unsigned, const String&) final;
     void postAccessibilityFrameLoadingEventNotification(WebCore::AccessibilityObject*, WebCore::AXLoadingEvent) final;

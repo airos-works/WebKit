@@ -28,6 +28,10 @@
 #include "config.h"
 #include "MenuListAdwaita.h"
 
+#if PLATFORM(HAIKU) && USE(SKIA)
+#include "ControlLookHaiku.h"
+#endif
+
 #include "ButtonControlAdwaita.h"
 #include "GraphicsContextStateSaver.h"
 
@@ -43,6 +47,11 @@ MenuListAdwaita::MenuListAdwaita(ControlPart& part, ControlFactoryAdwaita& contr
 
 void MenuListAdwaita::draw(GraphicsContext& graphicsContext, const FloatRoundedRect& borderRect, float deviceScaleFactor, const ControlStyle& style)
 {
+#if PLATFORM(HAIKU) && USE(SKIA)
+    // As Haiku applications draw a menu field, its arrow included (#114).
+    if (paintControlLookHaiku(graphicsContext, ControlLookPartHaiku::MenuList, borderRect.rect(), deviceScaleFactor, style))
+        return;
+#endif
     GraphicsContextStateSaver stateSaver(graphicsContext);
 
     ButtonControlAdwaita::drawButton(graphicsContext, borderRect, deviceScaleFactor, style);

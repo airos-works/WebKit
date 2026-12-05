@@ -49,6 +49,11 @@ class PiPSupport extends MediaControllerSupport
     buttonWasPressed(control)
     {
         const media = this.mediaController.media;
+        if (this._browserShowsPictureInPicture()) {
+            media.dispatchEvent(new Event("summitpictureinpicturetoggle", { composed: true }));
+            return;
+        }
+
         if (!document.pictureInPictureEnabled) {
             media.webkitSetPresentationMode(media.webkitPresentationMode === PiPMode ? InlineMode : PiPMode);
             return;
@@ -62,6 +67,11 @@ class PiPSupport extends MediaControllerSupport
 
     syncControl()
     {
+        if (this._browserShowsPictureInPicture()) {
+            this.control.enabled = !this.mediaController.isAudio && !this.mediaController.media.hasAttribute("disablepictureinpicture");
+            return;
+        }
+
         if (!this.mediaController.layoutTraits?.supportsPiP()) {
             this.control.enabled = false;
             return;
@@ -72,6 +82,20 @@ class PiPSupport extends MediaControllerSupport
             this.control.enabled = !this.mediaController.isAudio && media.webkitSupportsPresentationMode(PiPMode) && !media.webkitCurrentPlaybackTargetIsWireless;
         else
             this.control.enabled = false;
+    }
+
+    // Private
+
+    // A browser can play videos in a window of its own through a script in
+    // the page, which these controls cannot call from their isolated world.
+    // Summit's (Haiku) cancels this event on the video to say that it does,
+    // and enters or leaves Picture in Picture on the toggle event.
+    _browserShowsPictureInPicture()
+    {
+        const media = this.mediaController.media;
+        if (!(media instanceof HTMLVideoElement))
+            return false;
+        return !media.dispatchEvent(new Event("summitpictureinpicturequery", { cancelable: true, composed: true }));
     }
 
 }

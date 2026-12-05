@@ -27,6 +27,7 @@
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 
+#include "JSWebExtensionString.h"
 #include "Protected.h"
 #include "WebExtensionMessage.h"
 #include <JavaScriptCore/APICast.h>
@@ -82,6 +83,12 @@ public:
     JSValueRef call(JSValueRef argument);
     JSValueRef call(JSValueRef argumentOne, JSValueRef argumentTwo);
     JSValueRef call(JSValueRef argumentOne, JSValueRef argumentTwo, JSValueRef argumentThree);
+#if USE(SUMMIT_EXTENSIONS)
+    // A promise's (the call had no callback): it settles with one value.
+    // devtools.inspectedWindow.eval answers a callback with two arguments,
+    // its promise with them in an array, as Chrome and Firefox do.
+    bool settlesPromise() const { return m_rejectFunction; }
+#endif
 
 private:
     WebExtensionCallbackHandler(JSContextRef, JSObjectRef resolveFunction, JSObjectRef rejectFunction);
@@ -118,10 +125,12 @@ enum class ValuePolicy : bool {
 RefPtr<WebFrame> toWebFrame(JSContextRef);
 RefPtr<WebPage> toWebPage(JSContextRef);
 
-inline RefPtr<OpaqueJSString> toJSString(const String& string)
-{
-    return createJSString(string);
-}
+#if USE(SUMMIT_EXTENSIONS)
+class WebExtensionAPIObject;
+// WebExtensionBackgroundActivityHaiku.cpp: tells the UI process, at most every
+// few seconds, that the extension is busy (its background's unload timer).
+void noteWebExtensionAPICallHaiku(WebExtensionAPIObject&);
+#endif
 
 inline JSValueRef toJSValueRefOrJSNull(JSContextRef context, JSValueRef value)
 {
@@ -193,8 +202,6 @@ RefPtr<WebExtensionCallbackHandler> toJSCallbackHandler(JSContextRef, JSValueRef
 
 String toString(JSContextRef, JSValueRef, NullStringPolicy = NullStringPolicy::NullAndUndefinedAsNullString);
 
-String toString(JSStringRef);
-
 JSObjectRef toJSError(JSContextRef, const String&);
 
 JSValueRef deserializeJSONString(JSContextRef, const String& jsonString);
@@ -228,6 +235,10 @@ JSValueRef toWindowObject(JSContextRef, WebFrame&);
 JSValueRef toWindowObject(JSContextRef, WebPage&);
 
 RefPtr<JSON::Value> fromJSValue(JSContextRef, JSValueRef, NullValuePolicy = NullValuePolicy::NotAllowed, ValuePolicy = ValuePolicy::Recursive);
+
+/// Returns `browser[name]` (or `chrome[name]`) of the context's global object, for API
+/// functions that were called without their namespace object as `this`.
+JSObjectRef unboundExtensionNamespaceMember(JSContextRef, ASCIILiteral name);
 RefPtr<JSON::Value> toJSONValue(JSContextRef, JSValueRef, NullValuePolicy = NullValuePolicy::NotAllowed, ValuePolicy = ValuePolicy::Recursive);
 inline JSValueRef toJSValueRefOrJSNull(JSContextRef context, RefPtr<JSON::Object> value)
 {

@@ -588,6 +588,10 @@ void ViewPlatform::handleGesture(WPEEvent* event)
                 return;
 #endif
 
+            // The touch event's time, not 0: kinetic scrolling (ScrollAnimationKinetic)
+            // measures the gesture's speed from the times of its scroll events, and
+            // all at 0 gave a flick no speed, so the page stopped when the finger
+            // lifted instead of gliding on as in Chrome and Firefox.
             GRefPtr<WPEEvent> simulatedScrollEvent = adoptGRef(wpe_event_scroll_new(
                 m_wpeView.get(), WPE_INPUT_SOURCE_TOUCHSCREEN, wpe_event_get_time(event), static_cast<WPEModifiers>(0), dx, dy, TRUE, FALSE, x, y
             ));

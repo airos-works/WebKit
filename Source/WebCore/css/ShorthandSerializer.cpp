@@ -219,14 +219,35 @@ bool ShorthandSerializer::subsequentLonghandsHaveInitialValues(unsigned startInd
     return true;
 }
 
+static bool NODELETE gridTemplateListIsNone(const CSSValue&);
+
+static RefPtr<CSSValue> gridTemplateShorthandLonghandValue(const Style::Extractor& properties, CSSPropertyID longhand)
+{
+    // The resolved value of grid-template-rows and grid-template-columns is the used track list
+    // of a grid container, but that special case belongs to the longhands only
+    // (https://drafts.csswg.org/css-grid-2/#resolved-track-list-standalone). The grid-template
+    // shorthand serializes the computed track list, so `[a] auto [b] auto [c]` stays as it was
+    // specified instead of becoming `[a] 50px [b] 50px [c] 50px`, and implicit tracks don't add
+    // rows to the area strings. An axis without explicit tracks (`none`) shows the sizes of its
+    // implicit tracks, as the longhand does. This matches Blink's ValuesForGridTemplateShorthand.
+    using PropertyValueType = Style::ExtractorState::PropertyValueType;
+    if (longhand == CSSPropertyID::GridTemplateAreas)
+        return properties.propertyValue(longhand);
+    auto computedValue = properties.propertyValue(longhand, Style::Extractor::UpdateLayout::Yes, PropertyValueType::Computed);
+    if (!computedValue || !gridTemplateListIsNone(*computedValue))
+        return computedValue;
+    return properties.propertyValue(longhand);
+}
+
 bool ShorthandSerializer::commonSerializationChecks(const Style::Extractor& properties)
 {
     ASSERT(length() && length() <= maxShorthandLength);
 
     ASSERT(m_shorthand.id() != CSSPropertyID::All);
 
+    bool isGridTemplate = m_shorthand.id() == CSSPropertyID::GridTemplate;
     for (unsigned i = 0; i < length(); ++i) {
-        auto longhandValue = properties.propertyValue(longhandProperty(i));
+        auto longhandValue = isGridTemplate ? gridTemplateShorthandLonghandValue(properties, longhandProperty(i)) : properties.propertyValue(longhandProperty(i));
         if (!longhandValue) {
             m_result = emptyString();
             return true;

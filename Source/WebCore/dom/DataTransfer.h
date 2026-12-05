@@ -84,6 +84,8 @@ public:
     NODELETE bool canReadData() const;
     NODELETE bool canWriteData() const;
 
+    bool usesCustomPasteboardData() const;
+
     bool hasFileOfType(const String&);
     bool hasStringOfType(Document&, const String&);
 

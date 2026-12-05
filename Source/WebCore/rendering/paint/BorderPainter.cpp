@@ -194,27 +194,53 @@ std::optional<Path> BorderPainter::pathForBorderArea(const LayoutRect& rect, con
     return borderShape.pathForBorderArea(deviceScaleFactor);
 }
 
-NODELETE static LayoutRect calculateSideRect(const LayoutRect& outerBorderRect, const BorderEdges& edges, BoxSide side)
+// The rect of one border side, for painting. A side whose width is whole device pixels at a
+// fractional scale sits on the snapped outer edge and is that many device pixels thick, so both
+// of its edges are device pixels: snapping the edges of the unsnapped rect one by one could round
+// a one device pixel border to nothing, as its width is not a whole number of layout units there
+// (1px at 175% is 36/64 = 0.5625 layout px, 0.984 device px, so an edge within 0.016 px of a half
+// pixel lost the whole side). Other sides are the unsnapped rect, as before.
+static LayoutRect calculateSideRect(const LayoutRect& outerBorderRect, float width, BoxSide side, float deviceScaleFactor)
 {
-    auto sideRect = outerBorderRect;
-    float width = edges.at(side).widthForPainting();
+    auto wholeWidth = BorderShapePainter::wholeDevicePixelWidth(width, deviceScaleFactor);
+    if (!wholeWidth) {
+        auto sideRect = outerBorderRect;
+        switch (side) {
+        case BoxSide::Top:
+            sideRect.setHeight(width);
+            break;
+        case BoxSide::Right:
+            sideRect.shiftXEdgeTo(sideRect.maxX() - width);
+            break;
+        case BoxSide::Bottom:
+            sideRect.shiftYEdgeTo(sideRect.maxY() - width);
+            break;
+        case BoxSide::Left:
+            sideRect.setWidth(width);
+            break;
+        }
+        return sideRect;
+    }
+
+    auto sideRect = snapRectToDevicePixels(outerBorderRect, deviceScaleFactor);
+    float thickness = std::min(*wholeWidth, (side == BoxSide::Top || side == BoxSide::Bottom) ? sideRect.height() : sideRect.width());
 
     switch (side) {
     case BoxSide::Top:
-        sideRect.setHeight(width);
+        sideRect.setHeight(thickness);
         break;
     case BoxSide::Right:
-        sideRect.shiftXEdgeTo(sideRect.maxX() - width);
+        sideRect.shiftXEdgeTo(sideRect.maxX() - thickness);
         break;
     case BoxSide::Bottom:
-        sideRect.shiftYEdgeTo(sideRect.maxY() - width);
+        sideRect.shiftYEdgeTo(sideRect.maxY() - thickness);
         break;
     case BoxSide::Left:
-        sideRect.setWidth(width);
+        sideRect.setWidth(thickness);
         break;
     }
 
-    return sideRect;
+    return LayoutRect(sideRect);
 }
 
 static LayoutSize sizeForDevicePixel(const GraphicsContext& context, float devicePixelRatio)
@@ -493,7 +519,7 @@ void BorderPainter::paintSides(const BorderShapePainter& borderShape, const Side
             Path path;
             for (auto side : allBoxSides) {
                 if (sides.edges.at(side).shouldRender())
-                    path.addRect(snapRectToDevicePixels(calculateSideRect(outerBorderRect, sides.edges, side), deviceScaleFactor));
+                    path.addRect(snapRectToDevicePixels(calculateSideRect(outerBorderRect, sides.edges.at(side).widthForPainting(), side, deviceScaleFactor), deviceScaleFactor));
             }
 
             graphicsContext.setFillRule(WindRule::NonZero);
@@ -725,11 +751,10 @@ static bool joinRequiresMitre(BoxSide side, BoxSide adjacentSide, const BorderEd
 
 void BorderPainter::paintBorderSides(const BorderShapePainter& borderShape, const Sides& sides, BoxSideSet edgeSet, bool antialias, const Color* overrideColor) const
 {
+    float deviceScaleFactor = document().deviceScaleFactor();
     Path roundedPath;
-    if (!sides.outerEdgeIsRectangular) {
-        float deviceScaleFactor = document().deviceScaleFactor();
+    if (!sides.outerEdgeIsRectangular)
         roundedPath = borderShape.pathForOuterShape(deviceScaleFactor);
-    }
 
     auto innerEdgeRadii = borderShape.innerEdgeRadii();
 
@@ -743,28 +768,24 @@ void BorderPainter::paintBorderSides(const BorderShapePainter& borderShape, cons
         if (!edge.shouldRender() || !edgeSet.contains(side))
             return;
 
-        LayoutRect sideRect = borderShape.borderRect();
+        auto sideRect = calculateSideRect(borderShape.borderRect(), borderShape.borderWidths().at(side).toFloat(), side, deviceScaleFactor);
         LayoutSize firstRadius;
         LayoutSize secondRadius;
 
         switch (side) {
         case BoxSide::Top:
-            sideRect.setHeight(borderShape.borderWidths().top());
             firstRadius = innerEdgeRadii.topLeft();
             secondRadius = innerEdgeRadii.topRight();
             break;
         case BoxSide::Right:
-            sideRect.shiftXEdgeTo(sideRect.maxX() - borderShape.borderWidths().right());
             firstRadius = innerEdgeRadii.bottomRight();
             secondRadius = innerEdgeRadii.topRight();
             break;
         case BoxSide::Bottom:
-            sideRect.shiftYEdgeTo(sideRect.maxY() - borderShape.borderWidths().bottom());
             firstRadius = innerEdgeRadii.bottomLeft();
             secondRadius = innerEdgeRadii.bottomRight();
             break;
         case BoxSide::Left:
-            sideRect.setWidth(borderShape.borderWidths().left());
             firstRadius = innerEdgeRadii.bottomLeft();
             secondRadius = innerEdgeRadii.topLeft();
             break;

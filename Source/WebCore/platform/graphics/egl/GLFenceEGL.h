@@ -28,6 +28,10 @@ typedef void* EGLSync;
 
 namespace WebCore {
 
+#if USE(SUMMIT)
+class GLContextState;
+#endif
+
 class GLFenceEGL final : public GLFence {
 public:
     static std::unique_ptr<GLFence> create(const GLDisplay&);
@@ -46,6 +50,9 @@ private:
 #endif
 
     ThreadSafeWeakPtr<GLDisplay> m_display;
+#if USE(SUMMIT)
+    RefPtr<GLContextState> m_contextState;
+#endif
     EGLSync m_sync { nullptr };
 #if OS(UNIX)
     bool m_isExportable { false };

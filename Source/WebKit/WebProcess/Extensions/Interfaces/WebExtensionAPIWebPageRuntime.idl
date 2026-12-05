@@ -32,6 +32,9 @@
     [NeedsScriptContext, ImplementedAs=messageSerialization] readonly attribute any MessageSerialization;
 
     [RaisesStringException, NeedsPage, NeedsFrame, NeedsScriptContext, ProcessArgumentsLeftToRight] void sendMessage(DOMString extensionId, [ValuesAllowed] any message, [Optional, JSONValue] any options, [Optional, CallbackHandler] function callback);
+    // Chrome's, for sendMessage callbacks.
+    [Platform=SUMMIT] readonly attribute any lastError;
+
     [RaisesStringException, NeedsPage, NeedsFrame, NeedsScriptContext] WebExtensionAPIPort connect(DOMString extensionId, [Optional, JSONValue] any options);
 
 };

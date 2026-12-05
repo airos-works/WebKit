@@ -58,6 +58,24 @@ void webkitWebViewMaximizeWindow(WebKitWebView*, CompletionHandler<void()>&& com
     completionHandler();
 }
 
+#if ENABLE(WPE_PLATFORM) && USE(SUMMIT)
+// WebDriver's Minimize Window and Restore (Summit for Android, as air/OS's
+// windows): the page is hidden while its window is minimized, so
+// document.hidden and visibilitychange follow, as tests expect.
+void webkitWebViewMinimizeWindow(WebKitWebView* webView, CompletionHandler<void()>&& completionHandler)
+{
+    if (auto* view = webkit_web_view_get_wpe_view(webView))
+        wpe_view_set_visible(view, FALSE);
+    completionHandler();
+}
+
+void webkitWebViewRestoreWindow(WebKitWebView* webView, CompletionHandler<void()>&& completionHandler)
+{
+    if (auto* view = webkit_web_view_get_wpe_view(webView))
+        wpe_view_set_visible(view, TRUE);
+    completionHandler();
+}
+#else
 void webkitWebViewMinimizeWindow(WebKitWebView*, CompletionHandler<void()>&& completionHandler)
 {
     completionHandler();
@@ -67,6 +85,7 @@ void webkitWebViewRestoreWindow(WebKitWebView*, CompletionHandler<void()>&& comp
 {
     completionHandler();
 }
+#endif
 
 #if USE(LIBWPE)
 /**

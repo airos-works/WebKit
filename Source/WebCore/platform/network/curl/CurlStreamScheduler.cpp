@@ -25,6 +25,9 @@
 
 #include "config.h"
 #include "CurlStreamScheduler.h"
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+#include "CurlNetworkSettingsHaiku.h"
+#endif
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
 
@@ -44,7 +47,7 @@ CurlStreamScheduler::~CurlStreamScheduler()
     ASSERT(isMainThread());
 }
 
-CurlStreamID CurlStreamScheduler::createStream(const URL& url, CurlStream::Client& client, CurlStream::ServerTrustEvaluation serverTrustEvaluation, CurlStream::LocalhostAlias localhostAlias)
+CurlStreamID CurlStreamScheduler::createStream(const URL& url, CurlStream::Client& client, CurlStream::ServerTrustEvaluation serverTrustEvaluation, CurlStream::LocalhostAlias localhostAlias, CurlStream::NetworkHaiku&& network)
 {
     ASSERT(isMainThread());
 
@@ -55,8 +58,11 @@ CurlStreamID CurlStreamScheduler::createStream(const URL& url, CurlStream::Clien
     auto streamID = m_currentStreamID;
     m_clientList.add(streamID, &client);
 
-    callOnWorkerThread([this, streamID, url = url.isolatedCopy(), serverTrustEvaluation, localhostAlias]() mutable {
-        m_streamList.add(streamID, CurlStream::create(*this, streamID, WTF::move(url), serverTrustEvaluation, localhostAlias));
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    network.partition = network.partition.isolatedCopy();
+#endif
+    callOnWorkerThread([this, streamID, url = url.isolatedCopy(), serverTrustEvaluation, localhostAlias, network = WTF::move(network)]() mutable {
+        m_streamList.add(streamID, CurlStream::create(*this, streamID, WTF::move(url), serverTrustEvaluation, localhostAlias, WTF::move(network)));
     });
 
     return streamID;

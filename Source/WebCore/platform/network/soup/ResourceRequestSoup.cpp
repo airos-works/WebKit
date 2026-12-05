@@ -100,8 +100,15 @@ GRefPtr<SoupMessage> ResourceRequest::createSoupMessage(BlobRegistryImpl& blobRe
         soup_message_set_is_top_level_navigation(soupMessage.get(), isTopSite());
     }
 
-    if (!acceptEncoding())
+    // Fetch (HTTP-network-or-cache fetch): a request with a Range header asks for
+    // the identity encoding, since ranges of an encoded body are not the bytes
+    // asked for; media requests turn decoding off for the same reason. Without
+    // the decoder soup sends no Accept-Encoding at all, so say identity.
+    if (!acceptEncoding() || hasHTTPHeaderField(HTTPHeaderName::Range)) {
         soup_message_disable_feature(soupMessage.get(), SOUP_TYPE_CONTENT_DECODER);
+        if (!hasHTTPHeaderField(HTTPHeaderName::AcceptEncoding))
+            soup_message_headers_replace(soup_message_get_request_headers(soupMessage.get()), "Accept-Encoding", "identity");
+    }
     if (!allowCookies())
         soup_message_disable_feature(soupMessage.get(), SOUP_TYPE_COOKIE_JAR);
 
@@ -125,6 +132,16 @@ void ResourceRequest::updateSoupMessageBody(SoupMessage* soupMessage, BlobRegist
             return;
         }
     }
+
+#if USE(SUMMIT)
+    // A ReadableStream body: its length is unknown (HTTP/2 data frames,
+    // HTTP/1.1 chunks).
+    if (formData->isPendingStream()) {
+        GRefPtr<GInputStream> stream = webkitFormDataInputStreamNew(formData.releaseNonNull());
+        soup_message_set_request_body(soupMessage, nullptr, stream.get(), -1);
+        return;
+    }
+#endif
 
     // Precompute the content length.
     auto resolvedFormData = formData->resolveBlobReferences();

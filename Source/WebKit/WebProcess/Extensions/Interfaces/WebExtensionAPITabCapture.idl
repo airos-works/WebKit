@@ -1,0 +1,20 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.tabCapture (Summit #393).
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPITabCapture {
+
+    [RaisesStringException] void capture([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    void getCapturedTabs([Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getMediaStreamId([Optional, JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [ImplementedAs=tabCaptureStates] readonly attribute any TabCaptureState;
+    readonly attribute WebExtensionAPIEvent onStatusChanged;
+
+};

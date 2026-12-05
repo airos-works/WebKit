@@ -29,7 +29,7 @@
 
 namespace WTF {
 
-void currentProcessMemoryStatus(ProcessMemoryStatus&);
+WTF_EXPORT_PRIVATE void currentProcessMemoryStatus(ProcessMemoryStatus&);
 
 } // namespace WTF
 

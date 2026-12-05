@@ -31,6 +31,7 @@
 #include "GPUCommandBuffer.h"
 #include "GPUDevice.h"
 #include "GPUQuerySet.h"
+#include "GPUTexture.h"
 #include <wtf/Borrow.h>
 
 namespace WebCore {
@@ -138,6 +139,18 @@ void GPUCommandEncoder::copyTextureToBuffer(
     const GPUExtent3D& copySize)
 {
     protect(backing())->copyTextureToBuffer(source.convertToBacking(), destination.convertToBacking(), convertToBacking(copySize));
+#if USE(SUMMIT)
+    switch (source.texture->format()) {
+    case GPUTextureFormat::Rgba8unorm:
+    case GPUTextureFormat::Rgba8unormSRGB:
+    case GPUTextureFormat::Bgra8unorm:
+    case GPUTextureFormat::Bgra8unormSRGB:
+        destination.buffer->setHoldsTexturePixels();
+        break;
+    default:
+        break;
+    }
+#endif
 }
 
 void GPUCommandEncoder::copyTextureToTexture(

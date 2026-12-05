@@ -378,7 +378,7 @@ Result<PhysicalDevice> Instance::deviceForDisplay(PlatformDisplay& display)
     // identifiers provided by the GL_EXT_memory_object extension, because both OpenGL
     // and Vulkan will report the same values.
     //
-    if (auto* context = display.sharingGLContext()) {
+    if (auto context = display.sharingGLContext()) {
         GLContext::ScopedGLContextCurrent scopedContext(*context);
         RELEASE_LOG_DEBUG(Vulkan, "deviceForDisplay: GL_EXT_memory_object = %s", context->glExtensions().EXT_memory_object ? "yes" : "no");
         if (context->glExtensions().EXT_memory_object) {

@@ -35,6 +35,10 @@
 #include "CachedResource.h"
 #include "Cookie.h"
 #include "CookieJar.h"
+#if USE(SUMMIT) && USE(CURL)
+#include "CookieUtil.h"
+#include "Site.h"
+#endif
 #include "DOMWrapperWorld.h"
 #include "DocumentLoader.h"
 #include "DocumentResourceLoader.h"
@@ -553,10 +557,21 @@ Inspector::Protocol::ErrorStringOr<void> InspectorPageAgent::setCookie(Ref<JSON:
         RefPtr page = document->page();
         if (!page)
             continue;
-        if (!RegistrableDomain::uncheckedCreateFromHost(cookie->domain).matches(document->firstPartyForCookies()))
-            continue;
-        if (!RegistrableDomain(document->cookieURL()).matches(document->firstPartyForCookies()))
-            continue;
+#if USE(SUMMIT) && USE(CURL)
+        if (shouldPartition.value_or(false) && cookie->partitionKey.isEmpty())
+            cookie->partitionKey = Site { document->firstPartyForCookies() }.toString();
+        if (!cookie->partitionKey.isEmpty()) {
+            if (cookie->partitionKey != Site { document->firstPartyForCookies() }.toString()
+                || !CookieUtil::domainMatch(cookie->domain, document->cookieURL().host().toString()))
+                continue;
+        } else
+#endif
+        {
+            if (!RegistrableDomain::uncheckedCreateFromHost(cookie->domain).matches(document->firstPartyForCookies()))
+                continue;
+            if (!RegistrableDomain(document->cookieURL()).matches(document->firstPartyForCookies()))
+                continue;
+        }
         page->cookieJar().setRawCookie(*document, document->cookieURL(), cookie.value(), shouldPartitionCookie);
     }
 

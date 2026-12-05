@@ -29,9 +29,14 @@
 
 #include "TextureMapperGLHeaders.h"
 #include <wtf/Ref.h>
+#include <wtf/RefPtr.h>
 #include <wtf/ThreadSafeRefCounted.h>
 
 namespace WebCore {
+
+#if USE(SUMMIT)
+class GLContextState;
+#endif
 
 class TextureMapperGPUBuffer final : public ThreadSafeRefCounted<TextureMapperGPUBuffer> {
     WTF_MAKE_NONCOPYABLE(TextureMapperGPUBuffer);
@@ -58,6 +63,9 @@ public:
     bool updateData(const void*, size_t, size_t);
 
 private:
+#if USE(SUMMIT)
+    RefPtr<GLContextState> m_contextState;
+#endif
     TextureMapperGPUBuffer(size_t, Type, Usage);
 
     size_t m_size;

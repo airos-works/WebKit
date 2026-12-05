@@ -154,6 +154,9 @@ BaseAudioContext::BaseAudioContext(Document& document)
     , m_worklet(AudioWorklet::create(*this))
     , m_listener(AudioListener::create(*this))
     , m_noiseInjectionPolicies(effectiveNoiseInjectionPolicies(document))
+#if USE(SUMMIT)
+    , m_noiseInjectionSalt(m_noiseInjectionPolicies ? document.noiseInjectionHashSalt() : std::nullopt)
+#endif
 {
     liveAudioContexts().add(m_contextID);
 

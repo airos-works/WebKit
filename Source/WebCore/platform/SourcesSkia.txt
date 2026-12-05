@@ -49,6 +49,7 @@ platform/graphics/skia/GraphicsContextGLSkia.cpp
 platform/graphics/skia/GraphicsContextSkia.cpp
 platform/graphics/skia/ImageBufferSkiaBackend.cpp
 platform/graphics/skia/ImageBufferSkiaAcceleratedBackend.cpp
+platform/graphics/skia/SkiaCanvasRasterQueue.cpp
 platform/graphics/skia/ImageBufferSkiaSurfaceBackend.cpp
 platform/graphics/skia/ImageBufferSkiaUnacceleratedBackend.cpp
 platform/graphics/skia/ImageUtilitiesSkia.cpp

@@ -80,7 +80,7 @@ RefPtr<CDMProxy> CDMProxyFactory::createCDMProxyForKeySystem(const String& keySy
     return cdmProxy;
 }
 
-#if !USE(GSTREAMER)
+#if !USE(GSTREAMER) && !OS(HAIKU)
 Vector<CDMProxyFactory*> CDMProxyFactory::platformRegisterFactories()
 {
     Vector<CDMProxyFactory*> factories;
@@ -173,6 +173,15 @@ void CDMProxy::setInstance(CDMInstanceProxy* instance)
 {
     Locker locker { m_instanceLock };
     m_instance = instance;
+}
+
+std::optional<KeyHandleValueVariant> CDMProxy::keyValueIfAvailable(const KeyIDType& keyID) const
+{
+    Locker locker { m_keysLock };
+    RefPtr handle = m_keyStore.keyHandle(keyID);
+    if (!handle || !handle->isStatusCurrentlyValid())
+        return std::nullopt;
+    return handle->value();
 }
 
 RefPtr<KeyHandle> CDMProxy::keyHandle(const KeyIDType& keyID) const

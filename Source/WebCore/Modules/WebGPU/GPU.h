@@ -72,6 +72,10 @@ public:
     // Everything that makes objects from the GPU, such as adapters, canvas contexts and models, has to
     // go through here, so that none of them is made from a backing that cannot create anything.
     WEBCORE_EXPORT Ref<WebGPUIntegration> backing();
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #323): adapters with empty info.
+    void setHidesAdapterInfo(bool hides) { m_hidesAdapterInfo = hides; }
+#endif
 
 private:
     GPU(Ref<WebGPUIntegration>&&, CreateBacking&&);
@@ -82,6 +86,9 @@ private:
     Ref<WebGPUIntegration> m_backing;
     const Ref<WGSLLanguageFeatures> m_wgslLanguageFeatures;
     const CreateBacking m_createBacking;
+#if USE(SUMMIT)
+    bool m_hidesAdapterInfo { false };
+#endif
 };
 
 }

@@ -27,6 +27,9 @@
 
 #if USE(COORDINATED_GRAPHICS)
 #include <wtf/CompletionHandler.h>
+#if USE(SUMMIT)
+#include <wtf/MonotonicTime.h>
+#endif
 
 namespace WebCore {
 class FloatPoint;
@@ -80,6 +83,12 @@ public:
 
     virtual void releaseMemory(WTF::Critical) = 0;
 
+#if USE(SUMMIT)
+    // When the compositor's last frame was due, and its period: the grid the
+    // page's rendering updates keep to (RenderingUpdateScheduler).
+    virtual std::optional<std::pair<MonotonicTime, Seconds>> compositorFrameGridHaiku() const { return std::nullopt; }
+#endif
+
     void setLayerTreeStateIsFrozen(bool);
     void updateRenderingWithForcedRepaintAsync(CompletionHandler<void()>&&);
 
@@ -88,6 +97,11 @@ protected:
 
     virtual bool canUpdateRendering() const = 0;
     virtual void updateRendering() = 0;
+#if USE(SUMMIT)
+    // Whether rendering updates run while the layer tree is frozen (they
+    // then commit nothing): see LayerTreeHost::updatesBeforeShownHaiku().
+    virtual bool updatesWhileFrozenHaiku() const { return false; }
+#endif
 
     virtual void scheduleRenderingUpdateRunLoopObserver();
     void invalidateRenderingUpdateRunLoopObserver();
@@ -97,6 +111,11 @@ protected:
     bool m_layerTreeStateIsFrozen { false };
     bool m_isSuspended { false };
     bool m_isUpdatingRendering { false };
+#if USE(SUMMIT)
+    MonotonicTime m_renderingUpdateScheduledAtHaiku;
+    // Asked for while an update ran (see scheduleRenderingUpdateRunLoopObserver).
+    bool m_renderingUpdateRequestedWhileUpdatingHaiku { false };
+#endif
     CompletionHandler<void()> m_forcedRepaintAsyncCallback;
 };
 

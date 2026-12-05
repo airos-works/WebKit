@@ -75,6 +75,12 @@ public:
 
     void willRenderFrame();
     void didRenderFrame();
+#if PLATFORM(HAIKU) && USE(TEXTURE_MAPPER)
+    void recoverFromContextLossHaiku();
+#endif
+#if USE(SUMMIT) && !USE(TEXTURE_MAPPER)
+    void recoverFromContextLossSkia();
+#endif
 
 #if ENABLE(DAMAGE_TESTING)
     void notifyFrameDamageForTesting(WebCore::Region&&);
@@ -97,6 +103,10 @@ private:
     void requestComposition(WebCore::CompositionReason) override;
     void didChangeLayerPendingScrollingPosition(WebCore::CoordinatedPlatformLayer&) override;
     void didApplyLayerScrollingPositions() override;
+#if PLATFORM(HAIKU)
+    std::optional<MonotonicTime> nextFrameTimeHaiku(MonotonicTime) const override;
+    std::optional<std::pair<MonotonicTime, Seconds>> compositorFrameGridHaiku() const override;
+#endif
     RunLoop* compositingRunLoop() const override;
     int maxTextureSize() const override;
     void willPaintTile() override;
@@ -115,6 +125,10 @@ private:
     void scheduleRenderingUpdateRunLoopObserver() override;
     bool canUpdateRendering() const override;
     void updateRendering() override;
+#if PLATFORM(HAIKU)
+    bool updatesWhileFrozenHaiku() const override { return updatesBeforeShownHaiku(); }
+    bool updatesBeforeShownHaiku() const;
+#endif
     void suspend() override;
     void resume() override;
     void sizeDidChange() override;
@@ -150,6 +164,34 @@ private:
     bool m_waitUntilPaintingFinished { false };
     bool m_isWaitingForRenderer { false };
     bool m_scheduledWhileWaitingForRenderer { false };
+#if PLATFORM(HAIKU)
+    void checkRenderingStallHaiku();
+    void checkLivenessHaiku();
+    MonotonicTime m_waitingForRendererSinceHaiku;
+    std::optional<MonotonicTime> m_stallRecoveryStartedAtHaiku;
+    RunLoop::Timer m_stallWatchdogHaiku;
+    RunLoop::Timer m_livenessTimerHaiku;
+    MonotonicTime m_lastRenderingUpdateHaiku;
+    MonotonicTime m_lastScheduleRequestHaiku;
+    bool m_reportedLivenessStallHaiku { false };
+    bool m_renderingFrameStartedHaiku { false };
+    std::optional<MonotonicTime> m_blockedInViewSinceHaiku;
+    // SUMMIT_UPDATE_WAIT_TRACE=1: when the last rendering update started and
+    // when an update was first asked for while the page waited for the
+    // compositor.
+    MonotonicTime m_updateStartedAtHaiku;
+    MonotonicTime m_queuedWhileWaitingAtHaiku;
+#if USE(TEXTURE_MAPPER)
+    void releaseGraphicsWhileHiddenHaiku();
+    void restoreGraphicsAfterHiddenHaiku();
+    RunLoop::Timer m_hiddenGraphicsTimerHaiku;
+    bool m_releasedGraphicsWhileHiddenHaiku { false };
+    // For SUMMIT_HIDDEN_GPU_TRACE: when the page was shown, and whether its
+    // graphics had to be restored, until its first frame.
+    std::optional<MonotonicTime> m_shownAtHaiku;
+    bool m_shownAfterReleaseHaiku { false };
+#endif
+#endif
     bool m_forceFrameSync { false };
     bool m_compositionRequired { false };
 #if ENABLE(SCROLLING_THREAD)

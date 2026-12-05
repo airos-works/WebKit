@@ -61,6 +61,13 @@ unsigned CoordinatedPlatformLayerBufferRGB::textureID() const
     return m_texture ? m_texture->id() : m_textureID;
 }
 
+#if USE(SUMMIT)
+bool CoordinatedPlatformLayerBufferRGB::coversTargetOpaquelyHaiku()
+{
+    return m_texture && m_texture->isOpaque() && !m_flags.contains(TextureMapperFlags::ShouldBlend);
+}
+#endif
+
 void CoordinatedPlatformLayerBufferRGB::paintToTextureMapper(TextureMapper& textureMapper, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity)
 {
     waitForContentsIfNeeded();

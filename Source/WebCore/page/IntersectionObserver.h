@@ -84,6 +84,10 @@ public:
 
     ~IntersectionObserver();
 
+    // Summit (#290): a document may have become fully active again (back/forward cache restore,
+    // a new current document in a frame); observers skipped as dormant check their targets again.
+    static void documentsMayHaveBecomeFullyActive();
+
     // Local: root is in the same process as the observer.
     // Remote: root is in different process as the observer.
     // Only situation where this applies is an observer created in a cross-site frame,
@@ -183,7 +187,9 @@ private:
     WeakListHashSet<Element, WeakPtrImplWithEventTargetData> m_observationTargets WTF_GUARDED_BY_LOCK(m_observationTargetsLock);
     Vector<GCReachableRef<Element>> m_pendingTargets WTF_GUARDED_BY_LOCK(m_observationTargetsLock);
     Vector<GCReachableRef<Element>> m_targetsWaitingForFirstObservation WTF_GUARDED_BY_LOCK(m_observationTargetsLock);
-
+    // Summit (#290): nonzero while every target is in a document that is not fully active, as of
+    // that fully-active generation; such an observer is skipped instead of walking its targets.
+    uint64_t m_dormantGeneration { 0 };
     Vector<Ref<IntersectionObserverEntry>> m_queuedEntries;
     IncludeObscuredInsets m_includeObscuredInsets { IncludeObscuredInsets::No };
 };

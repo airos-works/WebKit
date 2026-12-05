@@ -27,11 +27,34 @@
 #include "WebKitFormDataInputStream.h"
 
 #include "BlobData.h"
+#if USE(SUMMIT)
+#include "PendingStreamState.h"
+#include <wtf/Lock.h>
+#include <wtf/ThreadSafeRefCounted.h>
+#endif
 #include <wtf/FileSystem.h>
 #include <wtf/glib/GLibExtras.h>
 #include <wtf/glib/WTFGType.h>
 
 using namespace WebCore;
+
+#if USE(SUMMIT)
+// A body that is a ReadableStream (fetch upload streaming): the page's chunks
+// as they come, read without blocking; a read finds none yet until the page
+// sends more, and the source libsoup waits on wakes when it does. (As air/OS's
+// CurlFormDataStream: the length is unknown, so HTTP/2 data frames or HTTP/1.1
+// chunks.)
+struct PendingStreamWaiter : ThreadSafeRefCounted<PendingStreamWaiter> {
+    Lock lock;
+    GRefPtr<GSource> source WTF_GUARDED_BY_LOCK(lock);
+    void wake()
+    {
+        Locker locker { lock };
+        if (source)
+            g_source_set_ready_time(source.get(), 0);
+    }
+};
+#endif
 
 struct _WebKitFormDataInputStreamPrivate {
     RefPtr<FormData> formData;
@@ -39,6 +62,11 @@ struct _WebKitFormDataInputStreamPrivate {
     unsigned nextIndex;
     long long currentStreamRangeLength;
     bool canPoll;
+#if USE(SUMMIT)
+    // The pending stream is the current element.
+    RefPtr<PendingStreamState> pendingStream;
+    RefPtr<PendingStreamWaiter> pendingWaiter;
+#endif
 };
 
 static void webkitFormDataInputStreamPollableInterfaceInit(GPollableInputStreamInterface*);
@@ -54,6 +82,10 @@ static bool webkitFormDataInputStreamCreateNextStream(WebKitFormDataInputStream*
         priv->currentStream = nullptr;
         priv->currentStreamRangeLength = BlobDataItem::toEndOfFile;
     }
+#if USE(SUMMIT)
+    if (RefPtr pending = std::exchange(priv->pendingStream, nullptr))
+        pending->clearDataAvailableHandler();
+#endif
 
     const auto& elements = priv->formData->elements();
     if (elements.size() == priv->nextIndex)
@@ -75,22 +107,71 @@ static bool webkitFormDataInputStreamCreateNextStream(WebKitFormDataInputStream*
             }
         }, [] (const FormDataElement::EncodedBlobData&) {
             ASSERT_NOT_REACHED();
-        }, [] (const FormDataElement::PendingStreamData&) {
+        }, [priv] (const FormDataElement::PendingStreamData&) {
+#if USE(SUMMIT)
+            priv->pendingStream = priv->formData->pendingStreamState();
+            if (RefPtr pending = priv->pendingStream) {
+                priv->pendingWaiter = adoptRef(*new PendingStreamWaiter);
+                pending->setDataAvailableHandler([waiter = Ref { *priv->pendingWaiter }] {
+                    waiter->wake();
+                });
+            }
+#else
             ASSERT_NOT_REACHED();
+#endif
         }
     );
 
+#if USE(SUMMIT)
+    if (priv->pendingStream)
+        return true;
+#endif
     return !!priv->currentStream;
 }
+
+#if USE(SUMMIT)
+// Reads the page's stream: bytes, 0 at its end (the next element follows), or
+// -1 with G_IO_ERROR_WOULD_BLOCK until the page sends more.
+static gssize webkitFormDataInputStreamReadPending(WebKitFormDataInputStream* stream, void* buffer, gsize count, GError** error)
+{
+    RefPtr pending = stream->priv->pendingStream;
+    auto result = pending->readInto(std::span { static_cast<uint8_t*>(buffer), count });
+    if (!result) {
+        // The page's stream errored (a chunk that is not a Uint8Array).
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The request body stream failed");
+        return -1;
+    }
+    auto [bytes, ended] = *result;
+    if (bytes || ended)
+        return bytes;
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK, "Waiting for the request body stream");
+    return -1;
+}
+#endif
 
 static gssize webkitFormDataInputStreamRead(GInputStream* input, void* buffer, gsize count, GCancellable* cancellable, GError** error)
 {
     auto* stream = WEBKIT_FORM_DATA_INPUT_STREAM(input);
     auto* priv = stream->priv;
+#if USE(SUMMIT)
+    if (!priv->currentStream && !priv->pendingStream)
+#else
     if (!priv->currentStream)
+#endif
         while (!webkitFormDataInputStreamCreateNextStream(stream, cancellable)) { }
 
+#if USE(SUMMIT)
+    while (priv->currentStream || priv->pendingStream) {
+        if (priv->pendingStream) {
+            auto bytesRead = webkitFormDataInputStreamReadPending(stream, buffer, count, error);
+            if (bytesRead)
+                return bytesRead;
+            while (!webkitFormDataInputStreamCreateNextStream(stream, cancellable)) { }
+            continue;
+        }
+#else
     while (priv->currentStream) {
+#endif
         auto bytesToRead = count;
         if (priv->currentStreamRangeLength != BlobDataItem::toEndOfFile && static_cast<unsigned long long>(priv->currentStreamRangeLength) < count)
             bytesToRead = priv->currentStreamRangeLength;
@@ -120,6 +201,10 @@ static gboolean webkitFormDataInputStreamClose(GInputStream* input, GCancellable
         priv->currentStreamRangeLength = BlobDataItem::toEndOfFile;
     }
     priv->nextIndex = priv->formData->elements().size();
+#if USE(SUMMIT)
+    if (RefPtr pending = std::exchange(priv->pendingStream, nullptr))
+        pending->clearDataAvailableHandler();
+#endif
 
     return TRUE;
 }
@@ -171,18 +256,75 @@ static gboolean webkitFormDataInputStreamCanPoll(GPollableInputStream* stream)
 static gboolean webkitFormDataInputStreamIsReadable(GPollableInputStream* stream)
 {
     auto* priv = WEBKIT_FORM_DATA_INPUT_STREAM(stream)->priv;
+#if USE(SUMMIT)
+    if (RefPtr pending = priv->pendingStream)
+        return pending->hasReadyData();
+    // The next element may be the page's stream, with nothing in it yet.
+    if (!priv->currentStream && priv->nextIndex < priv->formData->elements().size()
+        && std::holds_alternative<FormDataElement::PendingStreamData>(priv->formData->elements()[priv->nextIndex].data)) {
+        if (RefPtr pending = priv->formData->pendingStreamState())
+            return pending->hasReadyData();
+    }
+#endif
     return priv->currentStream || priv->nextIndex < priv->formData->elements().size();
 }
 
+#if USE(SUMMIT)
+static gboolean pendingStreamSourceDispatch(GSource* source, GSourceFunc callback, gpointer userData)
+{
+    g_source_set_ready_time(source, -1);
+    return callback ? callback(userData) : G_SOURCE_CONTINUE;
+}
+
+static GSourceFuncs pendingStreamSourceFuncs = {
+    nullptr, // prepare
+    nullptr, // check
+    pendingStreamSourceDispatch,
+    nullptr, // finalize
+    nullptr, // closure_callback
+    nullptr, // closure_marshal
+};
+#endif
+
 static GSource* webkitFormDataInputStreamCreateSource(GPollableInputStream* stream, GCancellable* cancellable)
 {
+#if USE(SUMMIT)
+    // Waiting on the page's stream: ready when it sends more (or ends).
+    auto* priv = WEBKIT_FORM_DATA_INPUT_STREAM(stream)->priv;
+    if (!priv->currentStream && !priv->pendingStream && priv->nextIndex < priv->formData->elements().size()
+        && std::holds_alternative<FormDataElement::PendingStreamData>(priv->formData->elements()[priv->nextIndex].data))
+        webkitFormDataInputStreamCreateNextStream(WEBKIT_FORM_DATA_INPUT_STREAM(stream), nullptr);
+    if (RefPtr waiter = priv->pendingStream ? priv->pendingWaiter : nullptr) {
+        GRefPtr<GSource> base = adoptGRef(g_source_new(&pendingStreamSourceFuncs, sizeof(GSource)));
+        {
+            Locker locker { waiter->lock };
+            waiter->source = base;
+        }
+        if (priv->pendingStream->hasReadyData())
+            g_source_set_ready_time(base.get(), 0);
+        return g_pollable_source_new_full(stream, base.get(), cancellable);
+    }
+#endif
     GRefPtr<GSource> base = adoptGRef(g_timeout_source_new(0));
     return g_pollable_source_new_full(stream, base.get(), cancellable);
 }
+
+#if USE(SUMMIT)
+static gssize webkitFormDataInputStreamReadNonblocking(GPollableInputStream* pollable, void* buffer, gsize count, GError** error)
+{
+    auto* stream = WEBKIT_FORM_DATA_INPUT_STREAM(pollable);
+    // Files are not pollable (canPoll), so no element here blocks but the
+    // page's stream, which says so.
+    return webkitFormDataInputStreamRead(G_INPUT_STREAM(stream), buffer, count, nullptr, error);
+}
+#endif
 
 static void webkitFormDataInputStreamPollableInterfaceInit(GPollableInputStreamInterface* iface)
 {
     iface->can_poll = webkitFormDataInputStreamCanPoll;
     iface->is_readable = webkitFormDataInputStreamIsReadable;
     iface->create_source = webkitFormDataInputStreamCreateSource;
+#if USE(SUMMIT)
+    iface->read_nonblocking = webkitFormDataInputStreamReadNonblocking;
+#endif
 }

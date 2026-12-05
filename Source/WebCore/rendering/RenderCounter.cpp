@@ -441,26 +441,39 @@ ASCIILiteral RenderCounter::renderName() const
 
 String RenderCounter::originalText() const
 {
-    if (!m_counterNode)
+    return counterText(m_counterNode.get(), m_counter, counterStyle(), writingMode());
+}
+
+String RenderCounter::counterText(CounterNode* node, const Style::Content::Counter& counter, CSSRegisteredCounterStyle& style, WritingMode writingMode)
+{
+    if (!node)
         return emptyString();
 
-    RefPtr counterNode = m_counterNode.get();
+    RefPtr counterNode = node;
     int value = counterNode->actsAsReset() ? counterNode->value() : counterNode->countInParent();
 
-    auto counterText = [&](int value) {
-        return counterStyle()->text(value, writingMode());
+    auto textFor = [&](int value) {
+        return style.text(value, writingMode);
     };
-    auto text = counterText(value);
-    if (!m_counter.separator.value.isNull()) {
+    auto text = textFor(value);
+    if (!counter.separator.value.isNull()) {
         if (!counterNode->actsAsReset())
             counterNode = counterNode->parent();
         while (RefPtr parent = counterNode->parent()) {
-            text = makeString(counterText(counterNode->countInParent()), m_counter.separator.value, text);
+            text = makeString(textFor(counterNode->countInParent()), counter.separator.value, text);
             counterNode = parent;
         }
     }
 
     return text;
+}
+
+String RenderCounter::altTextForCounter(RenderElement& pseudoElementRenderer, const Style::Content::Counter& counter)
+{
+    // As updateCounter() does for a RenderCounter child: the counter is used (and created if need be) on the pseudo-element.
+    RefPtr node = makeCounterNode(pseudoElementRenderer, counter.identifier.value, true);
+    Ref style = pseudoElementRenderer.document().counterStyleRegistry().resolvedCounterStyle(counter.style);
+    return counterText(node.get(), counter, style.get(), pseudoElementRenderer.writingMode());
 }
 
 void RenderCounter::updateCounter()

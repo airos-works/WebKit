@@ -293,6 +293,10 @@ SUPPRESS_NODELETE bool defaultShouldEnableScreenOrientationAPI()
 #elif PLATFORM(IOS_FAMILY)
     static bool shouldEnableScreenOrientationAPI = linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::ScreenOrientationAPIEnabled) || WTF::IOSApplication::isHoYoLAB();
     return shouldEnableScreenOrientationAPI;
+#elif PLATFORM(HAIKU)
+    // A desktop reports landscape-primary, as on the Mac. Zoom's web client
+    // reads screen.orientation.type when it starts the camera (#127).
+    return true;
 #else
     return false;
 #endif
@@ -565,6 +569,10 @@ bool defaultShouldEnableScreenCapture()
 }
 #endif
 
+#if USE(SUMMIT_WEBTRANSPORT)
+bool webTransportAvailableHaiku();
+#endif
+
 bool defaultWebTransportEnabled()
 {
 #if HAVE(WEBTRANSPORT_WITHOUT_SOFT_LINKING)
@@ -600,6 +608,10 @@ bool defaultWebTransportEnabled()
         && canLoad_Network_nw_connection_abort_writes()
         && canLoad_Network_nw_http_fields_access_value_by_name();
     return hasEverythingNeeded;
+#elif USE(SUMMIT_WEBTRANSPORT)
+    // WebTransport over HTTP/3 on ngtcp2 (NetworkProcess/webtransport/haiku),
+    // when the engine was built with it (Summit #176), also on Android.
+    return webTransportAvailableHaiku();
 #else
     return false;
 #endif

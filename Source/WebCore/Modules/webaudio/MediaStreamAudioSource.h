@@ -67,13 +67,16 @@ private:
     String m_deviceId;
     RealtimeMediaSourceSettings m_currentSettings;
     std::unique_ptr<PlatformAudioData> m_audioBuffer;
-#if USE(AVFOUNDATION) || USE(GSTREAMER)
+#if USE(AVFOUNDATION) || USE(GSTREAMER) || USE(SUMMIT)
     size_t m_numberOfFrames { 0 };
 #endif
 #if USE(GSTREAMER)
     GstAudioInfo m_info;
     GRefPtr<GstCaps> m_caps;
     MediaTime m_baseTime { MediaTime::invalidTime() };
+#endif
+#if USE(SUMMIT)
+    Vector<float> m_interleaved;
 #endif
 };
 

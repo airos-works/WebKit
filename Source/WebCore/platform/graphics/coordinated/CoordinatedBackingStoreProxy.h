@@ -34,6 +34,9 @@ namespace WebCore {
 class CoordinatedAnimatedBackingStoreClient;
 class CoordinatedPlatformLayer;
 class CoordinatedTileBuffer;
+#if ENABLE(DAMAGE_TRACKING)
+class Damage;
+#endif
 class GraphicsLayer;
 
 class CoordinatedBackingStoreProxy final : public ThreadSafeRefCounted<CoordinatedBackingStoreProxy> {
@@ -56,7 +59,7 @@ public:
             uint32_t tileID { 0 };
             IntRect tileRect;
             IntRect dirtyRect;
-#if USE(SKIA)
+#if USE(SKIA) && !USE(TEXTURE_MAPPER)
             Vector<IntRect, 1> damageRects;
 #endif
             Ref<CoordinatedTileBuffer> buffer;
@@ -97,8 +100,16 @@ public:
         TilesChanged = 1 << 1,
         TilesPending = 1 << 2
     };
+#if ENABLE(DAMAGE_TRACKING)
+    // Damage tracking in the TextureMapper compositor (air/OS): the damage of the tiles made.
+    OptionSet<UpdateResult> updateIfNeeded(const IntRect& unscaledVisibleRect, const FloatSize& unscaledSize, const FloatRect& unscaledViewportRect, float contentsScale, bool contentsOpaque, bool shouldCreateAndDestroyTiles, const Vector<IntRect, 1>&, Damage&, CoordinatedPlatformLayer&);
+#else
     OptionSet<UpdateResult> updateIfNeeded(const IntRect& unscaledVisibleRect, const FloatSize& unscaledSize, const FloatRect& unscaledViewportRect, float contentsScale, bool contentsOpaque, bool shouldCreateAndDestroyTiles, const Vector<IntRect, 1>&, CoordinatedPlatformLayer&);
+#endif
     Update takePendingUpdate();
+#if USE(SUMMIT)
+    void setStaysInViewportHaiku(bool staysInViewport) { m_staysInViewportHaiku = staysInViewport; }
+#endif
 #else
     std::optional<Update> updateIfNeeded(const IntRect& unscaledVisibleRect, const IntRect& unscaledCoverageRect, const FloatSize& unscaledSize, const FloatRect& unscaledViewportRect, float contentsScale, bool contentsOpaque, const IntSize& scrollDirection, bool shouldCreateAndDestroyTiles, const Vector<IntRect, 1>&, CoordinatedPlatformLayer&);
 #endif
@@ -177,13 +188,22 @@ private:
         bool priorityChanged { false };
         Vector<Ref<CoordinatedTileBuffer>, 1> activeBuffers;
 #endif
+#if PLATFORM(HAIKU)
+        // The buffer of the tile's last repaint while it was out of view,
+        // until the painting threads have painted it (updateIfNeeded()).
+        RefPtr<CoordinatedTileBuffer> paintingAheadHaiku;
+#endif
     };
 
     CoordinatedBackingStoreProxy() = default;
 
     void invalidateRegion(const Vector<IntRect, 1>&);
 #if USE(TEXTURE_MAPPER)
+#if ENABLE(DAMAGE_TRACKING)
+    void createOrDestroyTiles(CoordinatedPlatformLayer&, const IntRect& unscaledVisibleRect, const IntRect& unscaledContentsRect, const IntSize& unscaledViewportSize, float contentsScale, int maxTextureSize, Damage&, Vector<uint32_t>& tilesToCreate, Vector<uint32_t>& tilesToRemove);
+#else
     void createOrDestroyTiles(CoordinatedPlatformLayer&, const IntRect& unscaledVisibleRect, const IntRect& unscaledContentsRect, const IntSize& unscaledViewportSize, float contentsScale, int maxTextureSize, Vector<uint32_t>& tilesToCreate, Vector<uint32_t>& tilesToRemove);
+#endif
     std::pair<IntRect, IntRect> computeCoverAndKeepRect() const;
     void adjustForContentsRect(IntRect&) const;
 #else
@@ -204,8 +224,12 @@ private:
 #else
     IntSize m_scrollDirection;
 #endif
-#if USE(CAIRO)
+#if USE(CAIRO) || USE(TEXTURE_MAPPER)
     bool m_pendingTileCreation { false };
+#endif
+#if USE(SUMMIT) && USE(TEXTURE_MAPPER)
+    bool m_staysInViewportHaiku { false };
+    bool m_coverStaysInViewportHaiku { false };
 #endif
     IntRect m_contentsRect;
     IntRect m_visibleRect;

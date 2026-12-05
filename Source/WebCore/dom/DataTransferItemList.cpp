@@ -69,9 +69,9 @@ RefPtr<DataTransferItem> DataTransferItemList::item(unsigned index)
     return items[index].copyRef();
 }
 
-static bool shouldExposeTypeInItemList(const String& type)
+static bool shouldExposeTypeInItemList(const DataTransfer& dataTransfer, const String& type)
 {
-    return DeprecatedGlobalSettings::customPasteboardDataEnabled() || Pasteboard::isSafeTypeForDOMToReadAndWrite(type);
+    return dataTransfer.usesCustomPasteboardData() || Pasteboard::isSafeTypeForDOMToReadAndWrite(type);
 }
 
 ExceptionOr<RefPtr<DataTransferItem>> DataTransferItemList::add(Document& document, const String& data, const String& type)
@@ -87,7 +87,7 @@ ExceptionOr<RefPtr<DataTransferItem>> DataTransferItemList::add(Document& docume
 
     String lowercasedType = type.convertToASCIILowercase();
 
-    if (!shouldExposeTypeInItemList(lowercasedType))
+    if (!shouldExposeTypeInItemList(dataTransfer, lowercasedType))
         return nullptr;
 
     dataTransfer->setDataFromItemList(document, lowercasedType, data);
@@ -160,7 +160,7 @@ Vector<Ref<DataTransferItem>>& DataTransferItemList::ensureItems() const
     Vector<Ref<DataTransferItem>> items;
     for (auto& type : dataTransfer->typesForItemList(document)) {
         auto lowercasedType = type.convertToASCIILowercase();
-        if (shouldExposeTypeInItemList(lowercasedType))
+        if (shouldExposeTypeInItemList(dataTransfer, lowercasedType))
             items.append(DataTransferItem::create(*this, lowercasedType, DataTransferItem::Kind::String));
     }
 

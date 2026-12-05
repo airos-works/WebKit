@@ -79,6 +79,10 @@
 #include "WebSearchPopupMenu.h"
 #include "WebWorkerClient.h"
 #include <WebCore/AXObjectCache.h>
+#if PLATFORM(HAIKU) || (USE(SUMMIT) && USE(ATSPI))
+#include <WebCore/AXNotifications.h>
+#include <WebCore/AccessibilityObject.h>
+#endif
 #include <WebCore/AXSearchManager.h>
 #include <WebCore/AppHighlight.h>
 #include <WebCore/BarcodeDetectorInterface.h>
@@ -121,6 +125,9 @@
 #include <WebCore/LocalFrameView.h>
 #include <WebCore/NotImplemented.h>
 #include <WebCore/PointerLockController.h>
+#if PLATFORM(HAIKU) && ENABLE(WEBGL)
+#include <WebCore/PlatformDisplay.h>
+#endif
 #include <WebCore/PopupMenuClient.h>
 #include <WebCore/RegistrableDomain.h>
 #include <WebCore/RemoteFrame.h>
@@ -223,6 +230,11 @@
 #endif
 
 namespace WebKit {
+
+#if PLATFORM(HAIKU)
+// Makes the process's GPU display on first need (WebProcessHaiku.cpp, #170).
+void initializePlatformDisplayIfNeededHaiku();
+#endif
 using namespace WebCore;
 using namespace HTMLNames;
 
@@ -274,6 +286,14 @@ FloatRect WebChromeClient::windowRect() const
 #if PLATFORM(MAC)
     if (page->hasCachedWindowFrame())
         return page->windowFrameInUnflippedScreenCoordinates();
+#elif PLATFORM(HAIKU)
+    return page->windowFrameHaiku();
+#elif PLATFORM(WPE)
+    // The UI process answers GetWindowFrame with the drawing area's size at the
+    // origin (WebKitUIClient::windowFrame), which the page already has from
+    // UpdateGeometry: no synchronous round trip for every window.screenX,
+    // screenY, outerWidth or outerHeight read (summit#308).
+    return FloatRect({ }, page->size());
 #endif
 
     auto sendResult = protect(WebProcess::singleton().parentProcessConnection())->sendSync(Messages::WebPageProxy::GetWindowFrame(), page->identifier());
@@ -1104,7 +1124,7 @@ RefPtr<DataListSuggestionPicker> WebChromeClient::createDataListSuggestionPicker
 
 bool WebChromeClient::canShowDataListSuggestionLabels() const
 {
-#if PLATFORM(MAC)
+#if PLATFORM(MAC) || PLATFORM(HAIKU)
     return true;
 #else
     return false;
@@ -1144,6 +1164,43 @@ void WebChromeClient::transcodeChosenFiles(Vector<String>&& transcodingPaths, St
     page->sendWithAsyncReply(Messages::WebPageProxy::TranscodeChosenFiles(transcodingPaths, destinationUTI, destinationExtension), WTF::move(completion));
 }
     
+#if ENABLE(WEBUSB)
+void WebChromeClient::usbRequest(LocalFrame& frame, const String& arguments, Vector<uint8_t>&& bytes,
+    CompletionHandler<void(String&&, Vector<uint8_t>&&)>&& completion)
+{
+    RefPtr page = m_page.get();
+    auto* webFrame = WebFrame::fromCoreFrame(frame);
+    if (!page || !webFrame) {
+        completion("{\"error\":\"AbortError\"}"_s, { });
+        return;
+    }
+    page->sendWithAsyncReply(Messages::WebPageProxy::UsbRequest(webFrame->frameID(), arguments, bytes), WTF::move(completion));
+}
+#endif
+#if ENABLE(WEB_BLUETOOTH)
+void WebChromeClient::bluetoothRequest(LocalFrame& frame, const String& arguments, Vector<uint8_t>&& bytes,
+    CompletionHandler<void(String&&, Vector<uint8_t>&&)>&& completion)
+{
+    RefPtr page = m_page.get();
+    auto* webFrame = WebFrame::fromCoreFrame(frame);
+    if (!page || !webFrame) {
+        completion("{\"error\":\"AbortError\"}"_s, { });
+        return;
+    }
+    page->sendWithAsyncReply(Messages::WebPageProxy::BluetoothRequest(webFrame->frameID(), arguments, bytes), WTF::move(completion));
+}
+#endif
+
+#if ENABLE(CUSTOM_PROTOCOL_HANDLERS)
+void WebChromeClient::protocolHandlerRequested(LocalFrame& frame, const String& scheme, const URL& url, bool remove)
+{
+    RefPtr page = m_page.get();
+    RefPtr webFrame = WebFrame::fromCoreFrame(frame);
+    if (page && webFrame)
+        page->send(Messages::WebPageProxy::ProtocolHandlerRequested(webFrame->frameID(), scheme, url, remove));
+}
+#endif
+
 void WebChromeClient::showShareSheet(ShareDataWithParsedURL&& shareData, CompletionHandler<void(bool)>&& callback)
 {
     if (RefPtr page = m_page.get())
@@ -1376,6 +1433,13 @@ RefPtr<GraphicsContextGL> WebChromeClient::createGraphicsContextGL(const Graphic
     WebProcess::singleton().initializePlatformDisplayIfNeeded();
     WebProcess::singleton().initializeVulkanIfNeeded();
 #endif
+#if PLATFORM(HAIKU)
+    initializePlatformDisplayIfNeededHaiku();
+    // Without an EGL display (no GL driver) there is no WebGL: getContext()
+    // returns null rather than the shared display asserting.
+    if (!WebCore::PlatformDisplay::sharedDisplayIfExists())
+        return nullptr;
+#endif
 #if ENABLE(GPU_PROCESS) && !PLATFORM(COCOA)
     if (!WebProcess::singleton().shouldUseRemoteRenderingForWebGL())
         return WebCore::createWebProcessGraphicsContextGL(attributes);
@@ -1537,6 +1601,17 @@ void WebChromeClient::renderingUpdateFramesPerSecondChanged()
         drawingArea->renderingUpdateFramesPerSecondChanged();
 }
 
+#if PLATFORM(HAIKU)
+std::optional<std::pair<MonotonicTime, Seconds>> WebChromeClient::compositorFrameGridHaiku() const
+{
+    RefPtr page = m_page.get();
+    if (!page)
+        return std::nullopt;
+    if (RefPtr drawingArea = page->drawingArea())
+        return drawingArea->compositorFrameGridHaiku();
+    return std::nullopt;
+}
+#endif
 void WebChromeClient::syncLocalFrameInfoToRemote()
 {
     if (RefPtr page = m_page.get())
@@ -2462,20 +2537,78 @@ void WebChromeClient::setMockWebAuthenticationConfiguration(const MockWebAuthent
 }
 #endif
 
-#if PLATFORM(PLAYSTATION)
+#if PLATFORM(HAIKU) || (USE(SUMMIT) && USE(ATSPI))
+// While a screen reader listens (WebPageAccessibilityHaiku.cpp): air/OS's,
+// or Android's through Summit's AccessibilityNodeProvider (summit#315).
+void WebChromeClient::postAccessibilityNotification(WebCore::AccessibilityObject& object, WebCore::AXNotification notification)
+{
+    using enum WebCore::AXNotification;
+    using Change = WebPage::AccessibilityChangeHaiku;
+    RefPtr page = m_page.get();
+    if (!page)
+        return;
+    if (notification == LiveRegionChanged || notification == LiveRegionCreated)
+        page->accessibilityLiveRegionHaiku(object, notification == LiveRegionCreated);
+    // Changes of one node travel alone; anything else asks for the tree.
+    Change change;
+    switch (notification) {
+    case FocusedUIElementChanged:
+    case ActiveDescendantChanged:
+        change = Change::Focus;
+        break;
+    case SelectedChildrenChanged:
+        change = Change::Children;
+        break;
+    case CheckedStateChanged:
+    case DisabledStateChanged:
+    case ExpandedChanged:
+    case InvalidStatusChanged:
+    case MaximumValueChanged:
+    case MinimumValueChanged:
+    case PressedStateChanged:
+    case ReadOnlyStatusChanged:
+    case RequiredStatusChanged:
+    case SelectedStateChanged:
+    case SelectedTextChanged:
+    case ValueChanged:
+        change = Change::Node;
+        break;
+    default:
+        // What is typed changes the inside of a text field, not the tree.
+        change = object.isTextControl() ? Change::Node : Change::Tree;
+        break;
+    }
+    page->accessibilityChangedHaiku(object.objectID().toUInt64(), change);
+}
+#elif PLATFORM(PLAYSTATION)
 void WebChromeClient::postAccessibilityNotification(WebCore::AccessibilityObject&, WebCore::AXNotification)
 {
     notImplemented();
 }
+#endif
+#if PLATFORM(PLAYSTATION) || PLATFORM(HAIKU) || (USE(SUMMIT) && USE(ATSPI))
 
-void WebChromeClient::postAccessibilityNodeTextChangeNotification(WebCore::AccessibilityObject*, WebCore::AXTextChange, unsigned, const String&)
+void WebChromeClient::postAccessibilityNodeTextChangeNotification(WebCore::AccessibilityObject* object, WebCore::AXTextChange, unsigned, const String&)
 {
+#if PLATFORM(HAIKU) || (USE(SUMMIT) && USE(ATSPI))
+    // Typing: the screen reader echoes it.
+    if (RefPtr page = m_page.get(); page && object)
+        page->accessibilityChangedHaiku(object->objectID().toUInt64(), WebPage::AccessibilityChangeHaiku::Node);
+#else
+    UNUSED_PARAM(object);
     notImplemented();
+#endif
 }
 
-void WebChromeClient::postAccessibilityFrameLoadingEventNotification(WebCore::AccessibilityObject*, WebCore::AXLoadingEvent)
+void WebChromeClient::postAccessibilityFrameLoadingEventNotification(WebCore::AccessibilityObject* object, WebCore::AXLoadingEvent)
 {
+#if PLATFORM(HAIKU) || (USE(SUMMIT) && USE(ATSPI))
+    if (RefPtr page = m_page.get(); page && object)
+        page->accessibilityChangedHaiku(object->objectID().toUInt64(), WebPage::AccessibilityChangeHaiku::Tree);
+#else
+    UNUSED_PARAM(object);
     notImplemented();
+#endif
 }
 #endif
 

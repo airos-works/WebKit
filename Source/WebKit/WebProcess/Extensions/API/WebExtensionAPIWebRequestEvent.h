@@ -31,6 +31,7 @@
 #include "JSWebExtensionWrappable.h"
 #include "WebExtensionAPIObject.h"
 #include "WebExtensionEventListenerType.h"
+#include "WebExtensionWebRequestFilter.h"
 
 OBJC_CLASS JSValue;
 OBJC_CLASS NSArray;
@@ -45,10 +46,9 @@ class WebExtensionAPIWebRequestEvent : public WebExtensionAPIObject, public JSWe
     WEB_EXTENSION_DECLARE_JS_WRAPPER_CLASS(WebExtensionAPIWebRequestEvent, webRequestEvent, event);
 
 public:
-#if PLATFORM(COCOA)
     struct Listener {
         RefPtr<WebExtensionCallbackHandler> callback;
-        RetainPtr<_WKWebExtensionWebRequestFilter> filter;
+        std::optional<WebExtensionWebRequestFilter> filter;
         Vector<String> extraInfo;
     };
 
@@ -56,15 +56,25 @@ public:
 
     const ListenerVector& listeners() const LIFETIME_BOUND { return m_listeners; }
 
-    void addListener(WebCore::FrameIdentifier, RefPtr<WebExtensionCallbackHandler>, NSDictionary *filter, NSArray *extraInfo, NSString **outExceptionString);
+    void addListener(WebCore::FrameIdentifier, RefPtr<WebExtensionCallbackHandler>, RefPtr<JSON::Value> filter, RefPtr<JSON::Value> extraInfo, String& outExceptionString);
     void removeListener(WebCore::FrameIdentifier, RefPtr<WebExtensionCallbackHandler>);
     bool hasListener(RefPtr<WebExtensionCallbackHandler>);
+#if USE(SUMMIT_EXTENSIONS)
+    bool hasListeners() const { return !m_listeners.isEmpty(); }
+    void addRules(JSValueRef, JSValueRef, String& exception) { exception = "This event does not support rules."_s; }
+    void getRules(JSValueRef, JSValueRef, String& exception) { exception = "This event does not support rules."_s; }
+    void removeRules(JSValueRef, JSValueRef, String& exception) { exception = "This event does not support rules."_s; }
 #endif
 
     void enumerateListeners(WebExtensionTabIdentifier, WebExtensionWindowIdentifier, const ResourceLoadInfo&, NOESCAPE const Function<void(WebExtensionCallbackHandler&, const Vector<String>&)>&);
-    void invokeListenersWithArgument(NSDictionary *argument, WebExtensionTabIdentifier, WebExtensionWindowIdentifier, const ResourceLoadInfo&);
+    void invokeListenersWithJSONArgument(const String& argument, WebExtensionTabIdentifier, WebExtensionWindowIdentifier, const ResourceLoadInfo&);
 
     void removeAllListeners();
+
+#if USE(SUMMIT_EXTENSIONS)
+    WebExtensionEventListenerType listenerType() const { return m_type; }
+    static bool isBlockingListenerHaiku(const Vector<String>& extraInfo);
+#endif
 
     virtual ~WebExtensionAPIWebRequestEvent()
     {
@@ -81,9 +91,7 @@ private:
 
     Markable<WebCore::FrameIdentifier> m_frameIdentifier;
     WebExtensionEventListenerType m_type;
-#if PLATFORM(COCOA)
     ListenerVector m_listeners;
-#endif
 };
 
 } // namespace WebKit

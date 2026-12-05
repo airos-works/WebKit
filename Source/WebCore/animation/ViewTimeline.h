@@ -123,7 +123,7 @@ private:
         StickinessAdjustmentData stickinessData { };
     };
 
-    void cacheCurrentTime();
+    bool cacheCurrentTime(CachePolicy = CachePolicy::Always) final;
 
     WeakStyleable m_subject;
     ResolvableViewTimelineInsets m_insets;

@@ -54,8 +54,12 @@ OfflineAudioContext::OfflineAudioContext(Document& document, const OfflineAudioC
 {
     if (!renderTarget())
         document.addConsoleMessage(MessageSource::Media, MessageLevel::Warning, makeString("Failed to construct internal AudioBuffer with "_s, options.numberOfChannels, " channel(s), a sample rate of "_s, options.sampleRate, " and a length of "_s, options.length, '.'));
-    else if (noiseInjectionPolicies().contains(NoiseInjectionPolicy::Minimal))
+    else if (noiseInjectionPolicies().contains(NoiseInjectionPolicy::Minimal)) {
         renderTarget()->increaseNoiseInjectionMultiplier();
+#if USE(SUMMIT)
+        renderTarget()->setNoiseInjectionSalt(noiseInjectionSalt());
+#endif
+    }
 }
 
 ExceptionOr<Ref<OfflineAudioContext>> OfflineAudioContext::create(ScriptExecutionContext& context, const OfflineAudioContextOptions& options)

@@ -54,13 +54,97 @@
 #include <wtf/Ref.h>
 #include <wtf/text/TextStream.h>
 
+#if USE(SUMMIT)
+#include <cstdlib>
+#include <wtf/HashMap.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/SetForScope.h>
+#endif
+
 namespace WebCore {
 
 WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(ElementLargestContentfulPaintData);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LargestContentfulPaintData);
 
+#if USE(SUMMIT)
+// WebKit makes an LCP entry in the rendering update after the one whose paint drew the element (painting
+// only records it and asks for another update), and stamped it with that later update's time. That update
+// waits for the compositor to finish the painted frame and then for the main thread: on a page whose
+// scripts keep it busy, hundreds of milliseconds after the paint, so the entry said the element appeared
+// that much later than it did. The paint timing spec stamps it with the time of the update that painted
+// it; Firefox uses that paint's time, Chrome the time the frame was presented. The time of the first paint
+// that recorded a candidate since the last entries were made is kept here (the header is included widely,
+// so not as a member) and becomes the entries' render time, as first contentful paint's is the update's.
+// SUMMIT_LCP_PAINT_TIME=present uses the time the compositor finished that frame instead (as Chrome; the
+// frame goes to the screen as it finishes), =0 the later update's time as before; SUMMIT_LCP_TRACE=1
+// prints each candidate with all three.
+enum class SummitLCPTime : uint8_t { NextUpdate, Paint, Presentation };
+static SummitLCPTime summitLCPTime()
+{
+    static SummitLCPTime mode = [] {
+        const char* value = std::getenv("SUMMIT_LCP_PAINT_TIME");
+        if (value && !strcmp(value, "0"))
+            return SummitLCPTime::NextUpdate;
+        if (value && !strcmp(value, "present"))
+            return SummitLCPTime::Presentation;
+        return SummitLCPTime::Paint;
+    }();
+    return mode;
+}
+
+static bool summitLCPTrace()
+{
+    static bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_LCP_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    return enabled;
+}
+
+struct SummitFirstPaint {
+    MonotonicTime time;
+    const Page* page { nullptr };
+};
+
+static HashMap<const LargestContentfulPaintData*, SummitFirstPaint>& summitFirstPaints()
+{
+    static NeverDestroyed<HashMap<const LargestContentfulPaintData*, SummitFirstPaint>> paints;
+    return paints;
+}
+
+// When the compositor last finished a frame of each page (WebKit's LayerTreeHost reports it).
+static HashMap<const Page*, MonotonicTime>& summitCompositeTimes()
+{
+    static NeverDestroyed<HashMap<const Page*, MonotonicTime>> times;
+    return times;
+}
+
+void summitFrameCompositedHaiku(const Page&, MonotonicTime);
+void summitFrameCompositedHaiku(const Page& page, MonotonicTime time)
+{
+    summitCompositeTimes().set(&page, time);
+}
+
+static void summitNotePaint(const LargestContentfulPaintData& data, const Element& element)
+{
+    summitFirstPaints().add(&data, SummitFirstPaint { MonotonicTime::now(), element.document().page() });
+}
+
+// Set while generateLargestContentfulPaintEntry() makes entries for the paints of one update: the time
+// they get, and for SUMMIT_LCP_TRACE when they were painted and when that frame was composited.
+static std::optional<MonotonicTime> s_summitBatchPaintTime;
+static std::optional<MonotonicTime> s_summitBatchPaintedAt;
+static std::optional<MonotonicTime> s_summitBatchPresentedAt;
+
+LargestContentfulPaintData::LargestContentfulPaintData() = default;
+LargestContentfulPaintData::~LargestContentfulPaintData()
+{
+    summitFirstPaints().remove(this);
+}
+#else
 LargestContentfulPaintData::LargestContentfulPaintData() = default;
 LargestContentfulPaintData::~LargestContentfulPaintData() = default;
+#endif
 
 // https://w3c.github.io/paint-timing/#exposed-for-paint-timing
 bool LargestContentfulPaintData::isExposedForPaintTiming(const Element& element)
@@ -190,6 +274,25 @@ void LargestContentfulPaintData::potentiallyAddLargestContentfulPaintEntry(Eleme
 
     m_largestPaintArea = *elementArea;
 
+#if USE(SUMMIT)
+    DOMHighResTimeStamp updateTimestamp = paintTimestamp;
+    if (s_summitBatchPaintTime) {
+        // An image is not painted before it loaded.
+        auto paintTime = image ? std::max(*s_summitBatchPaintTime, loadTime) : *s_summitBatchPaintTime;
+        paintTimestamp = std::min(paintTimestamp, protect(window->performance())->relativeTimeFromTimeOriginInReducedResolution(paintTime));
+    }
+    if (summitLCPTrace() && element.document().frame() && element.document().frame()->isMainFrame()) {
+        Ref performance = window->performance();
+        auto at = [&](std::optional<MonotonicTime> time) {
+            return time ? performance->relativeTimeFromTimeOriginInReducedResolution(*time) : -1.0;
+        };
+        WTFLogAlways("Summit LCP: candidate %s size %.0f painted at %.0f ms, presented at %.0f ms, update at %.0f ms, reported %.0f ms%s%s\n",
+            makeUTF8CString(element.tagName()).legacyCStringPointer(), m_largestPaintArea, at(s_summitBatchPaintedAt), at(s_summitBatchPresentedAt),
+            updateTimestamp, paintTimestamp, image ? " image " : "",
+            image ? makeUTF8CString(image->url().string().substring(std::max(image->url().string().length(), 60u) - 60)).legacyCStringPointer() : "");
+    }
+#endif
+
     Ref pendingEntry = LargestContentfulPaint::create(0);
     pendingEntry->setElement(&element);
     pendingEntry->setSize(std::round<unsigned>(m_largestPaintArea));
@@ -206,7 +309,9 @@ void LargestContentfulPaintData::potentiallyAddLargestContentfulPaintEntry(Eleme
 
         // https://w3c.github.io/largest-contentful-paint/#sec-report-largest-contentful-paint coarsens renderTime to 4ms for images.
         static constexpr auto renderTimeSecondsResolution = 4_ms;
-        pendingEntry->setRenderTime(reduceResolution(Seconds::fromMilliseconds(paintTimestamp), renderTimeSecondsResolution).milliseconds());
+        auto coarseRenderTimestamp = reduceResolution(Seconds::fromMilliseconds(paintTimestamp), renderTimeSecondsResolution).milliseconds();
+        // Rounding down can place the paint before the already exposed image load time.
+        pendingEntry->setRenderTime(std::max(loadTimestamp, coarseRenderTimestamp));
     } else
         pendingEntry->setRenderTime(paintTimestamp);
 
@@ -223,6 +328,26 @@ void LargestContentfulPaintData::potentiallyAddLargestContentfulPaintEntry(Eleme
 RefPtr<LargestContentfulPaint> LargestContentfulPaintData::generateLargestContentfulPaintEntry(DOMHighResTimeStamp paintTimestamp)
 {
     std::optional<FloatSize> viewportSize;
+#if USE(SUMMIT)
+    std::optional<MonotonicTime> paintedAt;
+    std::optional<MonotonicTime> presentedAt;
+    if (auto firstPaint = summitFirstPaints().take(this); firstPaint.page) {
+        paintedAt = firstPaint.time;
+        // The update that makes these entries starts only once the compositor has finished the frame
+        // with that paint, so the page's last finished frame is that one if it came after the paint.
+        auto composited = summitCompositeTimes().getOptional(firstPaint.page);
+        if (composited && *composited >= firstPaint.time)
+            presentedAt = *composited;
+    }
+    std::optional<MonotonicTime> stamp;
+    if (summitLCPTime() == SummitLCPTime::Paint)
+        stamp = paintedAt;
+    else if (summitLCPTime() == SummitLCPTime::Presentation)
+        stamp = presentedAt ? presentedAt : paintedAt;
+    SetForScope batchPaintTime(s_summitBatchPaintTime, stamp);
+    SetForScope batchPaintedAt(s_summitBatchPaintedAt, paintedAt);
+    SetForScope batchPresentedAt(s_summitBatchPresentedAt, presentedAt);
+#endif
 
     auto imageRecords = std::exchange(m_pendingImageRecords, { });
     for (auto [weakElement, imageList] : imageRecords) {
@@ -395,6 +520,9 @@ void LargestContentfulPaintData::didPaintImage(Element& element, CachedImage* im
     m_pendingImageRecords.ensure(element, [] {
         return Vector<WeakPtr<CachedImage>> { };
     }).iterator->value.append(*image);
+#if USE(SUMMIT)
+    summitNotePaint(*this, element);
+#endif
 
     scheduleRenderingUpdateIfNecessary(element);
 }
@@ -437,6 +565,9 @@ void LargestContentfulPaintData::didPaintText(const RenderBlockFlow& formattingC
     element->ensureLargestContentfulPaintData().accumulatedTextRect.unite(localRect);
 
     m_paintedTextRecords.add(*element);
+#if USE(SUMMIT)
+    summitNotePaint(*this, *element);
+#endif
 
     scheduleRenderingUpdateIfNecessary(*element);
 }

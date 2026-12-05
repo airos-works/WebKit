@@ -31,6 +31,9 @@
 #include "CoordinatedTileBuffer.h"
 #include "FontRenderOptions.h"
 #include "GLContext.h"
+#if PLATFORM(HAIKU) && USE(LIBEPOXY)
+#include <epoxy/gl.h>
+#endif
 #include "GraphicsContextSkia.h"
 #include "GraphicsLayerCoordinated.h"
 #include "PlatformDisplay.h"
@@ -52,8 +55,25 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/gpu/ganesh/GrBackendSurface.h>
 #include <skia/gpu/ganesh/GrDirectContext.h>
 #include <skia/gpu/ganesh/SkImageGanesh.h>
+#if PLATFORM(HAIKU)
+#include <skia/core/SkBitmap.h>
+#include <skia/core/SkFont.h>
+#include <skia/core/SkRRect.h>
+#include <skia/effects/SkGradient.h>
+#endif
 #include <skia/gpu/ganesh/SkSurfaceGanesh.h>
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+#if PLATFORM(HAIKU)
+#include "ProcessCapabilities.h"
+#include <OS.h>
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <wtf/Condition.h>
+#include <wtf/Lock.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/NumberOfCores.h>
+#endif
 #include <wtf/SystemTracing.h>
 #include <wtf/text/StringToIntegerConversion.h>
 
@@ -61,12 +81,174 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SkiaPaintingEngine);
 
+#if PLATFORM(HAIKU)
+static bool canPerformAcceleratedRendering()
+{
+    if (!ProcessCapabilities::canUseAcceleratedBuffers())
+        return false;
+    // No shared display when EGL could not be set up (the process paints on
+    // the CPU, initializePlatformDisplayIfNeededHaiku): sharedDisplay() would
+    // abort, as a spare web process's warm-up did.
+    auto* display = PlatformDisplay::sharedDisplayIfExists();
+    auto* skiaGLContext = display ? display->skiaGLContext() : nullptr;
+    if (!skiaGLContext)
+        return false;
+    // Tiles are painted with Skia on the GPU where that has been measured to
+    // be faster: NVK (through zink) on the X399's GTX 1070, MotionMark 444
+    // against 397 and Design at 40 elements 33 frames a second against 22
+    // with four CPU painting threads (#198). Elsewhere on the CPU until
+    // measured: the ROCK 5's panfrost gained nothing, radeonsi is unmeasured.
+    // SUMMIT_GPU_TILES=1 or 0 chooses.
+    static const bool gpuTiles = [skiaGLContext] {
+        const char* value = getenv("SUMMIT_GPU_TILES");
+        if (value && *value)
+            return !strcmp(value, "1");
+        const char* renderer = skiaGLContext->makeContextCurrent() ? reinterpret_cast<const char*>(glGetString(GL_RENDERER)) : nullptr;
+        return renderer && strstr(renderer, "(MESA_NVK)");
+    }();
+    return gpuTiles;
+}
+
+bool SkiaPaintingEngine::paintsTilesOnGPUHaiku()
+{
+    return canPerformAcceleratedRendering();
+}
+
+#if USE(TEXTURE_MAPPER)
+// One pool of GPU painting threads per process. A pool per page meant new
+// threads for every page, each making its own GL context and compiling
+// Skia's programs again before its first tile: 24-37 ms for a new tab's
+// first tile on each thread on the X399, about 50 ms of its first frame,
+// against 1 ms a tile once warm. The threads also exited with their page,
+// releasing GL state late in thread teardown. SUMMIT_GPU_WORKERS_PER_PAGE=1
+// brings back a pool per page.
+RefPtr<WorkerPool> SkiaPaintingEngine::gpuPaintingWorkerPoolHaiku()
+{
+    static const bool perPage = [] {
+        const char* value = getenv("SUMMIT_GPU_WORKERS_PER_PAGE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    auto threads = SkiaPaintingEngine::numberOfGPUPaintingThreads();
+    if (!threads)
+        return nullptr;
+    if (perPage)
+        return WorkerPool::create("SkiaGPUWorker"_s, threads);
+    static LazyNeverDestroyed<Ref<WorkerPool>> pool;
+    static std::once_flag once;
+    std::call_once(once, [threads] {
+        pool.construct(WorkerPool::create("SkiaGPUWorker"_s, threads));
+    });
+    return pool.get().ptr();
+}
+
+// Draws what most pages' tiles start with (fills, rounded rectangles, a
+// gradient, a stroke, a clipped translucent layer, an image, text) on this
+// thread's Skia GL context, so that its programs are compiled.
+static void warmGPUPaintingThreadHaiku(const std::optional<SkFont>& font)
+{
+    auto& display = PlatformDisplay::sharedDisplay();
+    auto* glContext = display.skiaGLContext();
+    if (!glContext || !glContext->makeContextCurrent())
+        return;
+    auto* grContext = display.skiaGrContext();
+    if (!grContext)
+        return;
+    auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, SkImageInfo::MakeN32Premul(256, 256));
+    if (!surface)
+        return;
+    auto* canvas = surface->getCanvas();
+    canvas->clear(SK_ColorWHITE);
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    paint.setColor(0xff4e8d8a);
+    canvas->drawRect(SkRect::MakeXYWH(4, 4, 100, 40), paint);
+    canvas->drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(10, 50, 120, 60), 12, 12), paint);
+    SkPoint points[2] = { { 0, 0 }, { 256, 0 } };
+    const SkColor4f colors[2] = { SkColor4f::FromColor(0xff8ecae6), SkColor4f::FromColor(0xffffb703) };
+    paint.setShader(SkShaders::LinearGradient(points, SkGradient(SkGradient::Colors(SkSpan(colors), SkTileMode::kClamp), SkGradient::Interpolation())));
+    canvas->drawRect(SkRect::MakeXYWH(0, 120, 256, 60), paint);
+    paint.setShader(nullptr);
+    paint.setStyle(SkPaint::kStroke_Style);
+    paint.setStrokeWidth(2);
+    canvas->drawCircle(200, 60, 30, paint);
+    paint.setStyle(SkPaint::kFill_Style);
+    canvas->saveLayerAlpha(nullptr, 128);
+    canvas->clipRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(20, 190, 200, 50), 8, 8), true);
+    canvas->drawPaint(paint);
+    canvas->restore();
+    SkBitmap bitmap;
+    if (bitmap.tryAllocN32Pixels(32, 32)) {
+        bitmap.eraseColor(0xff336699);
+        canvas->drawImageRect(bitmap.asImage(), SkRect::MakeXYWH(140, 10, 64, 64), SkSamplingOptions(SkFilterMode::kLinear));
+    }
+    if (font) {
+        paint.setColor(SK_ColorBLACK);
+        static constexpr char text[] = "Summit Aa 0123";
+        canvas->drawSimpleText(text, sizeof(text) - 1, SkTextEncoding::kUTF8, 10, 30, *font, paint);
+    }
+    grContext->flushAndSubmit(surface.get(), GrSyncCpu::kYes);
+}
+
+void SkiaPaintingEngine::prewarmGPUPaintingThreadsHaiku(const SkFont* font)
+{
+    if (!canPerformAcceleratedRendering())
+        return;
+    RefPtr pool = gpuPaintingWorkerPoolHaiku();
+    if (!pool)
+        return;
+    unsigned threads = numberOfGPUPaintingThreads();
+    struct State {
+        Lock lock;
+        Condition condition;
+        unsigned started WTF_GUARDED_BY_LOCK(lock) { 0 };
+        unsigned finished WTF_GUARDED_BY_LOCK(lock) { 0 };
+    };
+    auto state = std::make_shared<State>();
+    std::optional<SkFont> warmFont;
+    if (font)
+        warmFont = *font;
+    for (unsigned i = 0; i < threads; ++i) {
+        pool->postTask([state, threads, warmFont] {
+            {
+                // Hold each task until all have started, so that every thread
+                // of the pool takes one.
+                Locker locker { state->lock };
+                ++state->started;
+                state->condition.notifyAll();
+                state->condition.waitFor(state->lock, 1_s, [&]() WTF_REQUIRES_LOCK(state->lock) {
+                    return state->started >= threads;
+                });
+            }
+            warmGPUPaintingThreadHaiku(warmFont);
+            Locker locker { state->lock };
+            ++state->finished;
+            state->condition.notifyAll();
+        });
+    }
+    Locker locker { state->lock };
+    state->condition.waitFor(state->lock, 2_s, [&]() WTF_REQUIRES_LOCK(state->lock) {
+        return state->finished >= threads;
+    });
+}
+#endif
+#endif
+
 SkiaPaintingEngine::SkiaPaintingEngine(sk_sp<GrContextThreadSafeProxy>&& threadSafeGrContext)
     : m_threadSafeGrContext(WTF::move(threadSafeGrContext))
 {
 }
 
 SkiaPaintingEngine::~SkiaPaintingEngine() = default;
+
+#if USE(SUMMIT)
+void SkiaPaintingEngine::setThreadSafeGrContextSummit(sk_sp<GrContextThreadSafeProxy>&& threadSafeGrContext)
+{
+    ASSERT(isMainThread());
+    m_threadSafeGrContext = WTF::move(threadSafeGrContext);
+    m_cachedImageFingerprint = 0;
+    m_cachedGPUAtlases.clear();
+}
+#endif
 
 std::unique_ptr<SkiaPaintingEngine> SkiaPaintingEngine::create(sk_sp<GrContextThreadSafeProxy>&& threadSafeGrContext)
 {
@@ -89,7 +271,18 @@ void SkiaPaintingEngine::paintIntoGraphicsContext(const GraphicsLayer& layer, Gr
 
     context.translate(-dirtyRect.x(), -dirtyRect.y());
     context.scale(contentsScale);
+#if PLATFORM(HAIKU)
+    // A large image an element shows for the first time is decoded on the
+    // image decoder's thread and painted when ready, as Cocoa's tiles do on
+    // their first paint; RenderLayerBacking only offers that on a layer's
+    // very first paint, and the root layer is painted many times while a
+    // page loads, so its pictures were decoded on the main thread while it
+    // painted (AVIF: 92 ms of a Guardian load in dav1d). An element that
+    // already shows its image still decodes in place, so nothing flickers.
+    layer.paintGraphicsLayerContents(context, clipRect, { GraphicsLayerPaintBehavior::DefaultAsynchronousImageDecode });
+#else
     layer.paintGraphicsLayerContents(context, clipRect);
+#endif
 }
 
 RefPtr<SkiaGPUAtlas> SkiaPaintingEngine::createAtlas(const SkiaImageAtlasLayout& layout, AtlasUploadCondition& uploadCondition)
@@ -201,11 +394,24 @@ Ref<SkiaRecordingResult> SkiaPaintingEngine::record(const GraphicsLayerCoordinat
     return result;
 }
 
+#if PLATFORM(HAIKU)
+void SkiaPaintingEngine::replay(const Ref<CoordinatedTileBuffer>& buffer, const Ref<SkiaRecordingResult>& recording, const IntRect& tileRect, const IntRect& dirtyRect, bool mayHaveNoTexture) const
+#else
 void SkiaPaintingEngine::replay(const Ref<CoordinatedTileBuffer>& buffer, const Ref<SkiaRecordingResult>& recording, const IntRect& tileRect, const IntRect& dirtyRect) const
+#endif
 {
     auto* canvas = buffer->canvas();
     if (!canvas)
         return;
+
+#if PLATFORM(HAIKU)
+    // SUMMIT_TILE_PAINT_TRACE=1: how long each tile takes to paint, on which thread.
+    static const bool tracePaints = [] {
+        const char* value = getenv("SUMMIT_TILE_PAINT_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    const bigtime_t startedAt = tracePaints ? system_time() : 0;
+#endif
 
     auto replayPicture = [](const sk_sp<SkPicture>& picture, SkCanvas* canvas, const IntRect& recordRect, const IntRect& tileRect, const IntRect& dirtyRect, bool isAcceleratedBuffer) {
         canvas->save();
@@ -221,8 +427,16 @@ void SkiaPaintingEngine::replay(const Ref<CoordinatedTileBuffer>& buffer, const 
         canvas->restore();
     };
 
+#if USE(TEXTURE_MAPPER)
+    // A GPU tile is a texture of the dirty rect's size, painted with this
+    // thread's Skia GL context as a CPU tile is; images drawn on another
+    // context are waited for and rewrapped by SkiaReplayCanvas.
+    const bool isAcceleratedBuffer = false;
+    const bool needsReplayCanvas = recording->hasFences() || recording->hasGPUAtlases();
+#else
     const bool isAcceleratedBuffer = buffer->isBackedByOpenGL();
     const bool needsReplayCanvas = recording->hasGPUAtlases();
+#endif
 
     WTFBeginSignpost(canvas, PaintTile, "Skia/%s threaded, dirty region %ix%i+%i+%i, distance %u", isAcceleratedBuffer ? "GPU" : "CPU", dirtyRect.x(), dirtyRect.y(), dirtyRect.width(), dirtyRect.height(), buffer->distance());
 
@@ -235,7 +449,54 @@ void SkiaPaintingEngine::replay(const Ref<CoordinatedTileBuffer>& buffer, const 
     } else
         replayPicture(recording->picture(), canvas, recording->recordRect(), tileRect, dirtyRect, isAcceleratedBuffer);
     WTFEndSignpost(canvas, PaintTile);
+
+#if PLATFORM(HAIKU)
+    if (mayHaveNoTexture && !buffer->isBackedByOpenGL()) {
+        auto& unacceleratedBuffer = static_cast<CoordinatedUnacceleratedTileBuffer&>(buffer.get());
+        unacceleratedBuffer.noteIfTransparent();
+        // SUMMIT_EMPTY_TILE_TRACE=1: tiles whose replay drew nothing.
+        static const bool traceEmpty = [] {
+            const char* value = getenv("SUMMIT_EMPTY_TILE_TRACE");
+            return value && value[0] == '1' && !value[1];
+        }();
+        if (traceEmpty && unacceleratedBuffer.isTransparent()) {
+            auto cull = recording->picture() ? recording->picture()->cullRect() : SkRect::MakeEmpty();
+            fprintf(stderr, "Summit empty tile: tile=%d,%d %dx%d dirty=%d,%d %dx%d record=%d,%d %dx%d cull=%.0f,%.0f %.0fx%.0f ops=%d replayCanvas=%d\n",
+                tileRect.x(), tileRect.y(), tileRect.width(), tileRect.height(), dirtyRect.x(), dirtyRect.y(), dirtyRect.width(), dirtyRect.height(),
+                recording->recordRect().x(), recording->recordRect().y(), recording->recordRect().width(), recording->recordRect().height(),
+                cull.x(), cull.y(), cull.width(), cull.height(), recording->picture() ? recording->picture()->approximateOpCount() : -1,
+                needsReplayCanvas);
+        }
+    }
+    if (tracePaints) {
+        fprintf(stderr, "Summit tile paint: tile=%d,%d %dx%d distance=%u paint=%.1f thread=%d at=%lld\n", tileRect.x(), tileRect.y(), dirtyRect.width(), dirtyRect.height(),
+            buffer->distance(), (system_time() - startedAt) / 1000.0, static_cast<int>(find_thread(nullptr)), static_cast<long long>(system_time()));
+    }
+#endif
 }
+
+#if PLATFORM(HAIKU) && USE(TEXTURE_MAPPER)
+unsigned SkiaPaintingEngine::numberOfGPUPaintingThreads()
+{
+    static std::once_flag onceFlag;
+    static unsigned numberOfThreads = 0;
+
+    std::call_once(onceFlag, [] {
+        // By default, use 2 GPU worker threads if there are four or more CPU cores, otherwise use 1 thread only.
+        numberOfThreads = WTF::numberOfProcessorCores() >= 4 ? 2 : 1;
+
+        if (const char* envString = getenv("WEBKIT_SKIA_GPU_PAINTING_THREADS")) {
+            auto newValue = parseInteger<unsigned>(StringView::fromLatin1(envString));
+            if (newValue && *newValue >= 1 && *newValue <= 4)
+                numberOfThreads = *newValue;
+            else
+                WTFLogAlways("The number of Skia/GPU painting threads is not between 1 and 4. Using the default value %u\n", numberOfThreads);
+        }
+    });
+
+    return numberOfThreads;
+}
+#endif
 
 bool SkiaPaintingEngine::shouldUseDMABufAtlasTextures()
 {

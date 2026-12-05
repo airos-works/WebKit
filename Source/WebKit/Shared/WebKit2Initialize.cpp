@@ -34,6 +34,7 @@
 #include <wtf/RefCounted.h>
 #include <wtf/RunLoop.h>
 #include <wtf/RuntimeApplicationChecks.h>
+#include <wtf/Threading.h>
 
 namespace WebKit {
 
@@ -41,6 +42,13 @@ namespace WebKit {
 
 void InitializeWebKit2()
 {
+#if PLATFORM(HAIKU)
+    // The main thread is WTF's first thread (initializeMainThread asserts
+    // it): JSC::initialize() can start one first, as JITDump's writer queue
+    // does (JSC_useJITDump=1 stopped every process at start).
+    WTF::initialize();
+    WTF::Thread::currentSingleton();
+#endif
     JSC::initialize();
     WTF::initializeMainThread();
     WebCore::initializeCommonAtomStrings();

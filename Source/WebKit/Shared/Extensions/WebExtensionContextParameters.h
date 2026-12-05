@@ -28,6 +28,9 @@
 #if ENABLE(WK_WEB_EXTENSIONS)
 
 #include "APIData.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include "ContentWorldShared.h"
+#endif
 #include "WebExtensionContextIdentifier.h"
 #include "WebExtensionStorageAccessLevel.h"
 #include "WebExtensionTabIdentifier.h"
@@ -63,6 +66,9 @@ struct WebExtensionContextParameters {
 
     URL baseURL;
     String uniqueIdentifier;
+#if USE(SUMMIT_EXTENSIONS)
+    std::optional<ContentWorldIdentifier> contentScriptWorldIdentifier;
+#endif
     HashSet<String> unsupportedAPIs;
 
     WebExtensionPermissionsMap grantedPermissions;
@@ -78,7 +84,7 @@ struct WebExtensionContextParameters {
     PAL::SessionID defaultSessionID;
 
     std::optional<WebCore::PageIdentifier> backgroundPageIdentifier;
-#if ENABLE(INSPECTOR_EXTENSIONS)
+#if ENABLE(INSPECTOR_EXTENSIONS) || USE(SUMMIT_EXTENSIONS)
     Vector<WebExtensionPageIdentifierTuple> inspectorPageIdentifiers;
     Vector<WebExtensionPageIdentifierTuple> inspectorBackgroundPageIdentifiers;
 #endif

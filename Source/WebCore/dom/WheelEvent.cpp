@@ -60,6 +60,7 @@ inline WheelEvent::WheelEvent(const AtomString& type, const Init& initializer)
     , m_deltaY(initializer.deltaY ? initializer.deltaY : wheelDeltaToDelta(initializer.wheelDeltaY))
     , m_deltaZ(initializer.deltaZ)
     , m_deltaMode(initializer.deltaMode)
+    , m_momentum(initializer.momentum)
 {
 }
 
@@ -93,6 +94,7 @@ inline WheelEvent::WheelEvent(const PlatformWheelEvent& event, RefPtr<WindowProx
     , m_deltaX(-event.deltaX())
     , m_deltaY(-event.deltaY())
     , m_deltaMode(determineDeltaMode(event))
+    , m_momentum(event.isMomentumEvent())
     , m_underlyingPlatformEvent(event)
 {
 }

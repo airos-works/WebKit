@@ -32,6 +32,10 @@
 #include <WebCore/ProtectionSpace.h>
 #include <WebCore/ResourceResponse.h>
 #include <WebCore/ShouldRelaxThirdPartyCookieBlocking.h>
+#if PLATFORM(HAIKU)
+#include <WebCore/NetworkLoadMetrics.h>
+#include <WebCore/SharedBuffer.h>
+#endif
 #include <wtf/FileHandle.h>
 #include <wtf/MonotonicTime.h>
 
@@ -41,6 +45,14 @@ class SharedBuffer;
 }
 
 namespace WebKit {
+
+#if PLATFORM(HAIKU)
+// The Cookie header the data task would send for this request from the
+// cookie jar (empty when none): extensions see and change it (#366, #372).
+// A request that already carries a Cookie header sends that instead (an
+// empty one: no cookies).
+String webRequestCookieHeaderHaiku(NetworkSession&, const WebCore::ResourceRequest&, std::optional<WebCore::FrameIdentifier>, std::optional<WebPageProxyIdentifier>, WebCore::StoredCredentialsPolicy);
+#endif
 
 class NetworkDataTaskCurl final : public NetworkDataTask, public WebCore::CurlRequestClient {
 public:
@@ -71,13 +83,19 @@ private:
     Ref<WebCore::CurlRequest> createCurlRequest(WebCore::ResourceRequest&&, RequestStatus = RequestStatus::NewRequest);
     void curlDidSendData(WebCore::CurlRequest&, unsigned long long, unsigned long long) override;
     void curlDidReceiveResponse(WebCore::CurlRequest&, WebCore::CurlResponse&&) override;
+#if PLATFORM(HAIKU)
+    String remoteIPHaiku() const final { return m_remoteIPHaiku; }
+    String m_remoteIPHaiku;
+#endif
+#if PLATFORM(HAIKU)
+    void curlDidReceiveInformationalResponse(WebCore::CurlRequest&, WebCore::CurlResponse&&) override;
+#endif
     void curlDidReceiveData(WebCore::CurlRequest&, Ref<WebCore::SharedBuffer>&&) override;
     void curlDidComplete(WebCore::CurlRequest&, WebCore::NetworkLoadMetrics&&) override;
     void curlDidFailWithError(WebCore::CurlRequest&, WebCore::ResourceError&&, WebCore::CertificateInfo&&) override;
 
     void invokeDidReceiveResponse();
 
-    bool shouldStartHTTPRedirection();
     bool shouldRedirectAsGET(const WebCore::ResourceRequest&, bool crossOrigin);
     void willPerformHTTPRedirection();
 
@@ -91,6 +109,7 @@ private:
 
     bool isThirdPartyRequest(const WebCore::ResourceRequest&);
     bool shouldBlockCookies(const WebCore::ResourceRequest&);
+    std::optional<WebCore::FrameIdentifier> frameIDForStorageAccess() const;
     void blockCookies();
     void unblockCookies();
 
@@ -102,6 +121,10 @@ private:
 
     Markable<WebCore::FrameIdentifier> m_frameID;
     Markable<WebPageProxyIdentifier> m_webPageProxyID;
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    void sendProtectionEventHaiku(ASCIILiteral kind, const WebCore::ResourceRequest&, const String& canonicalName);
+#endif
+    bool m_navigationLosesFrameSpecificStorageAccess { false };
     const RefPtr<WebCore::SecurityOrigin> m_sourceOrigin;
 
     State m_state { State::Suspended };
@@ -115,6 +138,22 @@ private:
     FileSystem::FileHandle m_downloadDestinationFile;
 
     bool m_blockingCookies { false };
+#if PLATFORM(HAIKU)
+    // A preconnect (PreconnectTask): connect and stop before the request.
+    bool m_preconnectOnlyHaiku { false };
+
+    // A navigation's response without a Content-Type is typed from its first
+    // bytes (MIME Sniffing, "rules for identifying an unknown MIME type"), as
+    // CFNetwork and libsoup do: its data is held until then, and while the
+    // client decides what to do with it.
+    enum class SniffStateHaiku : uint8_t { None, Buffering, AwaitingPolicy };
+    bool shouldSniffHaiku() const;
+    void finishSniffingHaiku();
+    void replaySniffedHaiku();
+    SniffStateHaiku m_sniffStateHaiku { SniffStateHaiku::None };
+    WebCore::SharedBufferBuilder m_sniffBufferHaiku;
+    std::optional<WebCore::NetworkLoadMetrics> m_sniffCompletionHaiku;
+#endif
 
     MonotonicTime m_startTime;
     bool m_failsTAOCheck { false };

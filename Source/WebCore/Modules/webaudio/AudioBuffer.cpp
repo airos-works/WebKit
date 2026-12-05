@@ -336,6 +336,9 @@ bool AudioBuffer::copyTo(AudioBuffer& other) const
         memcpySpan(other.rawChannelData(channelIndex), m_channels[channelIndex]->typedSpan().first(length()));
 
     other.m_noiseInjectionMultiplier = m_noiseInjectionMultiplier;
+#if USE(SUMMIT)
+    other.m_noiseInjectionSalt = m_noiseInjectionSalt;
+#endif
     return true;
 }
 
@@ -358,8 +361,13 @@ void AudioBuffer::applyNoiseIfNeeded()
     if (!m_noiseInjectionMultiplier)
         return;
 
-    for (auto& channel : m_channels)
+    for (auto& channel : m_channels) {
+#if USE(SUMMIT)
+        AudioUtilities::applyNoise(channel->typedMutableSpan(), m_noiseInjectionMultiplier, m_noiseInjectionSalt);
+#else
         AudioUtilities::applyNoise(channel->typedMutableSpan(), m_noiseInjectionMultiplier);
+#endif
+    }
 
     m_noiseInjectionMultiplier = 0;
 }

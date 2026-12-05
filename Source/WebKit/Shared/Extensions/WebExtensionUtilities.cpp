@@ -254,6 +254,28 @@ JSObjectRef toJSError(JSContextRef context, const String& callingAPIName, const 
     return toJSError(context, toErrorString(callingAPIName, sourceKey, underlyingErrorString));
 }
 
+#if !PLATFORM(COCOA) && (!USE(GLIB) || USE(SUMMIT_EXTENSIONS))
+// Cocoa and GLib have their own (WebExtensionUtilities.mm, WebExtensionUtilitiesGLib.cpp); Summit WPE uses this one.
+JSObjectRef toJSRejectedPromise(JSContextRef context, const String& callingAPIName, const String& sourceKey, const String& underlyingErrorString)
+{
+    ASSERT(context);
+    JSObjectRef reject = nullptr;
+    JSObjectRef promise = JSObjectMakeDeferredPromise(context, nullptr, &reject, nullptr);
+    if (!promise)
+        return nullptr;
+
+    // Creating the error can allocate and collect. Keep both the promise and
+    // its rejection function rooted until the reason belongs to the promise.
+    JSValueProtect(context, promise);
+    JSValueProtect(context, reject);
+    JSValueRef reason = toJSError(context, callingAPIName, sourceKey, underlyingErrorString);
+    JSObjectCallAsFunction(context, reject, nullptr, 1, &reason, nullptr);
+    JSValueUnprotect(context, reject);
+    JSValueUnprotect(context, promise);
+    return promise;
+}
+#endif
+
 static String classToClassString(JSON::Value::Type classType, bool plural = false)
 {
     switch (classType) {

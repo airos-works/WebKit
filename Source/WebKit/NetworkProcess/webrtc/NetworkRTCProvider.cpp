@@ -32,6 +32,9 @@
 #include "LibWebRTCSocketClient.h"
 #include "Logging.h"
 #include "NetworkConnectionToWebProcess.h"
+#if USE(SUMMIT) && OS(ANDROID)
+#include "MDNSResponderSummit.h"
+#endif
 #include "NetworkProcess.h"
 #include "NetworkRTCProviderMessages.h"
 #include "NetworkSession.h"
@@ -42,6 +45,12 @@
 #include <WebCore/LibWebRTCProvider.h>
 #include <wtf/MainThread.h>
 #include <wtf/text/WTFString.h>
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+#include <WebCore/CurlNetworkSettingsHaiku.h>
+#include <netinet/in.h>
+#include <wtf/Threading.h>
+#include <wtf/text/MakeString.h>
+#endif
 
 #if PLATFORM(COCOA)
 #include "NetworkRTCTCPSocketCocoa.h"
@@ -216,6 +225,27 @@ void NetworkRTCProvider::createResolver(LibWebRTCResolverIdentifier identifier, 
         return;
     }
 
+#if USE(SUMMIT) && OS(ANDROID)
+    // A host candidate's name: Android's resolver asks mDNS for ".local"
+    // names only on some versions, so the network process asks itself. A
+    // name this process registered (for any web process) resolves to the
+    // very address it was registered for, not the default one below.
+    if (address.endsWithIgnoringASCIICase(".local"_s) || address.endsWithIgnoringASCIICase(".local."_s)) {
+        MDNSResponderSummit::resolve(address, [connection = m_connection, identifier](std::optional<in_addr> result) {
+            RefPtr protectedConnection = connection.get();
+            if (!protectedConnection)
+                return;
+            if (!result) {
+                protectedConnection->connection().send(Messages::WebRTCResolver::ResolvedAddressError(1), identifier);
+                return;
+            }
+            Vector<RTCNetwork::IPAddress> ipAddresses { RTCNetwork::IPAddress { webrtc::IPAddress { *result } } };
+            protectedConnection->connection().send(Messages::WebRTCResolver::SetResolvedAddress(ipAddresses), identifier);
+        });
+        return;
+    }
+#endif
+
     RefPtr connection = m_connection.get();
     auto registeredAddress = connection ? protect(connection->mdnsRegister())->registeredAddress(address) : String { };
     if (!registeredAddress.isNull()) {
@@ -230,6 +260,7 @@ void NetworkRTCProvider::createResolver(LibWebRTCResolverIdentifier identifier, 
         }, identifier);
         return;
     }
+
 
     WebCore::DNSCompletionHandler completionHandler = [connection = m_connection, identifier](auto&& result) {
         RELEASE_ASSERT(isMainRunLoop());
@@ -248,6 +279,37 @@ void NetworkRTCProvider::createResolver(LibWebRTCResolverIdentifier identifier, 
         protectedConnection->connection().send(Messages::WebRTCResolver::SetResolvedAddress(ipAddresses), identifier);
     };
 
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // Names are looked up as the session's requests look them up (#413):
+    // none in a Tor session or one without settings, none that its proxy
+    // resolves, and over DNS over HTTPS when the session uses it.
+    {
+        RefPtr settings = connection ? NetworkProcess::singleton().networkSettingsHaiku(connection->sessionID()) : nullptr;
+        URL probe { makeString("https://"_s, address.contains(':') ? makeString('[', address, ']') : address, '/') };
+        if (!settings || settings->isTorHaiku() || settings->proxyResolvesNames(probe)) {
+            completionHandler(makeUnexpected(WebCore::DNSError::CannotResolve));
+            return;
+        }
+        if (settings->usesSecureDNS(probe)) {
+            Thread::create("DNS resolve"_s, [settings = WTF::move(settings), address = WTF::move(address).isolatedCopy(), completionHandler = WTF::move(completionHandler)]() mutable {
+                Vector<WebCore::IPAddress> addresses;
+                for (auto& [storage, length] : settings->resolveHaiku(address, 443)) {
+                    if (storage.ss_family == AF_INET)
+                        addresses.append(WebCore::IPAddress { reinterpret_cast<const struct sockaddr_in*>(&storage)->sin_addr });
+                    else if (storage.ss_family == AF_INET6)
+                        addresses.append(WebCore::IPAddress { reinterpret_cast<const struct sockaddr_in6*>(&storage)->sin6_addr });
+                }
+                callOnMainRunLoop([addresses = WTF::move(addresses), completionHandler = WTF::move(completionHandler)]() mutable {
+                    if (addresses.isEmpty())
+                        completionHandler(makeUnexpected(WebCore::DNSError::CannotResolve));
+                    else
+                        completionHandler(WTF::move(addresses));
+                });
+            }, ThreadType::Network)->detach();
+            return;
+        }
+    }
+#endif
     WebCore::resolveDNS(address, identifier.toUInt64(), WTF::move(completionHandler));
 }
 

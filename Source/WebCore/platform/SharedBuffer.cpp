@@ -703,9 +703,27 @@ void SharedBufferBuilder::appendDataSegment(Ref<DataSegment>&& segment)
     m_size += size;
 }
 
+#if PLATFORM(HAIKU)
+// Vector::appendContainerWithMapping() reserves exactly the new size, so
+// appending one segment at a time reallocated and moved every segment held so
+// far: a response the network process kept for the disk cache, 16 KB at a
+// time, cost it 93 % of a core and 6 MB/s for 200 MB (quadratic, #215). The
+// segment list grows geometrically instead.
+template<typename Segments>
+static void reserveForAppendHaiku(Segments& segments, size_t added)
+{
+    size_t needed = segments.size() + added;
+    if (needed > segments.capacity())
+        segments.reserveCapacity(std::max<size_t>(needed, segments.capacity() + segments.capacity() / 2 + 16));
+}
+#endif
+
 void SharedBufferBuilder::append(const FragmentedSharedBuffer& data)
 {
     m_state = State::Stale;
+#if PLATFORM(HAIKU)
+    reserveForAppendHaiku(m_segments, data.m_segments.size());
+#endif
     m_segments.appendContainerWithMapping(data.m_segments, [&](auto& element) {
         SharedBuffer::DataSegmentVectorEntry entry { m_size, element.segment.copyRef() };
         m_size += element.segment->size();
@@ -729,6 +747,9 @@ void SharedBufferBuilder::append(Vector<uint8_t>&& data)
 void SharedBufferBuilder::appendSpans(const Vector<std::span<const uint8_t>>& spans)
 {
     m_state = State::Stale;
+#if PLATFORM(HAIKU)
+    reserveForAppendHaiku(m_segments, spans.size());
+#endif
     m_segments.appendContainerWithMapping(spans, [&](auto& span) {
         SharedBuffer::DataSegmentVectorEntry entry { m_size, DataSegment::create(span) };
         m_size += span.size();

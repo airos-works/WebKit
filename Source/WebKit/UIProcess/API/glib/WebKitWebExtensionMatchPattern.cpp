@@ -42,7 +42,7 @@ using namespace WebKit;
  * Since: 2.48
  */
 struct _WebKitWebExtensionMatchPattern {
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
     explicit _WebKitWebExtensionMatchPattern(RefPtr<WebExtensionMatchPattern>&& matchPattern)
         : matchPattern(WTF::move(matchPattern))
     {
@@ -65,7 +65,7 @@ struct _WebKitWebExtensionMatchPattern {
 
 G_DEFINE_BOXED_TYPE(WebKitWebExtensionMatchPattern, webkit_web_extension_match_pattern, webkit_web_extension_match_pattern_ref, webkit_web_extension_match_pattern_unref)
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
 
 /**
  * webkit_web_extension_match_pattern_register_custom_url_scheme:

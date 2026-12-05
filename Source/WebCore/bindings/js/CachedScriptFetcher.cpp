@@ -34,6 +34,11 @@
 #include "DocumentResourceLoader.h"
 #include "Settings.h"
 #include "WorkerOrWorkletGlobalScope.h"
+#if USE(SUMMIT)
+#include "CommonVM.h"
+#include "JSDOMGlobalObject.h"
+#include <JavaScriptCore/CallFrameInlines.h>
+#endif
 
 namespace WebCore {
 
@@ -64,7 +69,34 @@ RefPtr<CachedResource> CachedScriptFetcher::requestResourceWithCache(Document& d
     options.nonce = m_nonce;
     options.destination = destination;
 
+#if USE(SUMMIT)
+    // Firefox lets an extension's content script put that extension's own
+    // files into the page as scripts even when they are not web-accessible
+    // (Vue.js devtools' Firefox package inserts <script src> for its page
+    // script). The element is inserted, or its src set, by the script running
+    // now: when that script's realm is an extension's content-script world,
+    // the request names the world and the extension's URL scheme handler
+    // serves its own files to it (WebExtensionURLSchemeHandlerHaiku.cpp).
+    // The header has a Sec- prefix so page script cannot add it to a fetch
+    // or XHR, and such a response is not kept in the memory cache, so the
+    // page cannot reuse it either. Only no-cors loads: a crossorigin script
+    // would need the header to pass a CORS check.
+    String contentScriptWorld;
+    if (crossOriginMode.isNull() && (sourceURL.protocolIs("webkit-extension"_s) || sourceURL.protocolIs("chrome-extension"_s) || sourceURL.protocolIs("moz-extension"_s))) {
+        auto& vm = commonVM();
+        auto* global = vm.entryScope && vm.topCallFrame ? dynamicDowncast<JSDOMGlobalObject>(vm.topCallFrame->lexicalGlobalObject(vm)) : nullptr;
+        if (global && !global->world().isNormal() && global->world().name().startsWith("WebExtension-"_s)) {
+            contentScriptWorld = global->world().name();
+            options.cachingPolicy = CachingPolicy::DisallowCaching;
+        }
+    }
+#endif
+
     auto request = createPotentialAccessControlRequest(URL { sourceURL }, WTF::move(options), document, crossOriginMode);
+#if USE(SUMMIT)
+    if (!contentScriptWorld.isEmpty())
+        request.resourceRequest().setHTTPHeaderField(String { "Sec-Summit-Content-Script-World"_s }, contentScriptWorld);
+#endif
     request.upgradeInsecureRequestIfNeeded(document);
     request.setCharset(m_charset);
     request.setInternalPriority(WTF::move(resourceLoadPriority));

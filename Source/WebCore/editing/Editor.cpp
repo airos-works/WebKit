@@ -1463,10 +1463,13 @@ bool Editor::insertTextWithoutSendingTextEvent(const String& text, bool selectIn
     if (!shouldInsertText(text, selection.toNormalizedRange(), EditorInsertAction::Typed))
         return true;
 
-    // FIXME: Should pass false to updateMarkersForWordsAffectedByEditing() to not remove markers if
-    // a leading or trailing no-break space is being inserted. See <https://webkit.org/b/212098>.
-    bool isStartOfNewWord = deprecatedIsSpaceOrNewline(selection.visibleStart().characterBefore());
-    updateMarkersForWordsAffectedByEditing(deprecatedIsSpaceOrNewline(text[0]) || isStartOfNewWord);
+    if (CheckedPtr markers = document().markersIfExists(); markers && markers->hasMarkers()) {
+        // FIXME: Should pass false to updateMarkersForWordsAffectedByEditing() to not remove markers if
+        // a leading or trailing no-break space is being inserted. See <https://webkit.org/b/212098>.
+        // Resolving the preceding visible character is unnecessary without markers.
+        bool atWordBoundary = deprecatedIsSpaceOrNewline(text[0]) || deprecatedIsSpaceOrNewline(selection.visibleStart().characterBefore());
+        updateMarkersForWordsAffectedByEditing(atWordBoundary);
+    }
 
     bool shouldConsiderApplyingAutocorrection = false;
     if (text == " "_s || text == "\t"_s)
@@ -2968,7 +2971,7 @@ String Editor::misspelledWordAtCaretOrRange(Node* clickedNode) const
     int wordLength = word.length();
     int misspellingLocation = -1;
     int misspellingLength = 0;
-    textChecker()->checkSpellingOfString(word, &misspellingLocation, &misspellingLength);
+    textChecker()->checkSpellingOfStringForNode(word, wordRange->start.container.ptr(), &misspellingLocation, &misspellingLength);
 
     return misspellingLength == wordLength ? word : String();
 }
@@ -2983,7 +2986,7 @@ String Editor::misspelledSelectionString() const
 
     int misspellingLocation = -1;
     int misspellingLength = 0;
-    textChecker()->checkSpellingOfString(selectedString, &misspellingLocation, &misspellingLength);
+    textChecker()->checkSpellingOfStringForNode(selectedString, document().selection().selection().start().containerNode(), &misspellingLocation, &misspellingLength);
 
     // The selection only counts as misspelled if the selected text is exactly one misspelled word
     if (misspellingLength != length)

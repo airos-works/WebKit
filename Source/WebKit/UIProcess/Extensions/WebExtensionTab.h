@@ -37,6 +37,9 @@
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WeakPtr.h>
+#if USE(SUMMIT_EXTENSIONS)
+#include "haiku/WebExtensionActiveTabGrant.h"
+#endif
 #if PLATFORM(COCOA)
 #include "CocoaImage.h"
 #include <wtf/WeakObjCPtr.h>
@@ -49,6 +52,7 @@ OBJC_PROTOCOL(WKWebExtensionTab);
 
 namespace WebKit {
 
+class WebPageProxy;
 class WebExtensionContext;
 class WebExtensionWindow;
 class WebProcessProxy;
@@ -74,8 +78,20 @@ public:
     }
 
     explicit WebExtensionTab(const WebExtensionContext&, WKWebExtensionTab *);
+#if USE(SUMMIT_EXTENSIONS)
+    WebExtensionTab(const WebExtensionContext&, WebPageProxy&);
+    RefPtr<WebPageProxy> nativePage() const;
+    bool isDiscarded() const;
+    URL nativeCommittedOrigin() const;
+    bool grantNativeTemporaryPermission();
+    bool hasNativeTemporaryPermission(const URL&) const;
+    bool nativeTemporaryPermissionMatches(const WebExtensionMatchPattern::MatchPatternSet& patterns) const { return m_nativeActiveTabGrant.matchesAnyPattern(patterns); }
+    bool clearNativeUserGesture();
+    void nativeDidCommitNavigation();
+    bool isValid() const;
+#endif
 
-    enum class ChangedProperties : uint16_t {
+    enum class ChangedProperties : uint32_t {
         Loading      = 1 << 1,
         Muted        = 1 << 2,
         Pinned       = 1 << 3,
@@ -85,6 +101,21 @@ public:
         Title        = 1 << 7,
         URL          = 1 << 8,
         ZoomFactor   = 1 << 9,
+#if USE(SUMMIT_EXTENSIONS)
+        // The tab joined or left a tab group (changeInfo.groupId). Not in
+        // allChangedProperties(): it is reported only when it changes.
+        GroupIdentifier = 1 << 10,
+        // changeInfo.favIconUrl, discarded, autoDiscardable, hidden,
+        // attention, sharingState and splitViewId: each reported only when it
+        // changes, like groupId.
+        Icon            = 1 << 11,
+        Discarded       = 1 << 12,
+        AutoDiscardable = 1 << 13,
+        Hidden          = 1 << 14,
+        Attention       = 1 << 15,
+        SharingState    = 1 << 16,
+        SplitView       = 1 << 17,
+#endif
     };
 
     static constexpr OptionSet<ChangedProperties> allChangedProperties()
@@ -112,6 +143,11 @@ public:
     WebExtensionTabParameters parameters() const;
     enum class ValueSource : bool { Snapshot, Live };
     WebExtensionTabParameters changedParameters(ValueSource = ValueSource::Live) const;
+#if USE(SUMMIT_EXTENSIONS)
+    // Summit reads the changed values when the event is delivered, after access is checked again
+    // (WebExtensionContext::didChangeTabProperties). An empty set means changedProperties().
+    WebExtensionTabParameters changedParameters(OptionSet<ChangedProperties>) const;
+#endif
 
     enum class HasChanges : bool { No, Yes };
     HasChanges removeUnchangedParameters(WebExtensionTabParameters&);
@@ -201,6 +237,10 @@ public:
 
     bool isActive() const;
     void activate(CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+#if USE(SUMMIT_EXTENSIONS)
+    // In the tab's own window, or into another window; -1 puts it after the last tab.
+    void moveToIndex(int32_t, WebExtensionWindow* into, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+#endif
 
     bool isSelected() const;
     void setSelected(bool, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
@@ -231,6 +271,10 @@ private:
     void redactIfNeeded(WebExtensionTabParameters&) const;
 
     WeakPtr<WebExtensionContext> m_extensionContext;
+#if USE(SUMMIT_EXTENSIONS)
+    WeakPtr<WebPageProxy> m_nativePage;
+    WebExtensionActiveTabGrant m_nativeActiveTabGrant;
+#endif
 #if PLATFORM(COCOA)
     WeakObjCPtr<WKWebExtensionTab> m_delegate;
 #endif

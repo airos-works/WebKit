@@ -1,0 +1,14 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// What Firefox's contentScripts.register() settles with:
+// https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/contentScripts/RegisteredContentScript
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIRegisteredContentScriptHaiku {
+
+    void unregister([Optional, CallbackHandler] function callback);
+
+};

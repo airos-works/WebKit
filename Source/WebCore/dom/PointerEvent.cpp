@@ -80,7 +80,8 @@ Ref<PointerEvent> PointerEvent::create(const AtomString& type, std::expected<Mou
 
 Ref<PointerEvent> PointerEvent::create(const AtomString& type, std::expected<MouseButton, MouseButtonState> button, const MouseEvent& mouseEvent, PointerID pointerId, const String& pointerType, CanBubble canBubble, IsCancelable isCancelable)
 {
-    return adoptRef(*new PointerEvent(type, button, mouseEvent, pointerId, pointerType, canBubble, isCancelable, typeIsComposed(type)));
+    auto composed = canBubble == CanBubble::No ? IsComposed::No : typeIsComposed(type);
+    return adoptRef(*new PointerEvent(type, button, mouseEvent, pointerId, pointerType, canBubble, isCancelable, composed));
 }
 
 Ref<PointerEvent> PointerEvent::create(const AtomString& type, PointerID pointerId, const String& pointerType, IsPrimary isPrimary)
@@ -128,10 +129,23 @@ auto PointerEvent::angleFromTilt(long tiltX, long tiltY) -> PointerEventAngle
 // This algorithm is equivalent to the one provided in https://w3c.github.io/pointerevents/#converting-between-tiltx-tilty-and-altitudeangle-azimuthangle.
 auto PointerEvent::tiltFromAngle(double altitudeAngle, double azimuthAngle) -> PointerEventTilt
 {
-    double tiltXRadians = WTF::areEssentiallyEqual(altitudeAngle, 0.0) ? cos(azimuthAngle) * piOverTwoDouble : atan(cos(azimuthAngle) / tan(altitudeAngle));
-    double tiltYRadians = WTF::areEssentiallyEqual(altitudeAngle, 0.0) ? sin(azimuthAngle) * piOverTwoDouble : atan(sin(azimuthAngle) / tan(altitudeAngle));
+    if (!altitudeAngle) {
+        // A pen in the screen plane has 90 degrees of tilt on each
+        // projected axis, except where the projection is exactly zero.
+        long tiltX = 0;
+        if (azimuthAngle != piOverTwoDouble && azimuthAngle != 3 * piOverTwoDouble)
+            tiltX = cos(azimuthAngle) > 0 ? 90 : -90;
+        long tiltY = 0;
+        if (azimuthAngle && azimuthAngle != std::numbers::pi && azimuthAngle != radiansPerTurnDouble)
+            tiltY = sin(azimuthAngle) > 0 ? 90 : -90;
+        return { tiltX, tiltY };
+    }
 
-    return { static_cast<long>(round(tiltXRadians * degreesPerRadianDouble)), static_cast<long>(round(tiltYRadians * degreesPerRadianDouble)) };
+    double tangent = tan(altitudeAngle);
+    auto tilt = [&](double projection) {
+        return static_cast<long>(floor(atan(projection / tangent) * degreesPerRadianDouble + 0.5));
+    };
+    return { tilt(cos(azimuthAngle)), tilt(sin(azimuthAngle)) };
 }
 
 PointerEvent::PointerEvent(const AtomString& type, Init&& initializer, IsTrusted isTrusted)
@@ -141,33 +155,32 @@ PointerEvent::PointerEvent(const AtomString& type, Init&& initializer, IsTrusted
     , m_height(initializer.height)
     , m_pressure(initializer.pressure)
     , m_tangentialPressure(initializer.tangentialPressure)
-    , m_tiltX(initializer.tiltX)
-    , m_tiltY(initializer.tiltY)
+    , m_tiltX(initializer.tiltX.value_or(0))
+    , m_tiltY(initializer.tiltY.value_or(0))
     , m_twist(initializer.twist)
-    , m_altitudeAngle(initializer.altitudeAngle)
-    , m_azimuthAngle(initializer.azimuthAngle)
+    , m_altitudeAngle(initializer.altitudeAngle.value_or(piOverTwoDouble))
+    , m_azimuthAngle(initializer.azimuthAngle.value_or(0))
+    , m_persistentDeviceId(initializer.persistentDeviceId)
     , m_pointerType(initializer.pointerType)
     , m_isPrimary(initializer.isPrimary)
     , m_fractionalCoordinatesAllowed(fractionalCoordinatesAllowedForType(type))
     , m_coalescedEvents(initializer.coalescedEvents)
     , m_predictedEvents(initializer.predictedEvents)
 {
-    // A pair of components is complete when both or no values have been initialized to non-default values.
-    bool tiltComponentsComplete = !initializer.tiltX == !initializer.tiltY;
-    bool angleComponentsComplete = !initializer.azimuthAngle == (initializer.altitudeAngle == piOverTwoDouble);
-
-    PointerEventAngle angle = angleFromTilt(m_tiltX, m_tiltY);
-    PointerEventTilt tilt = tiltFromAngle(m_altitudeAngle, m_azimuthAngle);
-
-    m_altitudeAngle = angleComponentsComplete ? angle.altitudeAngle : m_altitudeAngle;
-    m_azimuthAngle = angleComponentsComplete ? angle.azimuthAngle : m_azimuthAngle;
-    m_tiltX = tiltComponentsComplete ? tilt.tiltX : m_tiltX;
-    m_tiltY = tiltComponentsComplete ? tilt.tiltY : m_tiltY;
+    if ((initializer.tiltX || initializer.tiltY) && !initializer.altitudeAngle && !initializer.azimuthAngle) {
+        auto angles = angleFromTilt(m_tiltX, m_tiltY);
+        m_altitudeAngle = angles.altitudeAngle;
+        m_azimuthAngle = angles.azimuthAngle;
+    } else if ((initializer.altitudeAngle || initializer.azimuthAngle) && !initializer.tiltX && !initializer.tiltY) {
+        auto tilt = tiltFromAngle(m_altitudeAngle, m_azimuthAngle);
+        m_tiltX = tilt.tiltX;
+        m_tiltY = tilt.tiltY;
+    }
 }
 
 static Vector<Ref<PointerEvent>> createCoalescedPointerEvents(const AtomString& type, std::expected<MouseButton, MouseButtonState> button, const MouseEvent& mouseEvent, PointerID pointerId, const String& pointerType)
 {
-    if (type != eventNames().pointermoveEvent)
+    if (type != eventNames().pointermoveEvent && type != eventNames().pointerrawupdateEvent)
         return { };
 
     // Populated in accordance with the https://www.w3.org/TR/pointerevents3/#populating-and-maintaining-the-coalesced-and-predicted-events-lists spec.
@@ -178,6 +191,8 @@ static Vector<Ref<PointerEvent>> createCoalescedPointerEvents(const AtomString& 
         result.append(WTF::move(pointerEvent));
     }
 
+    if (result.isEmpty())
+        result.append(PointerEvent::create(type, button, mouseEvent, pointerId, pointerType, Event::CanBubble::No, Event::IsCancelable::No));
     return result;
 }
 
@@ -239,8 +254,8 @@ PointerEvent::PointerEvent(
     , m_pointerType(pointerType)
     , m_isPrimary(true)
     , m_fractionalCoordinatesAllowed(fractionalCoordinatesAllowedForType(type))
-    , m_coalescedEvents(createCoalescedPointerEvents(type, button, mouseEvent, pointerId, pointerType))
-    , m_predictedEvents(createPredictedPointerEvents(type, button, mouseEvent, pointerId, pointerType))
+    , m_coalescedEvents(canBubble == CanBubble::Yes ? createCoalescedPointerEvents(type, button, mouseEvent, pointerId, pointerType) : Vector<Ref<PointerEvent>> { })
+    , m_predictedEvents(canBubble == CanBubble::Yes ? createPredictedPointerEvents(type, button, mouseEvent, pointerId, pointerType) : Vector<Ref<PointerEvent>> { })
 {
 }
 
@@ -281,8 +296,8 @@ Vector<Ref<PointerEvent>> PointerEvent::getCoalescedEvents() const
 #if ASSERT_ENABLED
     if (isTrusted()) {
         auto& names = eventNames();
-        if (type() == names.pointermoveEvent)
-            ASSERT(!m_coalescedEvents.isEmpty(), "Trusted pointermove events must have more than zero coalesced events.");
+        if ((type() == names.pointermoveEvent || type() == names.pointerrawupdateEvent) && bubbles())
+            ASSERT(!m_coalescedEvents.isEmpty(), "A dispatched movement event must include a sample.");
         else
             ASSERT(m_coalescedEvents.isEmpty(), "Trusted non-pointermove events must have zero coalesced events.");
 

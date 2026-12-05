@@ -8,6 +8,11 @@ include(InspectorGResources.cmake)
 include(ModernMediaControlsGResources.cmake)
 include(Platform/Skia.cmake)
 
+# Summit's WebExtensions implementation, shared with the Haiku port (air/OS).
+if (USE_SUMMIT_EXTENSIONS)
+    include(SummitExtensions.cmake)
+endif ()
+
 if (ENABLE_PDFJS)
     include(PdfJSGResources.cmake)
 endif ()
@@ -446,6 +451,65 @@ endif ()
 
 if (ANDROID)
     list(APPEND WebKit_PRIVATE_LIBRARIES Intl::Intl)
+    # Summit's sensors (Generic Sensor API, device motion and orientation) on
+    # the NDK's ASensorManager, as air/OS reads its accelerometer.
+    if (ENABLE_GENERIC_SENSORS)
+        list(APPEND WebKit_SOURCES UIProcess/Sensors/android/SensorBackendAndroid.cpp)
+        list(APPEND WebKit_PRIVATE_LIBRARIES android)
+    endif ()
+    if (USE_SUMMIT)
+        # ADPF performance hints for the web process's main thread.
+        list(APPEND WebKit_SOURCES WebProcess/glib/WebProcessPerformanceHintAndroid.cpp)
+        list(APPEND WebKit_PRIVATE_LIBRARIES android)
+    endif ()
+endif ()
+
+if (SUMMIT_WPE)
+    # Summit on Android and Linux: the preferences Summit gives web pages, as on air/OS.
+    list(APPEND WebKit_SOURCES Platform/summit/SummitWebPagePreferences.cpp)
+    # The built-in ad and tracker blocker's engine side (summit#346).
+    list(APPEND WebKit_SOURCES Platform/summit/SummitContentBlockerWPE.cpp)
+    # Fingerprinting protection (#322, #323, #350): the noise salt and the
+    # known-scripts list shared with air/OS, and the webkit_summit_fingerprinting_*
+    # API that applies it to navigations.
+    list(APPEND WebKit_SOURCES Platform/summit/SummitFingerprinting.cpp Platform/summit/SummitFingerprintingWPE.cpp)
+    list(APPEND WebKit_PRIVATE_INCLUDE_DIRECTORIES "${WEBKIT_DIR}/Platform/summit")
+    # The page's accessibility tree as air/OS's screen reader gets it
+    # (summit#315: Android's screen readers). WebPage and WebChromeClient call
+    # it wherever USE(SUMMIT) && USE(ATSPI); on Linux it stays idle beside
+    # AT-SPI unless the interface asks for the tree.
+    if (USE_ATSPI)
+        list(APPEND WebKit_SOURCES WebProcess/WebPage/haiku/WebPageAccessibilityHaiku.cpp)
+    endif ()
+    # WebTransport over HTTP/3, air/OS's (PlatformHaiku.cmake): QUIC from
+    # ngtcp2 on OpenSSL's QUIC TLS interface, QPACK from nghttp3 (built by
+    # cerbero for Android, tools/android/cerbero-recipes, and by
+    # tools/linux/build-deps.sh for Linux). Without them WebTransport stays off.
+    if (USE_SUMMIT)
+        list(APPEND WebKit_SOURCES
+            NetworkProcess/webtransport/haiku/NetworkTransportSessionHaiku.cpp
+            NetworkProcess/webtransport/haiku/NetworkTransportStreamHaiku.cpp
+            NetworkProcess/webtransport/haiku/WebTransportQuicConnectionHaiku.cpp
+        )
+        find_path(SUMMIT_NGTCP2_INCLUDE_DIR ngtcp2/ngtcp2_crypto_ossl.h)
+        find_path(SUMMIT_NGHTTP3_INCLUDE_DIR nghttp3/nghttp3.h)
+        find_library(SUMMIT_NGTCP2_LIBRARY NAMES libngtcp2.a ngtcp2)
+        find_library(SUMMIT_NGTCP2_CRYPTO_OSSL_LIBRARY NAMES libngtcp2_crypto_ossl.a ngtcp2_crypto_ossl)
+        find_library(SUMMIT_NGHTTP3_LIBRARY NAMES libnghttp3.a nghttp3)
+        if (SUMMIT_NGTCP2_INCLUDE_DIR AND SUMMIT_NGHTTP3_INCLUDE_DIR AND SUMMIT_NGTCP2_LIBRARY AND SUMMIT_NGTCP2_CRYPTO_OSSL_LIBRARY AND SUMMIT_NGHTTP3_LIBRARY)
+            message(STATUS "WebTransport: ngtcp2 ${SUMMIT_NGTCP2_LIBRARY}, nghttp3 ${SUMMIT_NGHTTP3_LIBRARY}")
+            set_source_files_properties(NetworkProcess/webtransport/haiku/WebTransportQuicConnectionHaiku.cpp PROPERTIES
+                SKIP_PRECOMPILE_HEADERS ON
+                COMPILE_DEFINITIONS "HAVE_HAIKU_WEBTRANSPORT_QUIC=1;NGTCP2_STATICLIB;NGHTTP3_STATICLIB"
+                INCLUDE_DIRECTORIES "${SUMMIT_NGTCP2_INCLUDE_DIR};${SUMMIT_NGHTTP3_INCLUDE_DIR}"
+            )
+            target_link_options(WebKit PRIVATE "LINKER:--exclude-libs,libngtcp2_crypto_ossl.a:libngtcp2.a:libnghttp3.a")
+            list(APPEND WebKit_PRIVATE_LIBRARIES ${SUMMIT_NGTCP2_CRYPTO_OSSL_LIBRARY} ${SUMMIT_NGTCP2_LIBRARY} ${SUMMIT_NGHTTP3_LIBRARY} OpenSSL::SSL OpenSSL::Crypto)
+        else ()
+            message(STATUS "WebTransport: off (ngtcp2, ngtcp2_crypto_ossl or nghttp3 not found)")
+            set_source_files_properties(NetworkProcess/webtransport/haiku/WebTransportQuicConnectionHaiku.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        endif ()
+    endif ()
 endif ()
 
 if (USE_ATK)

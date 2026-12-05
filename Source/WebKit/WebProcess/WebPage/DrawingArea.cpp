@@ -41,7 +41,13 @@
 #include <wtf/TZoneMallocInlines.h>
 
 // Subclasses
-#if PLATFORM(COCOA)
+#if USE(SUMMIT)
+#if USE(COORDINATED_GRAPHICS)
+#include "DrawingAreaCoordinatedGraphicsGLib.h"
+#else
+#include "DrawingAreaHaiku.h"
+#endif
+#elif PLATFORM(COCOA)
 #include "RemoteLayerTreeDrawingAreaMac.h"
 #elif USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER)
 #if USE(ACCELERATED_SURFACE)
@@ -61,7 +67,15 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(DrawingArea);
 
 RefPtr<DrawingArea> DrawingArea::create(WebPage& webPage, const WebPageCreationParameters& parameters)
 {
-#if PLATFORM(MAC)
+#if USE(SUMMIT)
+#if USE(COORDINATED_GRAPHICS)
+    // Tiles, painted on a worker pool and composited, rather than one bitmap
+    // painted by the web process thread.
+    return DrawingAreaCoordinatedGraphics::create(webPage, parameters);
+#else
+    return DrawingAreaHaiku::create(webPage, parameters);
+#endif
+#elif PLATFORM(MAC)
     return RemoteLayerTreeDrawingAreaMac::create(webPage, parameters);
 #elif PLATFORM(IOS_FAMILY)
     return RemoteLayerTreeDrawingArea::create(webPage, parameters);
@@ -134,7 +148,7 @@ bool DrawingArea::supportsGPUProcessRendering()
     return true;
 #elif USE(GRAPHICS_LAYER_WC)
     return true;
-#elif USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER)
+#elif USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER) || USE(SUMMIT)
     return false;
 #endif
 }

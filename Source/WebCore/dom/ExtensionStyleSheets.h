@@ -78,6 +78,18 @@ public:
 #if ENABLE(CONTENT_EXTENSIONS)
     void addDisplayNoneSelector(const String& identifier, const String& selector, uint32_t selectorID);
     void maybeAddContentExtensionSheet(const String& identifier, StyleSheetContents&);
+#if USE(SUMMIT)
+    // Summit's cookie notice check (#337): the sheets of the content rule
+    // lists whose identifiers start with prefix, shared (their rules for
+    // every site, the same contents in every document) or this document's
+    // own (rules for its site).
+    void summitContentExtensionSheets(StringView prefix, Vector<Ref<StyleSheetContents>>& shared, Vector<Ref<StyleSheetContents>>& own) const;
+    // Hides what the selectors match, with the document's sheet of the
+    // identifier: Summit's generic cookie notice and annoyance selectors
+    // that the page's classes and ids call for (#337). Only the elements
+    // they match are restyled where that can be done.
+    void summitAddDisplayNoneSelectors(const String& identifier, const Vector<String>& selectors);
+#endif
 #endif
 
     void injectPageSpecificUserStyleSheet(const UserStyleSheet&);

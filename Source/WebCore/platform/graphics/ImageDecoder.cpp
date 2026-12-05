@@ -106,10 +106,20 @@ bool ImageDecoder::supportsMediaType(MediaType type)
 bool ImageDecoder::fetchFrameMetaDataAtIndex(size_t index, SubsamplingLevel subsamplingLevel, const DecodingOptions& options, ImageFrame& frame) const
 {
     frame.m_naturalSize = frameSizeAtIndex(index, subsamplingLevel);
+#if USE(SUMMIT)
+    // A frame whose picture is gone (#222) takes the natural size rather
+    // than reading the size of nothing.
+    RefPtr nativeImage = options.hasSizeForDrawing() ? frame.nativeImage(options.decodingDestination()) : nullptr;
+    ASSERT(!options.hasSizeForDrawing() || nativeImage);
+    if (nativeImage)
+        frame.m_size = nativeImage->size();
+    else
+#else
     if (options.hasSizeForDrawing()) {
         ASSERT(frame.hasNativeImage(options.decodingDestination()));
         frame.m_size = frame.nativeImage(options.decodingDestination())->size();
     } else
+#endif
         frame.m_size = frame.m_naturalSize;
 
     frame.m_densityCorrectedSize = frameDensityCorrectedSizeAtIndex(index);

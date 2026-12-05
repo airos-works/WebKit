@@ -90,6 +90,9 @@ public:
     const InlineDisplay::Box* firstBoxForLayoutBox(const Layout::Box&) const LIFETIME_BOUND;
     std::optional<size_t> firstBoxIndexForLayoutBox(const Layout::Box&) const;
 
+    // Starts before the requested offset; callers still apply their own caret boundary rules.
+    std::optional<size_t> textBoxIndexForOffset(const Layout::Box&, unsigned) const;
+
     // Returns a block level box if the line is for block-in-inline.
     NODELETE const InlineDisplay::Box* blockLevelBoxForLine(const InlineDisplay::Line&) const LIFETIME_BOUND;
     NODELETE bool isInlineBoxWrapperForBlockLevelBox(const InlineDisplay::Box&) const;
@@ -133,6 +136,8 @@ private:
 
     using InlineBoxIndexCache = HashMap<CheckedRef<const Layout::Box>, Vector<size_t>>;
     mutable std::unique_ptr<InlineBoxIndexCache> m_inlineBoxIndexCache;
+    using TextOffsetIndexCache = HashMap<CheckedRef<const Layout::Box>, Vector<size_t>>;
+    mutable std::unique_ptr<TextOffsetIndexCache> m_textOffsetIndexCache;
     FloatRect m_scrollableOverflow;
     FloatRect m_inkOverflow;
     float m_clearGapBeforeFirstLine { 0 };

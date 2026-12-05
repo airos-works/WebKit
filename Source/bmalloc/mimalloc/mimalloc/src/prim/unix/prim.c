@@ -496,6 +496,10 @@ int _mi_prim_decommit(void* start, size_t size, bool* needs_recommit) {
     // decommit on macOS: use MADV_FREE_REUSABLE as it does immediate rss accounting (issue #1097)
     err = unix_madvise(start, size, MADV_FREE_REUSABLE);
     if (err) { err = unix_madvise(start, size, MADV_DONTNEED); }
+  #elif defined(__HAIKU__)
+    // decommit on Haiku: MADV_DONTNEED is accepted but ignored, so purged memory
+    // never left the process; MADV_FREE discards the pages immediately.
+    err = unix_madvise(start, size, MADV_FREE);
   #else
     // decommit: use MADV_DONTNEED as it decreases rss immediately (unlike MADV_FREE)
     err = unix_madvise(start, size, MADV_DONTNEED);
@@ -751,7 +755,7 @@ void _mi_prim_process_info(mi_process_info_t* pinfo)
   // get these stats per process
   thread_info tid;
   area_info mem;
-  ssize_t c;
+  ssize_t c = 0;  // the area cookie starts at 0 (Summit: was uninitialized)
   get_thread_info(find_thread(0), &tid);
   while (get_next_area_info(tid.team, &c, &mem) == B_OK) {
     pinfo->peak_rss += mem.ram_size;

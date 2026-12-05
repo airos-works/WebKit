@@ -121,6 +121,9 @@ struct WebKitWebSrcPrivate {
         unsigned requestNumber { 1 };
         uint64_t requestedPosition { 0 };
         uint64_t stopPosition { UINT64_MAX };
+        // Bytes before requestedPosition still to drop: a server that ignores
+        // Range answers 200 with the whole resource.
+        uint64_t bytesToSkip { 0 };
 
         bool isRequestPending { true };
         HashSet<RefPtr<WebCore::SecurityOrigin>> origins;
@@ -645,6 +648,7 @@ static void webKitWebSrcMakeRequest(WebKitWebSrc* src, DataMutexLocker<WebKitWeb
         request.setAcceptEncoding(false);
 #endif
 
+    members->bytesToSkip = 0;
     if (members->requestedPosition || members->stopPosition != UINT64_MAX) {
         GMallocString formatedRange;
         if (members->stopPosition != UINT64_MAX)
@@ -1083,7 +1087,14 @@ void CachedResourceStreamingClient::responseReceived(PlatformMediaResource&, con
 
     if (members->requestedPosition) {
         // Seeking ... we expect a 206 == PARTIAL_CONTENT
-        if (response.httpStatusCode() != httpStatus206PartialContent) {
+        // A server that ignores Range (wpt's stall-resume.py, simple file
+        // servers) sends the whole resource with 200: read it from the start
+        // and drop what comes before the position asked for, as other browsers
+        // do, rather than fail playback (Summit #306).
+        if (response.httpStatusCode() == httpStatus200OK) {
+            GST_DEBUG_OBJECT(src.get(), "R%u: Range ignored by the server, skipping %" G_GUINT64_FORMAT " bytes", m_requestNumber, members->requestedPosition);
+            members->bytesToSkip = members->requestedPosition;
+        } else if (response.httpStatusCode() != httpStatus206PartialContent) {
             // Range request completely failed.
             GST_ELEMENT_ERROR(src.get(), RESOURCE, READ, ("R%u: Received unexpected %d HTTP status code for range request", m_requestNumber, response.httpStatusCode()), (nullptr));
             members->doesHaveEOS = true;
@@ -1192,7 +1203,16 @@ void CachedResourceStreamingClient::dataReceived(PlatformMediaResource&, const S
         members->downloadStartTime = WallTime::now();
     }
 
-    int length = data.size();
+    auto dataSpan = data.span();
+    if (members->bytesToSkip) {
+        auto skipped = std::min<uint64_t>(members->bytesToSkip, dataSpan.size());
+        members->bytesToSkip -= skipped;
+        dataSpan = dataSpan.subspan(skipped);
+        if (dataSpan.empty())
+            return;
+    }
+
+    int length = dataSpan.size();
     GST_LOG_OBJECT(src.get(), "R%u: Have %d bytes of data", m_requestNumber, length);
 
     members->readPosition += length;
@@ -1202,7 +1222,6 @@ void CachedResourceStreamingClient::dataReceived(PlatformMediaResource&, const S
         gst_structure_new("webkit-network-statistics", "read-position", G_TYPE_UINT64, members->readPosition, "size", G_TYPE_UINT64, members->size.value_or(0), nullptr)));
 
     checkUpdateBlocksize(length);
-    auto dataSpan = data.span();
     GstBuffer* buffer = gstBufferNewWrappedFast(fastMemDup(dataSpan.data(), dataSpan.size()), length);
     gst_adapter_push(members->adapter.get(), buffer);
 

@@ -51,7 +51,11 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
 
     option(ENABLE_JAVASCRIPTCORE "Enable building JavaScriptCore" ON)
     option(ENABLE_WEBCORE "Enable building JavaScriptCore" ON)
-    option(ENABLE_WEBKIT "Enable building WebKit" ON)
+    if (PORT STREQUAL "Haiku")
+        option(ENABLE_WEBKIT "Enable building WebKit" OFF)
+    else ()
+        option(ENABLE_WEBKIT "Enable building WebKit" ON)
+    endif ()
 
     if (NOT ENABLE_JAVASCRIPTCORE)
         set(ENABLE_WEBCORE OFF)
@@ -75,6 +79,7 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
     set(ALL_PORTS
         Cocoa
         GTK
+        Haiku
         IOS
         JSCOnly
         Mac
@@ -247,10 +252,11 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
     set(WebKit_LIBRARY_TYPE SHARED)
     set(WebCoreTestSupport_LIBRARY_TYPE STATIC)
 
-    if (NOT APPLE)
+    if (NOT APPLE AND NOT HAIKU)
         # ld on Apple platforms creates position-independent code by default
         # where it's needed (e.g. main executables), and rejects the linker
         # flag on other operations such as merging object files.
+        # Haiku GCC does not support PIE executables.
         set(CMAKE_POSITION_INDEPENDENT_CODE True)
     endif ()
 

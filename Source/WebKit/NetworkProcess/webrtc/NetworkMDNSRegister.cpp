@@ -37,6 +37,20 @@
 #include <wtf/darwin/DispatchExtras.h>
 #endif
 
+#if USE(SUMMIT) && OS(ANDROID)
+#include "MDNSResponderSummit.h"
+#endif
+
+#if PLATFORM(HAIKU)
+#include "MDNSResponderHaiku.h"
+#include <Message.h>
+#include <arpa/inet.h>
+#include <wtf/MainThread.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/WorkQueue.h>
+#include <wtf/text/CString.h>
+#endif
+
 namespace WebKit {
 
 #define MDNS_RELEASE_LOG(fmt, ...) RELEASE_LOG(Network, "%p - NetworkMDNSRegister::" fmt, this, ##__VA_ARGS__)
@@ -58,8 +72,53 @@ NetworkMDNSRegister::NetworkMDNSRegister(NetworkConnectionToWebProcess& connecti
 }
 #endif
 
+#if PLATFORM(HAIKU)
+// mdns_server (MDNSResponderHaiku.h) answers for a name until it is
+// unregistered or this process is gone. The messages wait for its reply
+// (starting it on demand takes a moment), so they are sent from a queue of
+// their own, in order: a name is never unregistered before it is registered.
+static WorkQueue& mdnsServerQueue()
+{
+    static NeverDestroyed<Ref<WorkQueue>> queue(WorkQueue::create("Summit mDNS registration"_s));
+    return queue.get();
+}
+
+static status_t sendToMDNSServer(uint32 what, const UTF8CString& name, const UTF8CString& address)
+{
+    BMessenger server(mdnsServerSignature);
+    if (!server.IsValid())
+        return B_NAME_NOT_FOUND;
+    BMessage request(what);
+    request.AddString("name", name.legacyCStringPointer());
+    if (!address.isNull())
+        request.AddString("address", address.legacyCStringPointer());
+    BMessage reply;
+    status_t status = server.SendMessage(&request, &reply, 2000000, 5000000);
+    if (status == B_OK)
+        status = reply.GetInt32("status", B_ERROR);
+    return status;
+}
+
+static void unregisterFromMDNSServer(const String& name)
+{
+    mdnsServerQueue().dispatch([name = makeUTF8CString(name)] {
+        sendToMDNSServer(mdnsUnregisterNameMessage, name, UTF8CString { });
+    });
+}
+#endif
+
 #if !USE(GLIB)
+#if PLATFORM(HAIKU)
+NetworkMDNSRegister::~NetworkMDNSRegister()
+{
+    // The web process is gone: its names stop being answered now rather than
+    // when the network process exits.
+    for (auto& name : m_registeredNames.keys())
+        unregisterFromMDNSServer(name);
+}
+#else
 NetworkMDNSRegister::~NetworkMDNSRegister() = default;
+#endif
 #endif
 
 void NetworkMDNSRegister::ref() const
@@ -187,11 +246,50 @@ void NetworkMDNSRegister::registerMDNSName(WebCore::ScriptExecutionContextIdenti
 
 void NetworkMDNSRegister::unregisterMDNSNames(WebCore::ScriptExecutionContextIdentifier documentIdentifier)
 {
-    for (auto& name : m_perDocumentRegisteredNames.take(documentIdentifier))
+    for (auto& name : m_perDocumentRegisteredNames.take(documentIdentifier)) {
+#if PLATFORM(HAIKU)
+        unregisterFromMDNSServer(name);
+#elif USE(SUMMIT) && OS(ANDROID)
+        MDNSResponderSummit::unregisterName(name);
+#endif
         m_registeredNames.remove(name);
+    }
 }
 
-#if !USE(GLIB)
+#if PLATFORM(HAIKU)
+void NetworkMDNSRegister::registerMDNSName(WebCore::ScriptExecutionContextIdentifier documentIdentifier, const String& ipAddress, CompletionHandler<void(const String&, std::optional<WebCore::MDNSRegisterError>)>&& completionHandler)
+{
+    auto name = makeString(WTF::UUID::createVersion4(), ".local"_s);
+
+    // mdns_server answers A questions only. Like Cocoa, an IPv6 host
+    // candidate gets a name that is not registered (libwebrtc still needs
+    // one to finish gathering).
+    auto address = makeUTF8CString(ipAddress);
+    in_addr parsed;
+    if (inet_pton(AF_INET, address.legacyCStringPointer(), &parsed) != 1 || !parsed.s_addr) {
+        MDNS_RELEASE_LOG("registerMDNSName: not an IPv4 address");
+        completionHandler(name, WebCore::MDNSRegisterError::BadParameter);
+        return;
+    }
+
+    m_registeredNames.add(name, ipAddress);
+    m_perDocumentRegisteredNames.ensure(documentIdentifier, [] {
+        return Vector<String>();
+    }).iterator->value.append(name);
+
+    mdnsServerQueue().dispatch([name = name.isolatedCopy(), address = WTF::move(address), completionHandler = WTF::move(completionHandler)]() mutable {
+        status_t status = sendToMDNSServer(mdnsRegisterNameMessage, makeUTF8CString(name), address);
+        callOnMainRunLoop([name = WTF::move(name), status, completionHandler = WTF::move(completionHandler)]() mutable {
+            if (status != B_OK) {
+                RELEASE_LOG_ERROR(Network, "NetworkMDNSRegister: mdns_server did not register a name: %s", strerror(status));
+                completionHandler(name, WebCore::MDNSRegisterError::DNSSD);
+                return;
+            }
+            completionHandler(name, { });
+        });
+    });
+}
+#elif !USE(GLIB)
 void NetworkMDNSRegister::registerMDNSName(WebCore::ScriptExecutionContextIdentifier documentIdentifier, const String& ipAddress, CompletionHandler<void(const String&, std::optional<WebCore::MDNSRegisterError>)>&& completionHandler)
 {
     auto name = makeString(WTF::UUID::createVersion4(), ".local"_s);

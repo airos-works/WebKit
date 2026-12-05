@@ -47,6 +47,14 @@ public:
     {
         return adoptRef(*new GPUAdapter(WTF::move(backing), WTF::move(gpu)));
     }
+#if USE(SUMMIT)
+    // hidesInfo: fingerprinting protection (Summit #323) leaves the adapter
+    // info's vendor, architecture, device and description empty.
+    static Ref<GPUAdapter> create(Ref<::WebGPU::Adapter>&& backing, Ref<WebGPUIntegration>&& gpu, bool hidesInfo)
+    {
+        return adoptRef(*new GPUAdapter(WTF::move(backing), WTF::move(gpu), hidesInfo));
+    }
+#endif
 
     NODELETE String name() const;
     NODELETE Ref<GPUSupportedFeatures> features() const;
@@ -63,6 +71,11 @@ public:
 
 private:
     GPUAdapter(Ref<::WebGPU::Adapter>&& backing, Ref<WebGPUIntegration>&&);
+#if USE(SUMMIT)
+    GPUAdapter(Ref<::WebGPU::Adapter>&& backing, Ref<WebGPUIntegration>&&, bool hidesInfo);
+    String infoName() const { return m_hidesInfo ? String { emptyString() } : name(); }
+    bool m_hidesInfo { false };
+#endif
 
     const Ref<::WebGPU::Adapter> m_backing;
     // The root, which has the commands that take WebCore sources.

@@ -32,6 +32,19 @@
 #include "WebKitURIResponsePrivate.h"
 #include "WebKitWebContextPrivate.h"
 #include "WebKitWebViewPrivate.h"
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+#include "SummitExtensionsWPE.h"
+#endif
+#if ENABLE(CONTENT_EXTENSIONS) && USE(SUMMIT) && PLATFORM(WPE)
+#include "SummitContentBlockerWPE.h"
+#include <WebCore/ContentRuleListResults.h>
+#endif
+#if USE(SUMMIT) && PLATFORM(WPE) && ENABLE(2022_GLIB_API)
+#include "APINavigationAction.h"
+#include "APIWebsitePolicies.h"
+#include "SummitFingerprintingWPE.h"
+#include "WebKitPolicyDecisionPrivate.h"
+#endif
 #include <wtf/glib/GLibExtras.h>
 #include <wtf/glib/GUniquePtr.h>
 #include <wtf/text/CString.h>
@@ -75,10 +88,24 @@ private:
             webkitWebViewLoadFailed(m_webView, WEBKIT_LOAD_STARTED, resourceError.failingURL().string(), error.get());
     }
 
-    void didCommitNavigation(WebPageProxy&, API::Navigation*, API::Object* /* userData */) override
+    void didCommitNavigation(WebPageProxy& page, API::Navigation* navigation, API::Object* /* userData */) override
     {
+#if ENABLE(CONTENT_EXTENSIONS) && USE(SUMMIT) && PLATFORM(WPE)
+        SummitContentBlockerWPE::singleton().navigationCommitted(page, navigation);
+#else
+        UNUSED_PARAM(page);
+        UNUSED_PARAM(navigation);
+#endif
         webkitWebViewLoadChanged(m_webView, WEBKIT_LOAD_COMMITTED);
     }
+
+#if ENABLE(CONTENT_EXTENSIONS) && USE(SUMMIT) && PLATFORM(WPE)
+    // What Summit's content blocker did on the page (#346), for its shield.
+    void contentRuleListNotification(WebPageProxy& page, URL&& url, ContentRuleListResults&& results) override
+    {
+        SummitContentBlockerWPE::singleton().contentRuleListNotification(page, url, results);
+    }
+#endif
 
     void didFinishNavigation(WebPageProxy&, API::Navigation*, API::Object* /* userData */) override
     {
@@ -144,10 +171,37 @@ private:
         webkitWebViewSetIsWebProcessResponsive(m_webView, false);
     }
 
-    void decidePolicyForNavigationAction(WebPageProxy&, Ref<API::NavigationAction>&& navigationAction, Ref<WebFramePolicyListenerProxy>&& listener) override
+    void decidePolicyForNavigationAction(WebPageProxy& page, Ref<API::NavigationAction>&& navigationAction, Ref<WebFramePolicyListenerProxy>&& listener) override
     {
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+        if (summitExtensionsRefuseNavigation(page, navigationAction.get())) {
+            listener->ignore();
+            return;
+        }
+#else
+        UNUSED_PARAM(page);
+#endif
         WebKitPolicyDecisionType decisionType = navigationAction->targetFrame() ? WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION : WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION;
+#if USE(SUMMIT) && PLATFORM(WPE) && ENABLE(2022_GLIB_API)
+        Ref action = navigationAction.copyRef();
+#endif
         GRefPtr<WebKitPolicyDecision> decision = adoptGRef(webkitNavigationPolicyDecisionCreate(WTF::move(navigationAction), WTF::move(listener)));
+#if USE(SUMMIT) && PLATFORM(WPE) && ENABLE(2022_GLIB_API)
+        // Summit's protections for the site, as the navigation is allowed (the
+        // site's choices can change while the application decides): the
+        // content blocker's lists (#346), then fingerprinting (#350) on what
+        // it gives. A new window's page decides on its own navigation.
+        if (decisionType == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
+            GRefPtr<WebKitNetworkSession> session = webkit_web_view_get_network_session(m_webView);
+            webkitPolicyDecisionSetSummitPolicies(decision.get(), [page = Ref { page }, action = WTF::move(action), session = WTF::move(session)](API::WebsitePolicies* given) {
+                RefPtr<API::WebsitePolicies> policies = given;
+#if ENABLE(CONTENT_EXTENSIONS)
+                policies = SummitContentBlockerWPE::singleton().navigationPolicies(page, action, policies.get());
+#endif
+                return summitFingerprintingNavigationPolicies(session.get(), page, action, policies.get());
+            });
+        }
+#endif
         webkitWebViewMakePolicyDecision(m_webView, decisionType, decision.get());
     }
 

@@ -30,6 +30,9 @@
     readonly attribute unrestricted double screenY;
     readonly attribute unrestricted double clientX;
     readonly attribute unrestricted double clientY;
+    // UIEvent also exposes these coordinates on legacy event types.
+    readonly attribute long layerX;
+    readonly attribute long layerY;
     readonly attribute boolean ctrlKey;
     readonly attribute boolean shiftKey;
     readonly attribute boolean altKey;
@@ -37,6 +40,7 @@
     [ImplementedAs=buttonAsShort] readonly attribute short button;
     readonly attribute unsigned short buttons;
     readonly attribute EventTarget? relatedTarget;
+    [Conditional=CANVAS_HIT_REGIONS] readonly attribute DOMString? region;
 
     boolean getModifierState(DOMString keyArg);
 

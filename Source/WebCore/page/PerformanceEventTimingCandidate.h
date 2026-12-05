@@ -29,6 +29,7 @@
 #include <WebCore/EventTimingInteractionID.h>
 #include <wtf/ReducedResolutionSeconds.h>
 #include <wtf/WeakPtr.h>
+#include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
@@ -37,11 +38,20 @@ enum class EventType : uint16_t;
 struct PerformanceEventTimingCandidate {
     EventType type { };
     bool cancelable { false };
+    // Nonzero for an entry that waited for its interaction ID (a pointerdown
+    // until the pointer is released, a keydown until its keyup) while a
+    // rendering update gave it its duration: Performance's number for that
+    // update. The update would have queued the entry had it not been waiting,
+    // so observers registered after it can only get the entry as a buffered
+    // one (Summit #261). It sits here to keep the size of the struct, which
+    // is a hash map value in LocalDOMWindow.
+    uint32_t heldDurationUpdate { 0 };
     ReducedResolutionSeconds startTime;
     ReducedResolutionSeconds processingStart;
     ReducedResolutionSeconds processingEnd;
     Seconds duration;
     WeakPtr<EventTarget, EventTarget::WeakPtrImplType> target;
+    String targetSelector;
     EventTimingInteractionID interactionID;
 };
 

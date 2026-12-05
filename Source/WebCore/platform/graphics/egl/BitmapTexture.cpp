@@ -27,7 +27,15 @@
 #include <wtf/HashMap.h>
 #include <wtf/RefCounted.h>
 #include <wtf/RefPtr.h>
+#include <wtf/RunLoop.h>
 #include <wtf/StdLibExtras.h>
+
+#if PLATFORM(HAIKU)
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#endif
 
 #if USE(TEXTURE_MAPPER)
 #include "GraphicsContext.h"
@@ -92,6 +100,15 @@ static const GLenum s_pixelDataType = GL_UNSIGNED_BYTE;
 #ifndef GL_DEPTH24_STENCIL8
 #define GL_DEPTH24_STENCIL8 0x88F0
 #endif
+#if PLATFORM(HAIKU)
+// OpenGL ES 3 and EXT_texture_rg (the same values as GL_RG_EXT).
+#ifndef GL_RG
+#define GL_RG 0x8227
+#endif
+#ifndef GL_RG8
+#define GL_RG8 0x822B
+#endif
+#endif
 
 namespace WebCore {
 
@@ -109,14 +126,39 @@ void BitmapTexture::determineRenderTargetAndBinding()
 
 unsigned BitmapTexture::textureFormat() const
 {
+#if PLATFORM(HAIKU)
+    if (m_flags.contains(Flags::SingleChannel))
+        return GL_LUMINANCE;
+    if (m_flags.contains(Flags::TwoChannel))
+        return GL_RG;
+#endif
     return m_flags.contains(Flags::UseBGRALayout) ? GL_BGRA : GL_RGBA;
 }
 
+#if PLATFORM(HAIKU)
+// GPU texture storage made (glTexImage2D of a new size), by the pool or
+// anyone else, for the compositor's timing trace.
+static std::atomic<unsigned> s_textureAllocationsHaiku;
+
+unsigned takeTextureAllocationsHaiku()
+{
+    return s_textureAllocationsHaiku.exchange(0, std::memory_order_relaxed);
+}
+
+BitmapTexture::BitmapTexture(const IntSize& size, OptionSet<Flags> flags, const IntSize& allocatedSize)
+#else
 BitmapTexture::BitmapTexture(const IntSize& size, OptionSet<Flags> flags)
+#endif
     : m_flags(flags)
     , m_size(size)
+#if PLATFORM(HAIKU)
+    , m_allocatedSizeHaiku(allocatedSize.width() >= size.width() && allocatedSize.height() >= size.height() ? allocatedSize : size)
+#endif
     , m_pixelFormat(flags.contains(Flags::UseBGRALayout) ? PixelFormat::BGRA8 : PixelFormat::RGBA8)
 {
+#if PLATFORM(HAIKU)
+    m_contextState = GLContext::currentState();
+#endif
     determineRenderTargetAndBinding();
 
     GLint boundTexture = 0;
@@ -159,6 +201,64 @@ BitmapTexture::BitmapTexture(const IntSize& size, OptionSet<Flags> flags)
     glBindTexture(m_renderTarget, boundTexture);
 }
 
+#if PLATFORM(HAIKU)
+// SUMMIT_TEXTURE_TRACE=1 names the allocation that the driver refuses.
+static bool traceTextureErrors()
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_TEXTURE_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    return enabled;
+}
+
+static void forgetGLErrors()
+{
+    if (!traceTextureErrors())
+        return;
+    for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i) { }
+}
+
+static void reportGLError(const char* what, const IntSize& size, unsigned detail)
+{
+    if (!traceTextureErrors())
+        return;
+    auto error = glGetError();
+    if (error != GL_NO_ERROR)
+        fprintf(stderr, "Summit texture: %s %dx%d (0x%x) failed with 0x%x\n", what, size.width(), size.height(), detail, error);
+    else if (size.width() > 4096 || size.height() > 4096)
+        fprintf(stderr, "Summit texture: %s %dx%d (0x%x)\n", what, size.width(), size.height(), detail);
+}
+#endif
+
+#if PLATFORM(HAIKU)
+bool BitmapTexture::supportsTwoChannelHaiku()
+{
+    static const bool supported = [] {
+        if (const char* value = getenv("SUMMIT_VIDEO_RG_TEXTURES"))
+            return !!strcmp(value, "0");
+        auto* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+        auto* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+        int major = 0;
+        if (version && sscanf(version, "OpenGL ES %d", &major) == 1 && major >= 3)
+            return true;
+        return extensions && strstr(extensions, "GL_EXT_texture_rg");
+    }();
+    return supported;
+}
+
+// OpenGL ES 3 wants the sized format; an ES 2 context with EXT_texture_rg
+// only knows the unsized one.
+static void allocateTwoChannelTextureHaiku(GLenum target, const IntSize& size)
+{
+    for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i) { }
+    glTexImage2D(target, 0, GL_RG8, size.width(), size.height(), 0, GL_RG, GL_UNSIGNED_BYTE, nullptr);
+    if (glGetError() != GL_NO_ERROR)
+        glTexImage2D(target, 0, GL_RG, size.width(), size.height(), 0, GL_RG, GL_UNSIGNED_BYTE, nullptr);
+    reportGLError("texture", size, GL_RG);
+}
+#endif
+
 void BitmapTexture::createTexture()
 {
     ASSERT(!m_id);
@@ -177,7 +277,18 @@ void BitmapTexture::allocateTexture()
     createTexture();
     // EXT_texture_format_BGRA8888 mandates internalFormat == format.
     // https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_format_BGRA8888.txt
+#if PLATFORM(HAIKU)
+    s_textureAllocationsHaiku.fetch_add(1, std::memory_order_relaxed);
+    if (m_flags.contains(Flags::TwoChannel)) {
+        allocateTwoChannelTextureHaiku(m_renderTarget, m_allocatedSizeHaiku);
+        return;
+    }
+    forgetGLErrors();
+    glTexImage2D(m_renderTarget, 0, textureFormat(), m_allocatedSizeHaiku.width(), m_allocatedSizeHaiku.height(), 0, textureFormat(), s_pixelDataType, nullptr);
+    reportGLError("texture", m_allocatedSizeHaiku, textureFormat());
+#else
     glTexImage2D(m_renderTarget, 0, textureFormat(), m_size.width(), m_size.height(), 0, textureFormat(), s_pixelDataType, nullptr);
+#endif
 }
 
 size_t BitmapTexture::sizeInBytes() const
@@ -186,7 +297,11 @@ size_t BitmapTexture::sizeInBytes() const
     if (size.isEmpty())
         return 0;
 
+#if PLATFORM(HAIKU)
+    const auto bytesPerRow = CheckedUint32(size.width()) * (m_flags.contains(Flags::SingleChannel) ? 1 : m_flags.contains(Flags::TwoChannel) ? 2 : 4);
+#else
     const auto bytesPerRow = CheckedUint32(size.width()) * 4;
+#endif
     return CheckedUint32(size.height()) * bytesPerRow;
 }
 
@@ -219,7 +334,13 @@ bool BitmapTexture::allocateTextureFromMemoryMappedGPUBuffer()
 BitmapTexture::BitmapTexture(EGLImage image, const IntSize& size, OptionSet<Flags> flags)
     : m_flags(flags)
     , m_size(size)
+#if PLATFORM(HAIKU)
+    , m_allocatedSizeHaiku(size)
+#endif
 {
+#if PLATFORM(HAIKU)
+    m_contextState = GLContext::currentState();
+#endif
     determineRenderTargetAndBinding();
 
     GLint boundTexture = 0;
@@ -234,18 +355,59 @@ BitmapTexture::BitmapTexture(EGLImage image, const IntSize& size, OptionSet<Flag
 
 BitmapTexture::~BitmapTexture()
 {
-    glDeleteTextures(1, &m_id);
+#if PLATFORM(HAIKU)
+    // Destroyed on the main thread with a context of another group current
+    // (a canvas's or WebGL's): deleted with the sharing context, which is of
+    // the compositor's group, rather than left with its GPU memory.
+    std::optional<GLContext::ScopedGLContextCurrent> sharingCurrent;
+    if (m_contextState && !m_contextState->isLost() && RunLoop::isMain() && !m_contextState->canDeleteResources()) {
+        if (auto sharing = PlatformDisplay::sharedDisplay().sharingGLContext(); sharing && m_contextState->sharesObjectsWith(sharing->resourceState()))
+            sharingCurrent.emplace(*sharing);
+    }
+    if (!m_contextState || m_contextState->canDeleteResources())
+#endif
+    {
+        glDeleteTextures(1, &m_id);
+#if USE(TEXTURE_MAPPER)
+        if (m_stencilBufferObject)
+            glDeleteRenderbuffers(1, &m_stencilBufferObject);
+#endif
+    }
 
 #if USE(TEXTURE_MAPPER)
+#if PLATFORM(HAIKU)
+    // Mesa (Haiku's only GL) keeps framebuffer objects in the share group,
+    // not per context as the GL specification has them: one left behind by
+    // the context that made it, because the pool's timer deletes textures
+    // with the sharing context current or the compositor's context is gone,
+    // kept its texture's storage forever (hundreds of MiB of GTT after a
+    // few hidden-tab releases). Deleted from any context of the group.
+    if (m_contextState && !m_contextState->canDeleteResources())
+        return;
+#endif
     if (m_fbo)
         glDeleteFramebuffers(1, &m_fbo);
-
-    if (m_stencilBufferObject)
-        glDeleteRenderbuffers(1, &m_stencilBufferObject);
 #endif
 }
 
+#if PLATFORM(HAIKU)
 void BitmapTexture::reset(const IntSize& size, OptionSet<Flags> flags)
+{
+    resetHaiku(size, flags, false);
+}
+
+void BitmapTexture::resetWithinAllocationHaiku(const IntSize& size, OptionSet<Flags> flags)
+{
+    resetHaiku(size, flags, true);
+}
+
+// reset() keeps the storage only when it is exactly the size asked for, so a
+// caller that samples the whole texture never gets a larger one;
+// resetWithinAllocationHaiku() also keeps a larger one.
+void BitmapTexture::resetHaiku(const IntSize& size, OptionSet<Flags> flags, bool keepsLargerAllocation)
+#else
+void BitmapTexture::reset(const IntSize& size, OptionSet<Flags> flags)
+#endif
 {
 #if USE(GBM)
     // We don't support switching from dmabuf backing to regular textures -- there is no use-case for that scenario.
@@ -273,9 +435,19 @@ void BitmapTexture::reset(const IntSize& size, OptionSet<Flags> flags)
     m_clipStack = { };
 #endif
 
+#if PLATFORM(HAIKU)
+    bool fits = size.width() <= m_allocatedSizeHaiku.width() && size.height() <= m_allocatedSizeHaiku.height();
+    IntSize allocation = size == m_allocatedSizeHaiku || (keepsLargerAllocation && fits) ? m_allocatedSizeHaiku : size;
+    m_size = size;
+    if (allocation == m_allocatedSizeHaiku)
+        return;
+    m_allocatedSizeHaiku = allocation;
+    s_textureAllocationsHaiku.fetch_add(1, std::memory_order_relaxed);
+#else
     if (m_size == size)
         return;
     m_size = size;
+#endif
 
     determineRenderTargetAndBinding();
 
@@ -301,7 +473,14 @@ void BitmapTexture::reset(const IntSize& size, OptionSet<Flags> flags)
 #endif
 
     glBindTexture(m_renderTarget, m_id);
+#if PLATFORM(HAIKU)
+    if (m_flags.contains(Flags::TwoChannel))
+        allocateTwoChannelTextureHaiku(m_renderTarget, m_allocatedSizeHaiku);
+    else
+        glTexImage2D(m_renderTarget, 0, textureFormat(), m_allocatedSizeHaiku.width(), m_allocatedSizeHaiku.height(), 0, textureFormat(), s_pixelDataType, nullptr);
+#else
     glTexImage2D(m_renderTarget, 0, textureFormat(), m_size.width(), m_size.height(), 0, textureFormat(), s_pixelDataType, nullptr);
+#endif
     glBindTexture(m_renderTarget, boundTexture);
 }
 
@@ -328,7 +507,12 @@ void BitmapTexture::updateContents(const void* srcData, const IntRect& targetRec
     }
 #endif
 
+#if PLATFORM(HAIKU)
+    const bool narrowPixels = m_flags.contains(Flags::SingleChannel) || m_flags.contains(Flags::TwoChannel);
+    const unsigned bytesPerPixel = m_flags.contains(Flags::SingleChannel) ? 1 : m_flags.contains(Flags::TwoChannel) ? 2 : 4;
+#else
     const unsigned bytesPerPixel = 4;
+#endif
     auto data = static_cast<const uint8_t*>(srcData);
     Vector<uint8_t> temporaryData;
     IntPoint adjustedSourceOffset = sourceOffset;
@@ -367,7 +551,16 @@ void BitmapTexture::updateContents(const void* srcData, const IntRect& targetRec
         glPixelStorei(GL_UNPACK_SKIP_PIXELS, adjustedSourceOffset.x());
     }
 
+#if PLATFORM(HAIKU)
+    // Rows of one or two bytes a pixel need not start on four bytes.
+    if (narrowPixels)
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+#endif
     glTexSubImage2D(m_renderTarget, 0, targetRect.x(), targetRect.y(), targetRect.width(), targetRect.height(), textureFormat(), s_pixelDataType, data);
+#if PLATFORM(HAIKU)
+    if (narrowPixels)
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+#endif
 
     if (supportsUnpackSubimage) {
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
@@ -394,6 +587,57 @@ void BitmapTexture::updateContents(NativeImage* frameImage, const IntRect& targe
     SkPixmap pixmap;
     if (surface->peekPixels(&pixmap))
         updateContents(pixmap.addr(), targetRect, offset, pixmap.rowBytes(), PixelFormat::BGRA8);
+#elif USE(HAIKU_GRAPHICS)
+    // B_RGBA32 and B_RGB32 are BGRA in memory, like the Cairo and Skia sources
+    // above, but B_RGBA32 stores straight alpha (see ImageBufferHaiku.cpp) and
+    // the fourth byte of B_RGB32 is undefined. TextureMapper blends with
+    // glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA), so it needs premultiplied
+    // texels. Convert on the CPU before uploading: premultiplying in the
+    // shader instead would filter straight-alpha texels and fringe the edges.
+    auto colorSpace = surface->ColorSpace();
+    if (colorSpace != B_RGBA32 && colorSpace != B_RGB32)
+        return;
+
+    const bool hasAlpha = colorSpace == B_RGBA32;
+    const IntSize sourceSize(surface->Bounds().IntegerWidth() + 1, surface->Bounds().IntegerHeight() + 1);
+    const IntRect sourceRect(offset, targetRect.size());
+    if (targetRect.isEmpty() || !IntRect({ }, sourceSize).contains(sourceRect))
+        return;
+
+    const size_t sourceBytesPerRow = surface->BytesPerRow();
+    const size_t width = targetRect.width();
+    const size_t height = targetRect.height();
+    const auto* sourceBits = static_cast<const uint8_t*>(surface->Bits());
+    if (!sourceBits || sourceBytesPerRow < static_cast<size_t>(sourceSize.width()) * 4)
+        return;
+
+    Vector<uint8_t> premultiplied;
+    if (!premultiplied.tryGrow(width * height * 4))
+        return;
+
+    WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN // Haiku port
+    for (size_t y = 0; y < height; ++y) {
+        const uint8_t* source = sourceBits + (offset.y() + y) * sourceBytesPerRow + static_cast<size_t>(offset.x()) * 4;
+        uint8_t* destination = premultiplied.mutableSpan().data() + y * width * 4;
+        for (size_t x = 0; x < width; ++x, source += 4, destination += 4) {
+            const unsigned alpha = hasAlpha ? source[3] : 255;
+            if (alpha == 255) {
+                destination[0] = source[0];
+                destination[1] = source[1];
+                destination[2] = source[2];
+            } else {
+                for (unsigned channel = 0; channel < 3; ++channel) {
+                    // Exact rounded division by 255.
+                    const unsigned product = source[channel] * alpha + 128;
+                    destination[channel] = static_cast<uint8_t>((product + (product >> 8)) >> 8);
+                }
+            }
+            destination[3] = static_cast<uint8_t>(alpha);
+        }
+    }
+    WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+
+    updateContents(premultiplied.span().data(), targetRect, IntPoint(), static_cast<int>(width * 4), PixelFormat::BGRA8);
 #else
     UNUSED_PARAM(targetRect);
     UNUSED_PARAM(offset);
@@ -477,6 +721,20 @@ void BitmapTexture::copyFromExternalTexture(GLuint sourceTextureID, const IntRec
 }
 
 #if USE(TEXTURE_MAPPER)
+#if PLATFORM(HAIKU)
+bool BitmapTexture::belongsToCurrentContextHaiku() const
+{
+    auto state = GLContext::currentState();
+    return m_contextState && state && !m_contextState->isLost()
+        && m_contextState->sharesObjectsWith(*state);
+}
+
+bool BitmapTexture::hasLostContextHaiku() const
+{
+    return m_contextState && m_contextState->isLost();
+}
+#endif
+
 void BitmapTexture::swapTexture(BitmapTexture& other)
 {
     RELEASE_ASSERT(m_size == other.m_size);
@@ -486,6 +744,9 @@ void BitmapTexture::swapTexture(BitmapTexture& other)
 #endif
     std::swap(m_flags, other.m_flags);
     std::swap(m_id, other.m_id);
+#if PLATFORM(HAIKU)
+    std::swap(m_allocatedSizeHaiku, other.m_allocatedSizeHaiku);
+#endif
 
     determineRenderTargetAndBinding();
     other.determineRenderTargetAndBinding();
@@ -503,11 +764,26 @@ void BitmapTexture::initializeStencil()
 
     glGenRenderbuffers(1, &m_stencilBufferObject);
     glBindRenderbuffer(GL_RENDERBUFFER, m_stencilBufferObject);
+#if PLATFORM(HAIKU)
+    forgetGLErrors();
+#endif
+#if PLATFORM(HAIKU)
+    // The size of the texture's storage: attachments of one size.
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, m_allocatedSizeHaiku.width(), m_allocatedSizeHaiku.height());
+#else
     glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, m_size.width(), m_size.height());
+#endif
+#if PLATFORM(HAIKU)
+    reportGLError("stencil buffer", m_size, GL_STENCIL_INDEX8);
+#endif
     glBindRenderbuffer(GL_RENDERBUFFER, 0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_stencilBufferObject);
     glClearStencil(0);
     glClear(GL_STENCIL_BUFFER_BIT);
+#if PLATFORM(HAIKU)
+    if (traceTextureErrors())
+        fprintf(stderr, "Summit texture: stencil buffer %dx%d attached, framebuffer status 0x%x\n", m_size.width(), m_size.height(), glCheckFramebufferStatus(GL_FRAMEBUFFER));
+#endif
 }
 
 void BitmapTexture::clearIfNeeded()

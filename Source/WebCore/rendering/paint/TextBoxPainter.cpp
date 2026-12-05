@@ -59,6 +59,7 @@
 #include "StyleTextDecorationLine.h"
 #include "StyleTextDecorationThickness.h"
 #include "StyledMarkedText.h"
+#include "Text.h"
 #include "TextPainter.h"
 #include <numeric>
 #include <ranges>
@@ -311,7 +312,11 @@ void TextBoxPainter::paint()
             return content.lines.size() == 1 && content.boxes.size() == 2;
         }();
 
-        m_document->didPaintText(textBox().formattingContextRoot(), textBox().blockStartRelativePhysicalRect(), isOnlyTextBoxForElement);
+        // Paint Timing excludes text nodes containing only document whitespace.
+        RefPtr textNode = m_renderer->textNode();
+        bool isWhitespace = textNode ? textNode->containsOnlyASCIIWhitespace() : m_renderer->containsOnlyCSSWhitespace(0, m_renderer->text().length());
+        if (!isWhitespace)
+            m_document->didPaintText(textBox().formattingContextRoot(), textBox().blockStartRelativePhysicalRect(), isOnlyTextBoxForElement);
     }
 
     if (glyphRotation) {

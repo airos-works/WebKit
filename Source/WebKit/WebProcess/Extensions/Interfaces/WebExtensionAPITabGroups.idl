@@ -1,0 +1,29 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.tabGroups (and Firefox's): the browser's tab groups.
+// https://developer.chrome.com/docs/extensions/reference/api/tabGroups
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPITabGroups {
+
+    [ImplementedAs=tabGroupIdentifierNone] readonly attribute double TAB_GROUP_ID_NONE;
+    // Chrome's enum object; extensions read it in static initializers.
+    [ImplementedAs=colors] readonly attribute any Color;
+
+    void get(double groupId, [Optional, CallbackHandler] function callback);
+    void query([Optional, JSONValue] any queryInfo, [Optional, CallbackHandler] function callback);
+    void update(double groupId, [Optional, JSONValue] any updateProperties, [Optional, CallbackHandler] function callback);
+    void move(double groupId, [Optional, JSONValue] any moveProperties, [Optional, CallbackHandler] function callback);
+
+    readonly attribute WebExtensionAPIEvent onCreated;
+    readonly attribute WebExtensionAPIEvent onUpdated;
+    readonly attribute WebExtensionAPIEvent onRemoved;
+    readonly attribute WebExtensionAPIEvent onMoved;
+
+};

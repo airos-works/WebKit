@@ -55,7 +55,7 @@ struct SessionSet;
 class WebSocketTask : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<WebSocketTask>, public WebCore::CurlStream::Client {
     WTF_MAKE_TZONE_ALLOCATED(WebSocketTask);
 public:
-    static Ref<WebSocketTask> create(NetworkSocketChannel&, WebPageProxyIdentifier, const WebCore::ResourceRequest&, const String& protocol, const WebCore::ClientOrigin&);
+    static Ref<WebSocketTask> create(NetworkSocketChannel&, WebPageProxyIdentifier, std::optional<WebCore::FrameIdentifier>, const WebCore::ResourceRequest&, const String& protocol, const WebCore::ClientOrigin&, WebCore::IsInitiatedByWorker);
     virtual ~WebSocketTask();
 
     void sendString(std::span<const uint8_t>, CompletionHandler<void()>&&);
@@ -73,7 +73,15 @@ public:
     const WebCore::SecurityOriginData& topOrigin() const LIFETIME_BOUND { return m_topOrigin; }
 
 private:
-    WebSocketTask(NetworkSocketChannel&, WebPageProxyIdentifier, const WebCore::ResourceRequest&, const String& protocol, const WebCore::ClientOrigin&);
+    WebCore::CurlStream::NetworkHaiku streamNetworkHaiku(const WebCore::ClientOrigin&);
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    RefPtr<WebCore::CurlNetworkSettingsHaiku> networkSettingsHaiku();
+    String m_partitionHaiku;
+    String m_topSiteHaiku;
+    bool m_triedPinnedCertificateHaiku { false };
+#endif
+
+    WebSocketTask(NetworkSocketChannel&, WebPageProxyIdentifier, std::optional<WebCore::FrameIdentifier>, const WebCore::ResourceRequest&, const String& protocol, const WebCore::ClientOrigin&, WebCore::IsInitiatedByWorker);
 
     enum class State : uint8_t {
         Connecting,
@@ -108,6 +116,9 @@ private:
 
     WeakPtr<NetworkSocketChannel> m_channel;
     WebPageProxyIdentifier m_webProxyPageID;
+    Markable<WebCore::FrameIdentifier> m_frameID;
+    bool m_isInitiatedByWorker { false };
+    bool m_blockingCookies { false };
     WebCore::ResourceRequest m_request;
     String m_protocol;
     WebCore::SecurityOriginData m_topOrigin;

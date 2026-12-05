@@ -53,6 +53,13 @@ private:
 
         double m_coef1 { 0 };
         double m_coef2 { 0 };
+#if OS(ANDROID) && USE(SUMMIT)
+        // Android's fling (OverScroller's spline), as Chrome and Firefox on
+        // Android glide: a distance and a duration from the velocity.
+        double m_initialOffset { 0 };
+        double m_splineDistance { 0 };
+        Seconds m_splineDuration;
+#endif
 
         Seconds m_elapsedTime;
         double m_offset { 0 };

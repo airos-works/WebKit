@@ -31,6 +31,7 @@
     Conditional=ENCRYPTED_MEDIA,
     EnabledBySetting=EncryptedMediaAPIEnabled,
     DisabledByQuirk=hasBrokenEncryptedMediaAPISupport,
+    SecureContext,
     Exposed=Window
 ] interface MediaKeySystemAccess {
     readonly attribute DOMString keySystem;

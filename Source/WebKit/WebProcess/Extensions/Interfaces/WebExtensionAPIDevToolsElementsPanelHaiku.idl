@@ -1,0 +1,14 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// devtools.panels.elements and devtools.panels.sources: Summit's Elements and
+// Sources panels. Sidebar panes (createSidebarPane) are tabs beside the
+// Elements panel's Styles and in the Sources panel's side.
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPIDevToolsElementsPanelHaiku {
+    [RaisesStringException, NeedsPageIdentifier] void createSidebarPane(DOMString title, [Optional, CallbackHandler] function callback);
+    readonly attribute WebExtensionAPIEvent onSelectionChanged;
+};

@@ -86,6 +86,21 @@ sk_sp<SkImage> rewrapImageForContext(GrDirectContext* grContext, const SkImage& 
     return SkImages::BorrowTextureFrom(grContext, backendTexture, kTopLeft_GrSurfaceOrigin, image.colorType(), image.alphaType(), image.refColorSpace());
 }
 
+#if USE(TEXTURE_MAPPER)
+std::optional<unsigned> retrieveGLTextureID(const SkImage& image)
+{
+    GrBackendTexture backendTexture;
+    if (!SkImages::GetBackendTextureFromImage(&image, &backendTexture, false))
+        return std::nullopt;
+
+    GrGLTextureInfo textureInfo;
+    if (!GrBackendTextures::GetGLTextureInfo(backendTexture, &textureInfo))
+        return std::nullopt;
+
+    return textureInfo.fID;
+}
+#endif
+
 static std::unique_ptr<GLFence> createFenceAfterFlush(GrDirectContext* grContext)
 {
     auto& glDisplay = PlatformDisplay::sharedDisplay().glDisplay();
@@ -100,11 +115,31 @@ static std::unique_ptr<GLFence> createFenceAfterFlush(GrDirectContext* grContext
     return nullptr;
 }
 
+#if USE(TEXTURE_MAPPER)
+std::unique_ptr<GLFence> flushAndSubmitSurfaceWithFence(GrDirectContext* grContext, SkSurface* surface)
+{
+    grContext->flush(surface);
+    return createFenceAfterFlush(grContext);
+}
+#endif
+
+#if USE(TEXTURE_MAPPER) || USE(SUMMIT)
+std::unique_ptr<GLFence> flushAndSubmitImageWithFence(GrDirectContext* grContext, const sk_sp<SkImage>& image)
+#else
 static std::unique_ptr<GLFence> flushAndSubmitImageWithFence(GrDirectContext* grContext, const sk_sp<SkImage>& image)
+#endif
 {
     grContext->flush(image);
     return createFenceAfterFlush(grContext);
 }
+
+#if USE(TEXTURE_MAPPER)
+std::unique_ptr<GLFence> flushAndSubmitWithFence(GrDirectContext* grContext)
+{
+    grContext->flush();
+    return createFenceAfterFlush(grContext);
+}
+#endif
 
 SkBlendMode toSkiaBlendMode(BlendMode blendMode, std::optional<CompositeOperator> operation)
 {

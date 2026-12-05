@@ -67,6 +67,10 @@ public:
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&);
 
     void networkProcessCrashed();
+#if USE(SUMMIT_EXTENSIONS)
+    // Connecting or open, for a document of origin.
+    bool isOpenOrConnectingForOrigin(const URL&) const;
+#endif
 
 private:
     WebSocketChannel(WebPageProxyIdentifier, WebCore::ScriptExecutionContext&, WebCore::WebSocketChannelClient&, WebCore::IsInitiatedByWorker, RefPtr<IPC::Connection>&&);
@@ -162,5 +166,12 @@ private:
     WebPageProxyIdentifier m_webPageProxyID;
     WebCore::IsInitiatedByWorker m_isInitiatedByWorker { WebCore::IsInitiatedByWorker::No };
 };
+
+#if USE(SUMMIT_EXTENSIONS)
+// Whether a document of origin has a WebSocket connecting or open: an
+// extension's background stays loaded meanwhile, as in Chrome 116 (main
+// thread).
+bool hasOpenWebSocketChannelForOriginHaiku(const URL&);
+#endif
 
 } // namespace WebKit

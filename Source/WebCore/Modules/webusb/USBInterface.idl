@@ -1,0 +1,9 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+[Conditional=WEBUSB, Exposed=Window, SecureContext]
+interface USBInterface {
+    constructor(USBConfiguration configuration, octet interfaceNumber);
+    readonly attribute octet interfaceNumber;
+    readonly attribute USBAlternateInterface alternate;
+    readonly attribute FrozenArray<USBAlternateInterface> alternates;
+    readonly attribute boolean claimed;
+  };

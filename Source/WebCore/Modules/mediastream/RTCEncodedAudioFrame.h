@@ -27,6 +27,7 @@
 
 #if ENABLE(WEB_RTC)
 
+#include "ExceptionOr.h"
 #include "RTCEncodedFrame.h"
 
 namespace WebCore {
@@ -36,17 +37,17 @@ public:
     struct Options {
         std::optional<RTCEncodedAudioFrameMetadata> metadata;
     };
-    static Ref<RTCEncodedAudioFrame> create(RTCEncodedAudioFrame&, const Options&);
+    static ExceptionOr<Ref<RTCEncodedAudioFrame>> create(ScriptExecutionContext&, RTCEncodedAudioFrame&, const Options&);
     static Ref<RTCEncodedAudioFrame> create(Ref<RTCRtpTransformableFrame>&& frame) { return adoptRef(*new RTCEncodedAudioFrame(WTF::move(frame))); }
     ~RTCEncodedAudioFrame();
 
     using Metadata = RTCEncodedAudioFrameMetadata;
-    const Metadata& getMetadata();
+    const Metadata& getMetadata(ScriptExecutionContext&);
 
 private:
     explicit RTCEncodedAudioFrame(Ref<RTCRtpTransformableFrame>&&);
 
-    mutable std::optional<Metadata> m_metadata;
+    Metadata m_metadata;
 };
 
 } // namespace WebCore

@@ -80,12 +80,40 @@ public:
 
 #if ENABLE(FULLSCREEN_API)
     bool isFullScreen() const;
+#if USE(SUMMIT)
+    bool isInFullScreen() const { return m_fullscreenState == WebKit::WebFullScreenManagerProxy::FullscreenState::InFullscreen; }
+#endif
     void willEnterFullScreen(CompletionHandler<void(bool)>&&);
     void willExitFullScreen(CompletionHandler<void()>&&);
 #endif
 
     void selectionDidChange();
     void close();
+
+#if USE(SUMMIT) && USE(ATSPI)
+    // Summit for Android's screen-reader bridge (summit#315): what the web
+    // process says changed in the page's accessibility tree while a screen
+    // reader listens (WebPageAccessibilityHaiku.cpp, as on air/OS).
+    using SummitAccessibilityHandler = Function<void(uint64_t focusedNode, const String& announcement, bool assertive, const String& nodes, bool treeChanged)>;
+    void setSummitAccessibilityHandler(SummitAccessibilityHandler&& handler) { m_summitAccessibilityHandler = WTF::move(handler); }
+    void summitAccessibilityChanged(uint64_t focusedNode, const String& announcement, bool assertive, const String& nodes, bool treeChanged)
+    {
+        if (m_summitAccessibilityHandler)
+            m_summitAccessibilityHandler(focusedNode, announcement, assertive, nodes, treeChanged);
+    }
+#endif
+
+#if USE(SUMMIT)
+    // The main frame's scroll position, as the page scrolls (Summit for
+    // Android's toolbars hide and come back with it).
+    using SummitScrollHandler = Function<void(int x, int y)>;
+    void setSummitScrollHandler(SummitScrollHandler&& handler) { m_summitScrollHandler = WTF::move(handler); }
+    void summitPageDidScroll(const WebCore::IntPoint& offset)
+    {
+        if (m_summitScrollHandler)
+            m_summitScrollHandler(offset.x(), offset.y());
+    }
+#endif
 
     WebKit::WebPageProxy& page() { return *m_pageProxy; }
 
@@ -130,6 +158,12 @@ protected:
 #endif
     WebKit::InputMethodFilter m_inputMethodFilter;
     WebKit::KeyAutoRepeatHandler m_keyAutoRepeatHandler;
+#if USE(SUMMIT) && USE(ATSPI)
+    SummitAccessibilityHandler m_summitAccessibilityHandler;
+#endif
+#if USE(SUMMIT)
+    SummitScrollHandler m_summitScrollHandler;
+#endif
 };
 
 } // namespace WKWPE

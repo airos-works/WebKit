@@ -160,6 +160,10 @@ void WebAnimation::unsuspendEffectInvalidation()
 {
     ASSERT(m_suspendCount > 0);
     --m_suspendCount;
+    // CSS property synchronization can enqueue a play or pause while the timeline
+    // is deferring rendering updates. Give it a chance to schedule the pending tick.
+    if (!m_suspendCount && pending() && m_timeline)
+        protect(m_timeline)->animationTimingDidChange(*this);
 }
 
 void WebAnimation::effectTimingDidChange()

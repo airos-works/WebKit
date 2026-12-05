@@ -179,6 +179,13 @@ void ResourceHandle::didReceiveResponse(ResourceResponse&& response, CompletionH
     client()->didReceiveResponseAsync(this, WTF::move(response), WTF::move(completionHandler));
 }
 
+#if !USE(SOUP) && !USE(CURL)
+void ResourceHandle::platformContinueSynchronousDidReceiveResponse()
+{
+    // Do nothing.
+}
+#endif
+
 ResourceRequest& ResourceHandle::firstRequest()
 {
     return d->m_firstRequest;
@@ -313,7 +320,9 @@ void ResourceHandle::setDefersLoading(bool defers)
     platformSetDefersLoading(defers);
 }
 
-#if USE(SOUP) || USE(CURL)
+#if USE(SOUP)
+// Soup ports load through the network process; this class is never used there
+// (Haiku's curl build has a real implementation).
 ResourceHandleInternal::~ResourceHandleInternal() = default;
 
 ResourceHandle::~ResourceHandle()

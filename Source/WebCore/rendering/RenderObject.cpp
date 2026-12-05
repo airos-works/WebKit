@@ -34,6 +34,7 @@
 #include "DocumentView.h"
 #include "EditingInlines.h"
 #include "Editor.h"
+#include "Element.h"
 #include "ElementAncestorIteratorInlines.h"
 #include "ElementInlines.h"
 #include "FloatQuad.h"
@@ -43,9 +44,11 @@
 #include "GraphicsContext.h"
 #include "GraphicsLayer.h"
 #include "HTMLBRElement.h"
+#include "HTMLHtmlElement.h"
 #include "HTMLNames.h"
 #include "HitTestResult.h"
 #include "InspectorInstrumentation.h"
+#include "JSExecState.h"
 #include "LayoutBox.h"
 #include "LegacyRenderSVGModelObject.h"
 #include "LegacyRenderSVGRoot.h"
@@ -102,7 +105,12 @@
 #include "TransformState.h"
 #include "ViewTransition.h"
 #include "VisibleRectContext.h"
+#include <JavaScriptCore/ScriptCallStack.h>
+#include <JavaScriptCore/ScriptCallStackFactory.h>
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <wtf/text/CString.h>
 #include <stdio.h>
 #include <wtf/HexNumber.h>
 #include <wtf/ScopedLambda.h>
@@ -553,7 +561,7 @@ static inline bool isLayoutBoundary(const RenderElement& renderer)
     if (renderer.isTablePart())
         return false;
 
-    if (CheckedPtr renderBlock = dynamicDowncast<RenderBlock>(renderer); !renderBlock->createsNewFormattingContext())
+    if (CheckedPtr renderBlock = dynamicDowncast<RenderBlock>(renderer); !renderBlock || !renderBlock->createsNewFormattingContext() || renderBlock->maySupplyFlexItemBaseline())
         return false;
 
     return true;
@@ -597,8 +605,39 @@ void RenderObject::restoreNeedsLayoutState(NeedsLayoutState state)
 
 void RenderObject::scheduleLayout(RenderElement* layoutRoot)
 {
-    if (auto* renderView = dynamicDowncast<RenderView>(layoutRoot))
+    if (auto* renderView = dynamicDowncast<RenderView>(layoutRoot)) {
+#if USE(SUMMIT)
+        static bool traceInvalidations = [] {
+            const char* value = std::getenv("SUMMIT_LAYOUT_INVALIDATION_TRACE");
+            return value && value[0] == '1' && !value[1];
+        }();
+        if (traceInvalidations) {
+            auto* sourceNode = node();
+            auto* sourceElement = dynamicDowncast<Element>(sourceNode);
+            auto nodeName = sourceNode ? makeUTF8CString(sourceNode->nodeName()) : UTF8CString { };
+            auto id = sourceElement ? makeUTF8CString(sourceElement->getAttribute(HTMLNames::idAttr).string()) : UTF8CString { };
+            auto classes = sourceElement ? makeUTF8CString(sourceElement->getAttribute(HTMLNames::classAttr).string()) : UTF8CString { };
+            auto documentURL = makeUTF8CString(document().url().string());
+            WTFLogAlways("Summit layout invalidation: renderer=%p document=%p type=%s node=%s id=%s class=%s url=%s\n",
+                this, &document(), renderName().characters(), nodeName.legacyCStringPointer(), id.legacyCStringPointer(), classes.legacyCStringPointer(), reinterpret_cast<const char*>(documentURL.data()));
+            if (sourceNode && is<HTMLHtmlElement>(*sourceNode)) {
+                auto stack = Inspector::createScriptCallStack(JSExecState::currentState(), 8);
+                if (auto* frame = stack->firstNonNativeCallFrame()) {
+                    auto url = makeUTF8CString(frame->sourceURL());
+                    auto function = makeUTF8CString(frame->functionName());
+                    WTFLogAlways("Summit layout script: function=%s url=%s line=%u column=%u\n",
+                        reinterpret_cast<const char*>(function.data()), reinterpret_cast<const char*>(url.data()), frame->lineNumber(), frame->columnNumber());
+                }
+                static const char* nativeTraceMatch = std::getenv("SUMMIT_LAYOUT_BACKTRACE_MATCH");
+                static unsigned matchingInvalidations = 0;
+                if (nativeTraceMatch && std::strstr(reinterpret_cast<const char*>(documentURL.data()), nativeTraceMatch)
+                    && ++matchingInvalidations % 25 == 0)
+                    WTFReportBacktraceWithPrefixAndStackDepth("Summit layout stack ", 14);
+            }
+        }
+#endif
         return protect(renderView->frameView().layoutContext())->scheduleLayout();
+    }
 
     if (layoutRoot && layoutRoot->isRooted())
         protect(layoutRoot->view().frameView().layoutContext())->scheduleSubtreeLayout(*layoutRoot);
@@ -613,6 +652,20 @@ RenderElement* RenderObject::markContainingBlocksForLayout(RenderElement* layout
     auto* ancestor = container();
 
     bool simplifiedNormalFlowLayout = needsSimplifiedNormalFlowLayout() && !selfNeedsLayout() && !normalChildNeedsLayout();
+#if USE(SUMMIT)
+    // A layout boundary keeps its size whatever its content does (an SVG root, a
+    // box with size and layout containment), so when only its content needs
+    // layout its ancestors just have to reach it, as with a single subtree layout
+    // root. A second, disjoint root turns the subtree layouts into one full
+    // layout: every SVG root with an animated element then had its parent block
+    // laid out again, and that block's line layout repainted the whole line
+    // around the root on every animation frame (a Home Assistant power-flow card:
+    // a few moving dots repainted the card at 60 fps).
+    if (!simplifiedNormalFlowLayout && !selfNeedsLayout()) {
+        if (auto* element = dynamicDowncast<RenderElement>(*this); element && !element->isRenderView() && isLayoutBoundary(*element))
+            simplifiedNormalFlowLayout = true;
+    }
+#endif
     bool hasOutOfFlowPosition = isOutOfFlowPositioned();
 
     while (ancestor) {
@@ -640,7 +693,7 @@ RenderElement* RenderObject::markContainingBlocksForLayout(RenderElement* layout
             if (willSkipRelativelyPositionedInlines)
                 container = ancestor->container();
             ancestor->setOutOfFlowChildNeedsLayoutBit(true);
-            simplifiedNormalFlowLayout = true;
+            simplifiedNormalFlowLayout = !downcast<RenderBlock>(*ancestor).scrollbarChangesMayAffectFlexBaseline();
         } else if (simplifiedNormalFlowLayout) {
             if (ancestor->needsSimplifiedNormalFlowLayout())
                 return { };
@@ -1121,6 +1174,29 @@ void RenderObject::repaintSlowRepaintObject() const
         repaintRect = snappedIntRect(view->backgroundRect());
     } else
         repaintRect = snappedIntRect(clippedOverflowRectForRepaint(repaintContainer.get()));
+
+#if USE(SUMMIT)
+    // A fixed background moves against the page at every scroll step, and
+    // scrolling is synchronous while such objects exist, so the step only
+    // has to repaint what is in view: the rest is repainted at the step that
+    // brings it into view. Repainting the whole renderer repainted every tile
+    // kept around the view (tailwindcss.com: two 40 by 11783-pixel striped
+    // columns and a dozen dotted cards, 59 repaints a second of six rows of
+    // tiles while scrolling). SUMMIT_SLOW_REPAINT_IN_VIEW=0 repaints all.
+    static const bool repaintsInViewOnly = [] {
+        const char* value = std::getenv("SUMMIT_SLOW_REPAINT_IN_VIEW");
+        return !value || std::strcmp(value, "0");
+    }();
+    if (repaintsInViewOnly) {
+        Ref frameView = view->frameView();
+        FloatRect visibleRect = frameView->windowToContents(frameView->windowClipRect());
+        if (repaintContainer && !repaintContainer->isRenderView())
+            visibleRect = repaintContainer->absoluteToLocalQuad(FloatQuad { visibleRect }).boundingBox();
+        repaintRect.intersect(enclosingIntRect(visibleRect));
+        if (repaintRect.isEmpty())
+            return;
+    }
+#endif
 
     repaintUsingContainer(repaintContainer.get(), repaintRect, clipRepaintToLayer);
 }

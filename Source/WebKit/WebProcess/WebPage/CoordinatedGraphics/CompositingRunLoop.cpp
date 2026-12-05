@@ -34,6 +34,10 @@
 #include <wtf/Threading.h>
 #include <wtf/threads/BinarySemaphore.h>
 
+#if USE(SUMMIT)
+#include "PerformanceCoresHaiku.h"
+#endif
+
 namespace WebKit {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(CompositingRunLoop);
@@ -43,6 +47,12 @@ CompositingRunLoop::CompositingRunLoop(Function<void ()>&& updateFunction)
     , m_updateTimer(m_runLoop.get(), "CompositingRunLoop::UpdateTimer"_s, this, &CompositingRunLoop::updateTimerFired)
     , m_updateFunction(WTF::move(updateFunction))
 {
+#if USE(SUMMIT)
+    // Each frame's GL commands are built on this thread.
+    m_runLoop->dispatch([] {
+        PerformanceCoresHaiku::prefer();
+    });
+#endif
 }
 
 CompositingRunLoop::~CompositingRunLoop()

@@ -1,0 +1,28 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// Firefox's contextualIdentities, with the browser's containers:
+// https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/contextualIdentities
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIContextualIdentities {
+
+    [RaisesStringException] void get(DOMString cookieStoreId, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void query([Optional, JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void create([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void update(DOMString cookieStoreId, [JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void move([Serialization=JSON, ValuesAllowed] any cookieStoreIds, double position, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void remove(DOMString cookieStoreId, [Optional, CallbackHandler] function callback);
+    void getSupportedColors([Optional, CallbackHandler] function callback);
+    void getSupportedIcons([Optional, CallbackHandler] function callback);
+
+    readonly attribute WebExtensionAPIEvent onCreated;
+    readonly attribute WebExtensionAPIEvent onUpdated;
+    readonly attribute WebExtensionAPIEvent onRemoved;
+
+};

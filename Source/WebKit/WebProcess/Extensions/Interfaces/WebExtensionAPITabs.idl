@@ -69,47 +69,85 @@ dictionary WebExtensionTabCreateProperties {
 
 [
     Conditional=WK_WEB_EXTENSIONS,
+    UseCPPAPI,
     MainWorldOnly,
     ReturnsPromiseWhenCallbackIsOmitted,
 ] interface WebExtensionAPITabs {
 
-    [RaisesException, NeedsPageIdentifier, ImplementedAs=createTab] void create([Optional, NSDictionary] any properties, [Optional, CallbackHandler] function callback);
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumTabStatus] readonly attribute any TabStatus;
+    [Platform=SUMMIT, ImplementedAs=enumMutedInfoReason] readonly attribute any MutedInfoReason;
+    [Platform=SUMMIT, ImplementedAs=enumZoomSettingsMode] readonly attribute any ZoomSettingsMode;
+    [Platform=SUMMIT, ImplementedAs=enumZoomSettingsScope] readonly attribute any ZoomSettingsScope;
+    [Platform=SUMMIT, ImplementedAs=enumWindowType] readonly attribute any WindowType;
+    [Platform=SUMMIT, ImplementedAs=constantTabIndexNone] readonly attribute double TAB_INDEX_NONE;
+    [Platform=SUMMIT, ImplementedAs=constantSplitViewIdNone] readonly attribute double SPLIT_VIEW_ID_NONE;
+    [Platform=SUMMIT, ImplementedAs=constantMaxCaptureVisibleTabCallsPerSecond] readonly attribute double MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND;
 
-    [RaisesException, NeedsPageIdentifier] void query([Optional, NSDictionary] any info, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier, ImplementedAs=createTab] void create([Optional, JSONValue] any properties, [Optional, CallbackHandler] function callback);
 
-    [RaisesException] void get(double tabID, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier] void query([Optional, JSONValue] any info, [Optional, CallbackHandler] function callback);
+
+    [RaisesStringException] void get(double tabID, [Optional, CallbackHandler] function callback);
     [NeedsPageIdentifier] void getCurrent([Optional, CallbackHandler] function callback);
-    [RaisesException, Dynamic, NeedsPageIdentifier] void getSelected([Optional] double windowID, [Optional, CallbackHandler] function callback);
+    [Platform=COCOA|SUMMIT, RaisesStringException, Dynamic, NeedsPageIdentifier] void getSelected([Optional] double windowID, [Optional, CallbackHandler] function callback);
 
-    [RaisesException] void duplicate(double tabID, [Optional, NSDictionary] any properties, [Optional, CallbackHandler] function callback);
-    [RaisesException, NeedsPageIdentifier] void update([Optional] double tabID, [NSDictionary] any properties, [Optional, CallbackHandler] function callback);
-    [RaisesException] void move([NSObject] any tabIDs, [NSDictionary] any properties, [Optional, CallbackHandler] function callback);
-    [RaisesException] void remove([NSObject] any tabIDs, [Optional, CallbackHandler] function callback);
+    [Platform=COCOA|SUMMIT, RaisesStringException] void duplicate(double tabID, [Optional, JSONValue] any properties, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier] void update([Optional] double tabID, [JSONValue] any properties, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsScriptContext] void move([ValuesAllowed] any tabIDs, [JSONValue] any properties, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsScriptContext] void remove([ValuesAllowed] any tabIDs, [Optional, CallbackHandler] function callback);
 
-    [RaisesException, NeedsPageIdentifier] void reload([Optional] double tabID, [Optional, NSDictionary] any properties, [Optional, CallbackHandler] function callback);
-    [RaisesException, NeedsPageIdentifier] void goBack([Optional] double tabID, [Optional, CallbackHandler] function callback);
-    [RaisesException, NeedsPageIdentifier] void goForward([Optional] double tabID, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier] void reload([Optional] double tabID, [Optional, JSONValue] any properties, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier] void goBack([Optional] double tabID, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier] void goForward([Optional] double tabID, [Optional, CallbackHandler] function callback);
 
-    [RaisesException, NeedsPageIdentifier] void getZoom([Optional] double tabID, [Optional, CallbackHandler] function callback);
-    [RaisesException, NeedsPageIdentifier] void setZoom([Optional] double tabID, double zoomFactor, [Optional, CallbackHandler] function callback);
+    [Platform=COCOA|SUMMIT, RaisesStringException, NeedsPageIdentifier] void getZoom([Optional] double tabID, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException] void group([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException, NeedsScriptContext] void ungroup([ValuesAllowed] any tabIds, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException] void discard([Optional] double tabID, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException] void getZoomSettings([Optional] double tabID, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException] void setZoomSettings([Optional] double tabID, [JSONValue] any zoomSettings, [Optional, CallbackHandler] function callback);
+    [Platform=COCOA|SUMMIT, RaisesStringException, NeedsPageIdentifier] void setZoom([Optional] double tabID, double zoomFactor, [Optional, CallbackHandler] function callback);
 
-    [RaisesException, NeedsPageIdentifier] void detectLanguage([Optional] double tabID, [Optional, CallbackHandler] function callback);
+    [Platform=COCOA|SUMMIT, RaisesStringException, NeedsPageIdentifier] void detectLanguage([Optional] double tabID, [Optional, CallbackHandler] function callback);
 
-    [RaisesException, NeedsPageIdentifier] void toggleReaderMode([Optional] double tabID, [Optional, CallbackHandler] function callback);
+    [Platform=COCOA|SUMMIT, RaisesStringException, NeedsPageIdentifier] void toggleReaderMode([Optional] double tabID, [Optional, CallbackHandler] function callback);
 
-    [RaisesException, NeedsPageIdentifier] void captureVisibleTab([Optional] double windowID, [Optional, NSDictionary] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier] void captureVisibleTab([Optional] double windowID, [Optional, JSONValue] any options, [Optional, CallbackHandler] function callback);
 
-    [RaisesException, Dynamic, NeedsPageIdentifier] void executeScript([Optional] double tabID, [NSDictionary] any details, [Optional, CallbackHandler] function callback);
-    [RaisesException, Dynamic, NeedsPageIdentifier] void insertCSS([Optional] double tabID, [NSDictionary] any details, [Optional, CallbackHandler] function callback);
-    [RaisesException, Dynamic, NeedsPageIdentifier] void removeCSS([Optional] double tabID, [NSDictionary] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, Dynamic, NeedsPageIdentifier] void executeScript([Optional, Finite] double tabID, [JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, Dynamic, NeedsPageIdentifier] void insertCSS([Optional] double tabID, [JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, Dynamic, NeedsPageIdentifier] void removeCSS([Optional] double tabID, [JSONValue] any details, [Optional, CallbackHandler] function callback);
 
-    [ProcessArgumentsLeftToRight, RaisesException, NeedsFrame, NeedsScriptContext] void sendMessage(double tabID, [ValuesAllowed] any message, [Optional, NSDictionary] any options, [Optional, CallbackHandler] function callback);
-    [RaisesException, NeedsFrame, NeedsScriptContext] WebExtensionAPIPort connect(double tabID, [Optional, NSDictionary] any options);
+    [ProcessArgumentsLeftToRight, RaisesStringException, NeedsFrame, NeedsScriptContext] void sendMessage(double tabID, [ValuesAllowed] any message, [Optional, JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsFrame, NeedsScriptContext] WebExtensionAPIPort connect(double tabID, [Optional, JSONValue] any options);
+
+    // Firefox's tabs.hide() and show() (tabHide permission), moveInSuccession(),
+    // warmup(), captureTab(), print(), printPreview() and saveAsPDF(); Chrome's
+    // highlight(), createSplit() and unsplit() (WebExtensionTabsExtraHaiku.cpp).
+    [Platform=SUMMIT, RaisesStringException, NeedsScriptContext] void hide([ValuesAllowed] any tabIds, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException, NeedsScriptContext] void show([ValuesAllowed] any tabIds, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException, NeedsScriptContext] void moveInSuccession([ValuesAllowed] any tabIds, [Optional, ValuesAllowed] any tabId, [Optional, ValuesAllowed] any options, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException] void warmup(double tabID, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException] void captureTab([Optional] double tabID, [Optional, JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException] void print([Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException] void printPreview([Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException] void saveAsPDF([Optional, JSONValue] any pageSettings, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException, NeedsPageIdentifier] void highlight([JSONValue] any highlightInfo, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException, NeedsScriptContext] void createSplit([ValuesAllowed] any tabIds, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException] void unsplit(double splitViewId, [Optional, CallbackHandler] function callback);
+
+    // Chrome's Manifest V2 members, deprecated long ago, that old extensions still call.
+    [Platform=SUMMIT, RaisesStringException, Dynamic, NeedsPageIdentifier] void getAllInWindow([Optional] double windowID, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, ProcessArgumentsLeftToRight, RaisesStringException, Dynamic, NeedsFrame] void sendRequest(double tabID, [Serialization=JSON, ValuesAllowed] any request, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, Dynamic] readonly attribute WebExtensionAPIEvent onActiveChanged;
+    [Platform=SUMMIT, Dynamic] readonly attribute WebExtensionAPIEvent onSelectionChanged;
+    [Platform=SUMMIT, Dynamic] readonly attribute WebExtensionAPIEvent onHighlightChanged;
 
     [ImplementedAs=tabIdentifierNone] readonly attribute double TAB_ID_NONE;
 
-    [ImplementedAs=tabStatus] readonly attribute any TabStatus;
-    [ImplementedAs=windowType] readonly attribute any WindowType;
+    [Platform=COCOA, ImplementedAs=tabStatus] readonly attribute any TabStatus;
+    [Platform=COCOA, ImplementedAs=windowType] readonly attribute any WindowType;
 
     readonly attribute WebExtensionAPIEvent onActivated;
     readonly attribute WebExtensionAPIEvent onAttached;
@@ -120,5 +158,6 @@ dictionary WebExtensionTabCreateProperties {
     readonly attribute WebExtensionAPIEvent onRemoved;
     readonly attribute WebExtensionAPIEvent onReplaced;
     readonly attribute WebExtensionAPIEvent onUpdated;
+    [Platform=SUMMIT] readonly attribute WebExtensionAPIEvent onZoomChange;
 
 };

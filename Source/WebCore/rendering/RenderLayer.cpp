@@ -190,6 +190,13 @@
 #include <WebKitAdditions/AXCustomColorBackdropContext.h>
 #endif
 
+#if USE(SUMMIT)
+namespace WebCore {
+// In RenderBlock.cpp.
+bool summitLayerRepaintComparesBoundsOnlyHaiku(const RenderElement&);
+}
+#endif
+
 namespace WebCore {
 
 using namespace HTMLNames;
@@ -692,7 +699,8 @@ bool RenderLayer::computeCanBeBackdropRoot() const
         || renderer().hasBlendMode()
         || renderer().hasMask()
         || (renderer().requiresRenderingConsolidationForViewTransition() && !renderer().isDocumentElementRenderer())
-        || renderer().style().willChange().canBeBackdropRoot();
+        || renderer().style().willChange().canBeBackdropRoot()
+        || renderer().style().hasBackdropRootAnimation();
 }
 
 bool RenderLayer::setIsNormalFlowOnly(bool isNormalFlowOnly)
@@ -822,6 +830,73 @@ void RenderLayer::dirtyNormalFlowList()
         setNeedsCompositingPaintOrderChildrenUpdate();
 }
 
+// A layer's nearest enclosing layer can be several renderers above it. Collect
+// layer siblings in the paint order of their renderer branches before sorting
+// by z-index. This also orders positioned descendants of layerless grid items.
+template<typename F>
+static void visitChildLayersInPaintOrder(const RenderLayer& parent, F&& visit)
+{
+    auto* first = parent.firstChild();
+    if (!first)
+        return;
+    if (!first->nextSibling()) {
+        visit(first);
+        return;
+    }
+
+    auto hasReorderedAncestor = [&](const RenderLayer& child) {
+        for (const RenderElement* item = &child.renderer(); item && item != &parent.renderer(); item = item->parent()) {
+            auto* container = item->parent();
+            if (container && (container->isRenderFlexibleBox() || container->isRenderGrid()) && !item->isOutOfFlowPositioned() && item->style().order().value)
+                return true;
+        }
+        return false;
+    };
+    auto* reordered = first;
+    while (reordered && !hasReorderedAncestor(*reordered))
+        reordered = reordered->nextSibling();
+    if (!reordered) {
+        for (auto* child = first; child; child = child->nextSibling())
+            visit(child);
+        return;
+    }
+
+    Vector<RenderElement*, 16> pending;
+    auto pushChildren = [&](RenderElement& container) {
+        auto start = pending.size();
+        for (auto* child = container.lastChild(); child; child = child->previousSibling()) {
+            if (auto* element = dynamicDowncast<RenderElement>(child); element && element->mayHaveLayerInSubtree())
+                pending.append(element);
+        }
+        if (container.isRenderFlexibleBox() || container.isRenderGrid()) {
+            auto order = [](const RenderElement* item) { return item->isOutOfFlowPositioned() ? 0 : item->style().order().value; };
+            auto siblings = pending.mutableSpan().subspan(start);
+            // The stack pops in the opposite order. Equal orders retain tree order.
+            std::stable_sort(siblings.begin(), siblings.end(), [&](auto* a, auto* b) { return order(a) > order(b); });
+        }
+    };
+    Vector<RenderLayer*, 16> ordered;
+    HashSet<RenderLayer*> collected;
+    pushChildren(parent.renderer());
+    while (!pending.isEmpty()) {
+        auto* item = pending.takeLast();
+        if (!item->hasLayer()) {
+            pushChildren(*item);
+            continue;
+        }
+        auto* layer = downcast<RenderLayerModelObject>(*item).layer();
+        if (layer->parent() == &parent) {
+            collected.add(layer);
+            ordered.append(layer);
+        }
+    }
+
+    // Special layers attached outside their renderer subtree retain their slots.
+    size_t index = 0;
+    for (auto* child = first; child; child = child->nextSibling())
+        visit(collected.contains(child) ? ordered[index++] : child);
+}
+
 void RenderLayer::updateNormalFlowList()
 {
     if (!m_normalFlowListDirty)
@@ -829,7 +904,7 @@ void RenderLayer::updateNormalFlowList()
 
     ASSERT_WITH_SECURITY_IMPLICATION(layerListMutationAllowed());
 
-    for (RenderLayer* child = firstChild(); child; child = child->nextSibling()) {
+    visitChildLayersInPaintOrder(*this, [&](RenderLayer* child) {
         // Ignore non-overflow layers and reflections.
         if (child->isNormalFlowOnly() && !isReflectionLayer(*child)) {
             if (!m_normalFlowList)
@@ -837,7 +912,7 @@ void RenderLayer::updateNormalFlowList()
             m_normalFlowList->append(child);
             child->setWasIncludedInZOrderTree();
         }
-    }
+    });
 
     if (m_normalFlowList)
         m_normalFlowList->shrinkToFit();
@@ -877,10 +952,10 @@ void RenderLayer::rebuildZOrderLists()
 
 void RenderLayer::rebuildZOrderLists(std::unique_ptr<Vector<RenderLayer*>>& posZOrderList, std::unique_ptr<Vector<RenderLayer*>>& negZOrderList, OptionSet<Compositing>& accumulatedDirtyFlags)
 {
-    for (RenderLayer* child = firstChild(); child; child = child->nextSibling()) {
+    visitChildLayersInPaintOrder(*this, [&](RenderLayer* child) {
         if (!isReflectionLayer(*child))
             child->collectLayers(posZOrderList, negZOrderList, accumulatedDirtyFlags);
-    }
+    });
 
     auto compareZIndex = [] (const RenderLayer* first, const RenderLayer* second) -> bool {
         return first->zIndex() < second->zIndex();
@@ -986,11 +1061,11 @@ void RenderLayer::collectLayers(std::unique_ptr<Vector<RenderLayer*>>& positiveZ
     // Recur into our children to collect more layers, but only if we don't establish
     // a stacking context/container.
     if (!isStacking) {
-        for (RenderLayer* child = firstChild(); child; child = child->nextSibling()) {
+        visitChildLayersInPaintOrder(*this, [&](RenderLayer* child) {
             // Ignore reflections.
             if (!isReflectionLayer(*child))
                 child->collectLayers(positiveZOrderList, negativeZOrderList, accumulatedDirtyFlags);
-        }
+        });
     }
 }
 
@@ -1388,6 +1463,11 @@ void RenderLayer::recursiveUpdateLayerPositions(OptionSet<UpdateLayerPositionsFl
 
         if (checkForRepaint && shouldRepaintAfterLayout() && newRects) {
             auto needsFullRepaint = repaintStatus() == RepaintStatus::NeedsFullRepaint ? RequiresFullRepaint::Yes : RequiresFullRepaint::No;
+#if USE(SUMMIT)
+            // A box laid out only because its container asked, and where it was (summitSetNeedsLayoutByContainer()).
+            if (needsFullRepaint == RequiresFullRepaint::Yes && oldRects && *oldRects == *newRects && summitLayerRepaintComparesBoundsOnlyHaiku(renderer()))
+                return;
+#endif
             auto resolvedOldRects = valueOrDefault(oldRects);
             renderer().repaintAfterLayoutIfNeeded(WTF::move(repaintContainer), needsFullRepaint, resolvedOldRects, *newRects);
         }
@@ -3483,6 +3563,15 @@ void RenderLayer::paint(GraphicsContext& context, const LayoutRect& damageRect, 
         widget->setOverlapTestResult(false);
 }
 
+#if USE(SUMMIT)
+void RenderLayer::paintOverlayScrollbarsHaiku(GraphicsContext& context, const LayoutRect& damageRect, const LayoutSize& subpixelOffset, OptionSet<PaintBehavior> paintBehavior, OptionSet<PaintLayerFlag> paintFlags)
+{
+    LayerPaintingInfo paintingInfo(this, enclosingIntRect(damageRect), paintBehavior, subpixelOffset);
+    paintFlags.add(PaintLayerFlag::PaintingOverlayScrollbars);
+    paintLayer(context, paintingInfo, paintFlags);
+}
+#endif
+
 void RenderLayer::clipToRect(GraphicsContext& context, GraphicsContextStateSaver& stateSaver, RegionContextStateSaver& regionContextStateSaver, const LayerPaintingInfo& paintingInfo, OptionSet<PaintBehavior> paintBehavior, const ClipRect& clipRect, BorderRadiusClippingRule rule)
 {
     bool needsClipping = !clipRect.isInfinite() && clipRect.rect() != paintingInfo.paintDirtyRect;
@@ -4242,8 +4331,12 @@ void RenderLayer::paintLayerContents(GraphicsContext& context, const LayerPainti
         }
 
         if (applySVGClippingMask || (!(paintFlags & PaintLayerFlag::PaintingCompositingMaskPhase) && (paintFlags & PaintLayerFlag::PaintingCompositingClipPathPhase))) {
-            // Re-use paintChildClippingMaskForFragments to paint black for the compositing clipping mask.
-            paintChildClippingMaskForFragments(layerFragments, context, paintingInfo, paintBehavior, subtreePaintRootForRenderer);
+            if (clipPathScope && !applySVGClippingMask && !WTF::holdsAlternative<Style::ReferencePath>(renderer().style().clipPath())) {
+                // The shape already clips the context. Cover the entire visible mask,
+                // including overflowing descendants outside the element's border box.
+                context.fillRect(snappedIntRect(paintingInfo.paintDirtyRect), Color::black);
+            } else
+                paintChildClippingMaskForFragments(layerFragments, context, paintingInfo, paintBehavior, subtreePaintRootForRenderer);
         }
 
         if (localPaintFlags & PaintLayerFlag::PaintingChildClippingMaskPhase) {
@@ -6737,7 +6830,10 @@ bool RenderLayer::isVisuallyNonEmpty(PaintedContentRequest* request) const
 void RenderLayer::styleChanged(Style::Difference diff, const Style::ComputedStyle* oldStyle)
 {
     setIsNormalFlowOnly(shouldBeNormalFlowOnly());
-    setCanBeBackdropRoot(computeCanBeBackdropRoot());
+    if (setCanBeBackdropRoot(computeCanBeBackdropRoot())) {
+        setNeedsPostLayoutCompositingUpdate();
+        setNeedsCompositingConfigurationUpdate();
+    }
 
     // Make every SVG layer a stacking context, so a composited child ("anchor") stays in this layer's
     // own paint-order lists rather than escaping to an ancestor's, which the paint-order segmentation

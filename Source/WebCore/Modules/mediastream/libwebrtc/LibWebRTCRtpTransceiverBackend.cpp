@@ -35,6 +35,7 @@
 #include "LibWebRTCUtils.h"
 #include "RTCPeerConnection.h"
 #include "RTCRtpCodec.h"
+#include "RTCRtpHeaderExtensionCapability.h"
 #include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -69,6 +70,35 @@ void LibWebRTCRtpTransceiverBackend::setDirection(RTCRtpTransceiverDirection dir
 {
     // FIXME: Handle error.
     m_rtcTransceiver->SetDirectionWithError(fromRTCRtpTransceiverDirection(direction));
+}
+
+Vector<RTCRtpHeaderExtensionCapability> LibWebRTCRtpTransceiverBackend::getHeaderExtensionsToNegotiate() const
+{
+    return WTF::map(m_rtcTransceiver->GetHeaderExtensionsToNegotiate(), toRTCRtpHeaderExtensionCapability);
+}
+
+ExceptionOr<void> LibWebRTCRtpTransceiverBackend::setHeaderExtensionsToNegotiate(const Vector<RTCRtpHeaderExtensionCapability>& extensions)
+{
+    std::vector<webrtc::RtpHeaderExtensionCapability> capabilities;
+    capabilities.reserve(extensions.size());
+    // libwebrtc negotiates enabled extensions in both directions. Restrict other requests
+    // to stopped so that the offer cannot enable the opposite direction.
+    for (auto& extension : extensions) {
+        auto direction = extension.direction == RTCRtpTransceiverDirection::Sendrecv ? webrtc::RtpTransceiverDirection::kSendRecv : webrtc::RtpTransceiverDirection::kStopped;
+        capabilities.emplace_back(makeUTF8CString(extension.uri).toStdString(), direction);
+    }
+
+    auto result = m_rtcTransceiver->SetHeaderExtensionsToNegotiate(capabilities);
+    if (!result.ok())
+        return toException(result);
+    return { };
+}
+
+Vector<RTCRtpHeaderExtensionCapability> LibWebRTCRtpTransceiverBackend::getNegotiatedHeaderExtensions() const
+{
+    if (!m_rtcTransceiver->current_direction())
+        return { };
+    return WTF::map(m_rtcTransceiver->GetNegotiatedHeaderExtensions(), toRTCRtpHeaderExtensionCapability);
 }
 
 String LibWebRTCRtpTransceiverBackend::mid()

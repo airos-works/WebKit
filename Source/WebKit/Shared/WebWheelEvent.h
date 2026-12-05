@@ -61,7 +61,7 @@ struct WebWheelEventData {
 #if PLATFORM(COCOA)
     bool directionInvertedFromDevice { false };
 #endif
-#if PLATFORM(COCOA) || PLATFORM(GTK) || USE(LIBWPE) || ENABLE(WPE_PLATFORM)
+#if PLATFORM(COCOA) || PLATFORM(GTK) || USE(LIBWPE) || ENABLE(WPE_PLATFORM) || PLATFORM(HAIKU)
     WebEventPhase phase { WebEventPhase::None };
     WebEventPhase momentumPhase { WebEventPhase::None };
     bool hasPreciseScrollingDeltas { false };
@@ -110,7 +110,7 @@ public:
     bool directionInvertedFromDevice() const { return false; }
     MomentumEndType momentumEndType() const { return MomentumEndType::Unknown; }
 #endif
-#if PLATFORM(COCOA) || PLATFORM(GTK) || USE(LIBWPE) || ENABLE(WPE_PLATFORM)
+#if PLATFORM(COCOA) || PLATFORM(GTK) || USE(LIBWPE) || ENABLE(WPE_PLATFORM) || PLATFORM(HAIKU)
     Phase phase() const { return m_data.phase; }
     Phase momentumPhase() const { return m_data.momentumPhase; }
     bool hasPreciseScrollingDeltas() const { return m_data.hasPreciseScrollingDeltas; }

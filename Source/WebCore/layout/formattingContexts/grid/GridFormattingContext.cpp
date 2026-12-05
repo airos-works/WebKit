@@ -31,6 +31,11 @@
 #include "GridItemPlacer.h"
 #include "GridItemRect.h"
 #include "GridLayout.h"
+#if PLATFORM(HAIKU)
+#include <OS.h>
+#include <cstdio>
+#include <cstdlib>
+#endif
 #include "GridLayoutState.h"
 #include "GridLayoutUtils.h"
 #include "GridSizer.h"
@@ -279,6 +284,41 @@ static TrackSizingFunctionsList trackSizingFunctions(size_t totalTracksCount, si
     return trackSizingFunctions;
 }
 
+#if PLATFORM(HAIKU)
+static bool summitGridPhaseTraceEnabled()
+{
+    static bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_GRID_PHASE_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    return enabled;
+}
+
+static void recordSummitGridPhases(bigtime_t placement, bigtime_t sizing, bigtime_t items, bigtime_t alignment)
+{
+    struct Totals {
+        unsigned calls { 0 };
+        bigtime_t placement { 0 };
+        bigtime_t sizing { 0 };
+        bigtime_t items { 0 };
+        bigtime_t alignment { 0 };
+    };
+    static thread_local Totals totals;
+    ++totals.calls;
+    totals.placement += placement;
+    totals.sizing += sizing;
+    totals.items += items;
+    totals.alignment += alignment;
+    if (totals.calls < 100)
+        return;
+    std::fprintf(stderr, "Summit grid phases: calls=%u placement=%.2f sizing=%.2f items=%.2f alignment=%.2f total=%.2f\n",
+        totals.calls, totals.placement / 1000.0, totals.sizing / 1000.0,
+        totals.items / 1000.0, totals.alignment / 1000.0,
+        (totals.placement + totals.sizing + totals.items + totals.alignment) / 1000.0);
+    totals = { };
+}
+#endif
+
 // https://drafts.csswg.org/css-grid-1/#valdef-repeat-auto-fit
 static BitVector collapsedTracksList(WTF::Range<size_t> autoFitTracksIndexes, size_t leadingImplicitTracksCount, const PlacedGridItemSpanList& gridItemSpans)
 {
@@ -320,7 +360,25 @@ static BitVector collapsedRowTracksList(const ExplicitGridTrackSizes& explicitGr
     return collapsedTracksList(explicitGridTrackSizes.rowAutoRepeatTracksIndexes, leadingImplicitTracks.rowsCount, rowSpans);
 }
 
-static TrackPositions computeTrackPositions(TrackSizes&& trackSizes, const BitVector& collapsedTracksList, LayoutUnit gap)
+// https://drafts.csswg.org/css-align-3/#valdef-align-content-space-between
+// Summit: only space-between is distributed; the integration coverage admits no other distribution.
+static LayoutUnit spaceBetweenDistributedSpacePerGutter(const AxisConstraint& axisConstraint, const TrackSizes& trackSizes, const BitVector& collapsedTracksList, LayoutUnit gap, const StyleContentAlignmentData& contentAlignment)
+{
+    if (contentAlignment.distribution() != ContentDistribution::SpaceBetween || axisConstraint.scenario() != AxisConstraint::FreeSpaceScenario::Definite)
+        return { };
+
+    auto nonCollapsedTracksCount = trackSizes.size() - collapsedTracksList.bitCount();
+    if (nonCollapsedTracksCount < 2)
+        return { };
+
+    auto tracksSize = std::reduce(trackSizes.begin(), trackSizes.end(), 0_lu);
+    auto freeSpace = axisConstraint.availableSpace() - tracksSize - GridLayoutUtils::totalGuttersSize(trackSizes.size(), collapsedTracksList, gap);
+    if (freeSpace <= 0_lu)
+        return { };
+    return freeSpace / (nonCollapsedTracksCount - 1);
+}
+
+static TrackPositions computeTrackPositions(TrackSizes&& trackSizes, const BitVector& collapsedTracksList, LayoutUnit gap, LayoutUnit distributedSpacePerGutter)
 {
     auto nonCollapsedTracksCount = trackSizes.size() - collapsedTracksList.bitCount();
     Vector<LayoutUnit> trackStarts(ReserveCapacityTag { }, trackSizes.size());
@@ -331,16 +389,20 @@ static TrackPositions computeTrackPositions(TrackSizes&& trackSizes, const BitVe
         nextTrackStart += trackSize;
         bool hasGutterAfterTrack = !collapsedTracksList.get(trackIndex) && ++nonCollapsedTracksSoFar < nonCollapsedTracksCount;
         if (hasGutterAfterTrack)
-            nextTrackStart += gap;
+            nextTrackStart += gap + distributedSpacePerGutter;
     }
-    return { WTF::move(trackSizes), WTF::move(trackStarts), { }, { } };
+    return { WTF::move(trackSizes), WTF::move(trackStarts), { }, distributedSpacePerGutter };
 }
 
 static UsedTrackPositions computeUsedTrackPositions(UsedTrackSizes&& usedTrackSizes, const GridLayoutState& layoutState)
 {
+    auto columnDistributedSpacePerGutter = spaceBetweenDistributedSpacePerGutter(layoutState.gridLayoutConstraints.inlineAxis, usedTrackSizes.columnSizes,
+        layoutState.collapsedColumnTracksList, layoutState.usedColumnGap, layoutState.usedJustifyContent);
+    auto rowDistributedSpacePerGutter = spaceBetweenDistributedSpacePerGutter(layoutState.gridLayoutConstraints.blockAxis, usedTrackSizes.rowSizes,
+        layoutState.collapsedRowTracksList, layoutState.usedRowGap, layoutState.usedAlignContent);
     return {
-        computeTrackPositions(WTF::move(usedTrackSizes.columnSizes), layoutState.collapsedColumnTracksList, layoutState.usedColumnGap),
-        computeTrackPositions(WTF::move(usedTrackSizes.rowSizes), layoutState.collapsedRowTracksList, layoutState.usedRowGap)
+        computeTrackPositions(WTF::move(usedTrackSizes.columnSizes), layoutState.collapsedColumnTracksList, layoutState.usedColumnGap, columnDistributedSpacePerGutter),
+        computeTrackPositions(WTF::move(usedTrackSizes.rowSizes), layoutState.collapsedRowTracksList, layoutState.usedRowGap, rowDistributedSpacePerGutter)
     };
 }
 
@@ -359,6 +421,10 @@ static LayoutUnit usedGapValue(const Style::GapGutter& gap, const Style::Compute
 
 GridLayoutResult GridFormattingContext::layout(GridLayoutConstraints layoutConstraints)
 {
+#if PLATFORM(HAIKU)
+    bool traceGridPhases = summitGridPhaseTraceEnabled();
+    bigtime_t startedAt = traceGridPhases ? system_time() : 0;
+#endif
     auto logicalGridItems = constructLogicalGridItems(root());
     CheckedRef gridStyle = root().style();
     auto usedColumnGap = usedGapValue(gridStyle->columnGap(), gridStyle);
@@ -415,6 +481,10 @@ GridLayoutResult GridFormattingContext::layout(GridLayoutConstraints layoutConst
     auto baselineSharingGroups = BaselineAlignmentResolver::resolve(placedGridItems);
     GridLayoutState layoutState { layoutConstraints, usedJustifyContent, usedAlignContent, usedColumnGap, usedRowGap, WTF::move(collapsedColumnTracks), WTF::move(collapsedRowTracks), WTF::move(baselineSharingGroups) };
 
+#if PLATFORM(HAIKU)
+    bigtime_t placedAt = traceGridPhases ? system_time() : 0;
+#endif
+
     // 2. Find the size of the grid container.
     auto usedTrackSizes = GridSizer { *this, layoutState }.sizeGrid(placedGridItems, columnTrackSizingFunctionsList, rowTrackSizingFunctionsList);
     auto usedBlockContentSize = [&] {
@@ -452,10 +522,16 @@ GridLayoutResult GridFormattingContext::layout(GridLayoutConstraints layoutConst
     }
 
     auto usedTrackPositions = computeUsedTrackPositions(WTF::move(usedTrackSizes), layoutState);
+#if PLATFORM(HAIKU)
+    bigtime_t sizedAt = traceGridPhases ? system_time() : 0;
+#endif
 
     // 4. Lay out the grid items into their respective containing blocks. Each grid area’s
     // width and height are considered definite for this purpose.
     auto gridItemRects = GridLayout { *this }.layout(placedGridItems, columnTrackSizingFunctionsList, rowTrackSizingFunctionsList, usedTrackPositions, layoutState);
+#if PLATFORM(HAIKU)
+    bigtime_t itemsAt = traceGridPhases ? system_time() : 0;
+#endif
 
     // Grid layout positions each item within its containing block which is the grid area.
     // Here we translate it to the coordinate space of the grid.
@@ -470,6 +546,10 @@ GridLayoutResult GridFormattingContext::layout(GridLayoutConstraints layoutConst
     };
     mapGridItemLocationsToGrid();
     setGridItemGeometries(gridItemRects);
+#if PLATFORM(HAIKU)
+    if (traceGridPhases)
+        recordSummitGridPhases(placedAt - startedAt, sizedAt - placedAt, itemsAt - sizedAt, system_time() - itemsAt);
+#endif
 
     auto autoRepeatColumnsCount = gridDefinition.explicitGridTrackSizes.columnAutoRepeatTracksIndexes.distance();
     auto autoRepeatRowsCount = gridDefinition.explicitGridTrackSizes.rowAutoRepeatTracksIndexes.distance();

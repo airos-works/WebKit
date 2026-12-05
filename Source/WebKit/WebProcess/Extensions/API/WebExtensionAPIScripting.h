@@ -30,6 +30,7 @@
 #include "JSWebExtensionAPIScripting.h"
 #include "WebExtensionAPIObject.h"
 #include "WebExtensionRegisteredScriptParameters.h"
+#include <wtf/JSONValues.h>
 
 OBJC_CLASS NSDictionary;
 OBJC_CLASS NSObject;
@@ -47,6 +48,22 @@ class WebExtensionAPIScripting : public WebExtensionAPIObject, public JSWebExten
     WEB_EXTENSION_DECLARE_JS_WRAPPER_CLASS(WebExtensionAPIScripting, scripting, scripting);
 
 public:
+#if USE(SUMMIT_EXTENSIONS)
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    RefPtr<JSON::Object> enumStyleOrigin();
+#endif
+    // The C++ bindings call these; on Cocoa they delegate to the Objective-C implementations below.
+    RefPtr<JSON::Object> executionWorlds();
+
+    void executeScript(JSContextRef, JSValueRef details, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void insertCSS(RefPtr<JSON::Value> details, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void removeCSS(RefPtr<JSON::Value> details, Ref<WebExtensionCallbackHandler>&&, String& exception);
+
+    void registerContentScripts(RefPtr<JSON::Value> scripts, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void getRegisteredContentScripts(RefPtr<JSON::Value> filter, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void updateContentScripts(RefPtr<JSON::Value> scripts, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void unregisterContentScripts(RefPtr<JSON::Value> filter, Ref<WebExtensionCallbackHandler>&&, String& exception);
+
 #if PLATFORM(COCOA)
     JSValueRef executionWorld(JSContextRef);
 
@@ -73,11 +90,19 @@ private:
 #endif
 };
 
+#if PLATFORM(COCOA)
 NSArray *toWebAPI(const Vector<WebExtensionScriptInjectionResultParameters>&, bool returnExecutionResultOnly);
 NSDictionary *toWebAPI(const WebExtensionRegisteredScriptParameters&);
 String toWebAPI(WebExtension::InjectionTime);
+#endif
 
 } // namespace WebKit
+
+#if USE(SUMMIT_EXTENSIONS)
+namespace WebKit {
+void webExtensionUserScriptsExecuteHaiku(WebExtensionContextProxy&, const JSON::Value* injection, Ref<WebExtensionCallbackHandler>&&, String& exception);
+}
+#endif
 
 SPECIALIZE_TYPE_TRAITS_WEB_EXTENSION(WebExtensionAPIScripting, scripting);
 

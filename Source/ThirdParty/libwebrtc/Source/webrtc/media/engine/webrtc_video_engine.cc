@@ -2415,7 +2415,9 @@ WebRtcVideoSendChannel::WebRtcVideoSendStream::CreateVideoEncoderConfig(
   // number of negotiated ssrcs but this may be capped below depending on the
   // `legacy_scalability_mode` and codec used.
   encoder_config.number_of_streams = parameters_.config.rtp.ssrcs.size();
-  bool legacy_scalability_mode = true;
+  // Distinct negotiated RIDs require distinct RTP streams, including when
+  // the application leaves the scalability mode at its codec default.
+  bool legacy_scalability_mode = parameters_.config.rtp.rids.size() < 2;
   for (const RtpEncodingParameters& encoding : rtp_parameters_.encodings) {
     if (encoding.scalability_mode.has_value() &&
         (encoding.scale_resolution_down_by.has_value() ||

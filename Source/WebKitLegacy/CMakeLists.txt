@@ -1,8 +1,12 @@
 set_property(DIRECTORY . PROPERTY FOLDER "WebKitLegacy")
 
-list(APPEND WebKitLegacy_UNIFIED_SOURCE_LIST_FILES
-    "Sources.txt"
-)
+# Sources.txt names CFNetwork code: Apple's ports only. Haiku lists its sources
+# in PlatformHaiku.cmake, and gets Sources.txt's portable files below.
+if (APPLE)
+    list(APPEND WebKitLegacy_UNIFIED_SOURCE_LIST_FILES
+        "Sources.txt"
+    )
+endif ()
 
 set(WebKitLegacy_SOURCES
     Storage/InProcessIDBServer.cpp
@@ -15,8 +19,16 @@ set(WebKitLegacy_SOURCES
     Storage/WebDatabaseProvider.cpp
     Storage/WebStorageNamespaceProvider.cpp
 
-    WebCoreSupport/WebViewGroup.mm
+    WebCoreSupport/WebViewGroup.cpp
 )
+
+if (NOT APPLE)
+    list(APPEND WebKitLegacy_SOURCES
+        WebCoreSupport/NetworkStorageSessionMap.cpp
+        WebCoreSupport/WebBroadcastChannelRegistry.cpp
+        WebCoreSupport/WebResourceLoadScheduler.cpp
+    )
+endif ()
 
 set(WebKitLegacy_PRIVATE_INCLUDE_DIRECTORIES
     "${CMAKE_BINARY_DIR}"
@@ -53,3 +65,9 @@ WEBKIT_COPY_FILES(WebKitLegacy_CopyHeaders
     FILES ${WebKitLegacy_PUBLIC_FRAMEWORK_HEADERS}
     FLATTENED
 )
+
+if (HAIKU)
+	WEBKIT_POPULATE_LIBRARY_VERSION(WEBKIT)
+	set_target_properties(WebKitLegacy PROPERTIES VERSION ${WEBKIT_VERSION} SOVERSION ${WEBKIT_VERSION_MAJOR})
+	install(TARGETS WebKitLegacy DESTINATION "${LIB_INSTALL_DIR}")
+endif ()

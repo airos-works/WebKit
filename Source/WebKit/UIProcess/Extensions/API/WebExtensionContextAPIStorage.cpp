@@ -123,7 +123,10 @@ void WebExtensionContext::storageSet(WebPageProxyIdentifier webPageProxyIdentifi
     }
 
     Ref storage = storageForType(dataType);
-    storage->getStorageSizeForAllKeys(data, [this, protectedThis = Ref { *this }, callingAPIName, dataType, data = WTF::move(data), completionHandler = WTF::move(completionHandler)](size_t size, int numberOfKeys, HashMap<String, String> existingKeysAndValues, const String& errorMessage) mutable {
+    // Copied first: GCC makes the completion (which moves data) before the
+    // first argument, and the quota was then checked without the new data.
+    auto additionalData = data;
+    storage->getStorageSizeForAllKeys(WTF::move(additionalData), [this, protectedThis = Ref { *this }, callingAPIName, dataType, data = WTF::move(data), completionHandler = WTF::move(completionHandler)](size_t size, int numberOfKeys, HashMap<String, String> existingKeysAndValues, const String& errorMessage) mutable {
         if (!errorMessage.isEmpty()) {
             completionHandler(toWebExtensionError(callingAPIName, nullString(), errorMessage));
             return;
@@ -225,7 +228,10 @@ void WebExtensionContext::fireStorageChangedEventIfNeeded(HashMap<String, String
 
     // Dispatch this work to a background thread to avoid hangs on the main thread. See https://webkit.org/b/305347.
     Ref queue = extensionStorageQueue();
-    queue->dispatch([this, protectedThis = Ref { *this }, oldKeysAndValues = crossThreadCopy(WTF::move(oldKeysAndValues)), newKeysAndValues = crossThreadCopy(WTF::move(newKeysAndValues)), dataType]() mutable {
+    // The context goes back to the main thread in every case: this may hold
+    // its last reference (an extension unloaded at quit), and it must not be
+    // destroyed here, where releasing its atom strings crashes.
+    queue->dispatch([protectedThis = Ref { *this }, oldKeysAndValues = crossThreadCopy(WTF::move(oldKeysAndValues)), newKeysAndValues = crossThreadCopy(WTF::move(newKeysAndValues)), dataType]() mutable {
         Ref changedData = JSON::Object::create();
 
         // Process new or changed keys
@@ -261,28 +267,30 @@ void WebExtensionContext::fireStorageChangedEventIfNeeded(HashMap<String, String
             }
         }
 
-        if (!changedData->size())
-            return;
-
         constexpr auto type = WebExtensionEventListenerType::StorageOnChanged;
 
         Vector<String> serializedJSONStrings;
-        serializeToMultipleJSONStrings(changedData, [&](String&& jsonChunk) {
-            serializedJSONStrings.append(WTF::move(jsonChunk));
-        });
+        if (changedData->size()) {
+            serializeToMultipleJSONStrings(changedData, [&](String&& jsonChunk) {
+                serializedJSONStrings.append(WTF::move(jsonChunk));
+            });
+        }
 
-        WorkQueue::mainSingleton().dispatch([this, protectedThis = Ref { *this }, serializedJSONStrings = crossThreadCopy(WTF::move(serializedJSONStrings)), dataType]() mutable {
-            // The extension could have been unloaded while the change was processed on the storage queue.
-            if (!isLoaded())
+        WorkQueue::mainSingleton().dispatch([protectedThis = WTF::move(protectedThis), serializedJSONStrings = crossThreadCopy(WTF::move(serializedJSONStrings)), dataType]() mutable {
+            if (serializedJSONStrings.isEmpty())
                 return;
+            Ref context = protectedThis;
 
+            // The extension could have been unloaded while the change was processed on the storage queue.
+            if (!context->isLoaded())
+                return;
             // Unlike other extension events which are only dispatched to the web process that hosts all the extension-related web views (background page, popup, full page extension content),
             // content scripts are allowed to listen to storage.onChanged events.
-            if (isStorageAllowedInUntrustedContexts(dataType))
-                sendToContentScriptProcessesForEvent(type, Messages::WebExtensionContextProxy::DispatchStorageChangedEvent(serializedJSONStrings, dataType, WebExtensionContentWorldType::ContentScript));
+            if (context->isStorageAllowedInUntrustedContexts(dataType))
+                context->sendToContentScriptProcessesForEvent(type, Messages::WebExtensionContextProxy::DispatchStorageChangedEvent(serializedJSONStrings, dataType, WebExtensionContentWorldType::ContentScript));
 
-            wakeUpBackgroundContentIfNecessaryToFireEvents({ type }, [=, this, protectedThis = Ref { *this }] {
-                sendToProcessesForEvent(type, Messages::WebExtensionContextProxy::DispatchStorageChangedEvent(serializedJSONStrings, dataType, WebExtensionContentWorldType::Main));
+            context->wakeUpBackgroundContentIfNecessaryToFireEvents({ type }, [=, context = context.copyRef()] {
+                context->sendToProcessesForEvent(type, Messages::WebExtensionContextProxy::DispatchStorageChangedEvent(serializedJSONStrings, dataType, WebExtensionContentWorldType::Main));
             });
         });
     });

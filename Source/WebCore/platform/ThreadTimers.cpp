@@ -33,6 +33,7 @@
 #include "Timer.h"
 #include <wtf/ApproximateTime.h>
 #include <wtf/MainThread.h>
+#include <wtf/SetForScope.h>
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -106,12 +107,19 @@ void ThreadTimers::sharedTimerFiredInternal()
         return;
 
     TraceScope threadTimersScope { ThreadTimersStart, ThreadTimersEnd };
-    m_firingTimers = true;
     m_pendingSharedTimerFireTime = MonotonicTime { };
 
     auto fireTime = MonotonicTime::now();
     auto timeToQuit = ApproximateTime::now() + maxDurationOfFiringTimers;
 
+    {
+#if PLATFORM(HAIKU)
+    // Cleared however the loop is left: a flag left set would stop every timer
+    // of the thread for good (updateSharedTimer() below arms none while it is).
+    SetForScope firingTimers { m_firingTimers, true };
+#else
+    m_firingTimers = true;
+#endif
     while (!m_timerHeap.isEmpty()) {
         Ref item = m_timerHeap.first();
         ASSERT(item->hasTimer());
@@ -140,8 +148,11 @@ void ThreadTimers::sharedTimerFiredInternal()
         if (m_shouldBreakFireLoopForRenderingUpdate)
             break;
     }
-
+#if !PLATFORM(HAIKU)
     m_firingTimers = false;
+#endif
+    }
+
     m_shouldBreakFireLoopForRenderingUpdate = false;
 
     updateSharedTimer();

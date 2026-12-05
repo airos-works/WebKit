@@ -102,6 +102,9 @@ public:
     ExceptionOr<Ref<DOMMatrix>> getElementTransform(const Element&);
 
     NODELETE CanvasRenderingContext* renderingContext() const LIFETIME_BOUND final { return m_context.get(); }
+#if ENABLE(CANVAS_HIT_REGIONS)
+    String hitRegionAtAbsolutePoint(const FloatPoint&) const;
+#endif
     ExceptionOr<std::optional<RenderingContext>> getContext(JSC::JSGlobalObject&, const String& contextId, JSC::JSValue options);
 
     RefPtr<CanvasRenderingContext> getContext(const String&);

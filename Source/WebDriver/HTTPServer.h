@@ -37,6 +37,7 @@ typedef struct _SoupServer SoupServer;
 // Windows and PlayStation build the remote inspector's socket transport (USE(INSPECTOR_SOCKET_SERVER)),
 // and the HTTP server uses its socket endpoint.
 #include "HTTPParser.h"
+#include <wtf/HashMap.h>
 #include <JavaScriptCore/RemoteInspectorSocketEndpoint.h>
 
 using Inspector::ConnectionID;
@@ -85,15 +86,15 @@ private:
     Vector<URL> m_allowedOrigins;
 
 #if USE(INSPECTOR_SOCKET_SERVER)
-    void sendResponse(Response&&);
-    void reset();
+    void sendResponse(ConnectionID, Response&&);
     String packHTTPMessage(Response&&) const;
 
     void didReceive(RemoteInspectorSocketEndpoint&, ConnectionID, Vector<uint8_t>&&) final;
     void didClose(RemoteInspectorSocketEndpoint&, ConnectionID) final;
 
-    std::optional<ConnectionID> m_client;
-    HTTPParser m_parser;
+    // One parser per connection, used only on the socket thread. Requests run on the main
+    // run loop and each answer goes back on the connection its request came in on.
+    HashMap<ConnectionID, HTTPParser> m_parsers;
 #endif
 };
 

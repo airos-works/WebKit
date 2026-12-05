@@ -29,6 +29,9 @@
 #include "MessageSenderInlines.h"
 #include "NetworkConnectionToWebProcess.h"
 #include "NetworkTransportStream.h"
+#if USE(SUMMIT_WEBTRANSPORT)
+#include "haiku/WebTransportQuicConnectionHaiku.h"
+#endif
 #include "WebTransportSessionMessages.h"
 #include <WebCore/Exception.h>
 #include <WebCore/ExceptionCode.h>
@@ -44,6 +47,10 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(NetworkTransportSession);
 
 NetworkTransportSession::~NetworkTransportSession()
 {
+#if USE(SUMMIT_WEBTRANSPORT)
+    if (m_quicConnection)
+        m_quicConnection->shutdown();
+#endif
     for (auto&& statsRequest : std::exchange(m_statsRequestsBeforeInitialization, { }))
         statsRequest(std::nullopt);
     for (auto&& streamRequest : std::exchange(m_streamRequestsBeforeInitialization, { }))
@@ -221,7 +228,7 @@ void NetworkTransportSession::completeRequestsAfterInitialization(std::optional<
         createStream(streamRequest.streamType, WTF::move(streamRequest.completionHandler));
 }
 
-#if !HAVE(WEBTRANSPORT)
+#if !HAVE(WEBTRANSPORT) && !USE(SUMMIT_WEBTRANSPORT)
 RefPtr<NetworkTransportSession> NetworkTransportSession::create(NetworkConnectionToWebProcess&, WebTransportSessionIdentifier, URL&&, WebCore::WebTransportOptions&&, Vector<KeyValuePair<String, String>>&&, WebKit::WebPageProxyIdentifier&&, WebCore::ClientOrigin&&)
 {
     return nullptr;

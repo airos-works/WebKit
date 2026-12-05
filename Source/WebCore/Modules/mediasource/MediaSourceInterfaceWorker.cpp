@@ -71,6 +71,13 @@ bool MediaSourceInterfaceWorker::isEnded() const
     return true;
 }
 
+bool MediaSourceInterfaceWorker::isPlaybackEnded() const
+{
+    if (RefPtr source = m_handle->mediaSourcePrivate())
+        return source->readyState() == MediaSource::ReadyState::Ended && source->isEnded();
+    return true;
+}
+
 MediaTime MediaSourceInterfaceWorker::duration() const
 {
     if (RefPtr mediaSourcePrivate = m_handle->mediaSourcePrivate(); mediaSourcePrivate && !isClosed())

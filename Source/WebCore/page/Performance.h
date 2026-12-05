@@ -105,6 +105,12 @@ public:
 
     void countEvent(EventType);
     void processEventEntry(const PerformanceEventTimingCandidate&);
+    // Numbers the rendering updates that set the duration of event timing
+    // entries still waiting for their interaction ID. An observer remembers
+    // the number current when it starts to observe events, which tells
+    // whether it was there when such an entry would have been queued.
+    uint32_t startHeldEventDurationUpdate() { return ++m_heldEventDurationUpdate; }
+    uint32_t heldEventDurationUpdate() const { return m_heldEventDurationUpdate; }
 
     void clearResourceTimings();
     NODELETE void setResourceTimingBufferSize(unsigned);
@@ -155,7 +161,11 @@ private:
     NODELETE bool isResourceTimingBufferFull() const;
     void resourceTimingBufferFullTimerFired();
 
-    void queueEntry(PerformanceEntry&);
+    // The last two arguments are for an event timing entry that waited for
+    // its interaction ID: the update that set its duration (see
+    // startHeldEventDurationUpdate()), and whether it went into the entry
+    // buffer.
+    void queueEntry(PerformanceEntry&, uint32_t heldDurationUpdate = 0, bool isInEntryBuffer = false);
 
     // https://w3c.github.io/performance-timeline/#performance-entry-buffer-map
     struct PerformanceEntryBuffer {
@@ -197,6 +207,7 @@ private:
 
     std::array<PerformanceEntryBuffer, PerformanceEntry::performanceEntryTypeCount> m_entryBufferMap;
     OrderedHashSet<Ref<PerformanceObserver>> m_observers;
+    uint32_t m_heldEventDurationUpdate { 0 };
 };
 
 } // namespace WebCore

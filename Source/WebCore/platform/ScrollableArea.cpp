@@ -181,6 +181,14 @@ void ScrollableArea::beginKeyboardScroll(const KeyboardScroll& scrollData)
 
     if (startedAnimation)
         setScrollAnimationStatus(ScrollAnimationStatus::Animating);
+#if PLATFORM(HAIKU)
+    // Only a scrolling tree takes a keyboard scroll. Without one (a page
+    // painted without compositing, as on softpipe, or an area that has no
+    // scrolling node) the held arrow key scrolled nothing at all: animate it
+    // here instead, as wheel and smooth scrolls are (#303).
+    else
+        scrollAnimator().startKeyboardScrollHaiku(scrollData);
+#endif
 }
 
 void ScrollableArea::endKeyboardScroll(bool immediate)
@@ -189,6 +197,10 @@ void ScrollableArea::endKeyboardScroll(bool immediate)
 
     if (finishedAnimation)
         setScrollAnimationStatus(ScrollAnimationStatus::NotAnimating);
+#if PLATFORM(HAIKU)
+    else if (existingScrollAnimator())
+        scrollAnimator().finishKeyboardScrollHaiku(immediate);
+#endif
 }
 
 bool ScrollableArea::scrollToPositionWithoutAnimation(const FloatPoint& position, ScrollClamping clamping)

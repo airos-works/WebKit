@@ -47,9 +47,11 @@ public:
     void work() final;
     bool multiThreaded() const final { return false; }
     FunctionCodeIndex functionIndex() const { return m_functionIndex; }
+    // Consecutive functions compiled by this plan, from functionIndex().
+    unsigned functionCount() const { return m_functionCount; }
 
     // Note: CompletionTask should not hold a reference to the Plan otherwise there will be a reference cycle.
-    StreamingPlan(VM&, Ref<ModuleInformation>&&, Ref<EntryPlan>&&, FunctionCodeIndex functionIndex, CompletionTask&&);
+    StreamingPlan(VM&, Ref<ModuleInformation>&&, Ref<EntryPlan>&&, FunctionCodeIndex functionIndex, CompletionTask&&, unsigned functionCount = 1);
 
 private:
     // For some reason friendship doesn't extend to parent classes...
@@ -64,6 +66,7 @@ private:
 
     const Ref<EntryPlan> m_plan;
     FunctionCodeIndex m_functionIndex;
+    unsigned m_functionCount { 1 };
     bool m_completed { false };
 };
 

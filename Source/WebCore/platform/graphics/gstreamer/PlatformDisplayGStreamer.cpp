@@ -67,7 +67,7 @@ GstGLContext* PlatformDisplay::gstGLContext() const
         return nullptr;
     }
 
-    auto* context = const_cast<PlatformDisplay*>(this)->sharingGLContext();
+    auto context = const_cast<PlatformDisplay*>(this)->sharingGLContext();
     if (!context) {
         GST_ERROR("No sharing GL context");
         return nullptr;

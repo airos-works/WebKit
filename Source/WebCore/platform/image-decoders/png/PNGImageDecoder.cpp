@@ -50,8 +50,78 @@
 #if USE(LCMS)
 #include "LCMSUniquePtr.h"
 #endif
+#if USE(LCMS) && PLATFORM(HAIKU)
+#include <cstdlib>
+#include <cstring>
+#include <wtf/Lock.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/Vector.h>
+#if USE(SKIA)
+#include "modules/skcms/skcms.h"
+#endif
+#endif
 
 namespace WebCore {
+
+#if USE(LCMS) && PLATFORM(HAIKU)
+// Making a transform from an embedded profile builds its lookup tables, which
+// took 30 ms on the X399 (pow() for every table entry), and every decoder of
+// every PNG with an iCCP chunk made its own: an extension's toolbar icons
+// were decoded, with two new transforms, each time the toolbar asked for
+// them. Most such images carry one of a few profiles (sRGB as exported by
+// image editors), so transforms are kept by profile bytes and shared, by the
+// JPEG and JPEG XL decoders too (#211). A profile that is sRGB already needs
+// no transform at all: skcms (Skia's) compares it with sRGB, as Skia's own
+// decoders do. SUMMIT_SHARED_ICC_TRANSFORMS=0 makes one per decoder again,
+// for every profile.
+RefPtr<SharedLCMSTransformHaiku> sharedICCTransformHaiku(std::span<const uint8_t> profileBytes)
+{
+    static const bool sharing = [] {
+        const char* value = getenv("SUMMIT_SHARED_ICC_TRANSFORMS");
+        return !value || strcmp(value, "0");
+    }();
+    auto create = [&](cmsUInt32Number flags) -> RefPtr<SharedLCMSTransformHaiku> {
+        auto iccProfile = LCMSProfilePtr(cmsOpenProfileFromMem(profileBytes.data(), profileBytes.size()));
+        if (!iccProfile || cmsGetColorSpace(iccProfile.get()) != cmsSigRgbData)
+            return nullptr;
+        auto srgbProfile = LCMSProfilePtr(cmsCreate_sRGBProfile());
+        auto transform = LCMSTransformPtr(cmsCreateTransform(iccProfile.get(), TYPE_BGRA_8, srgbProfile.get(), TYPE_BGRA_8, INTENT_RELATIVE_COLORIMETRIC, flags));
+        if (!transform)
+            return nullptr;
+        return adoptRef(*new SharedLCMSTransformHaiku(WTF::move(transform)));
+    };
+    if (!sharing)
+        return create(0);
+    struct Entry {
+        Vector<uint8_t> profile;
+        RefPtr<SharedLCMSTransformHaiku> transform;
+    };
+    static Lock lock;
+    static NeverDestroyed<Vector<Entry>> entries;
+    {
+        Locker locker { lock };
+        for (size_t i = 0; i < entries->size(); ++i) {
+            if (entries.get()[i].profile.span().size() == profileBytes.size() && equalSpans(entries.get()[i].profile.span(), profileBytes))
+                return entries.get()[i].transform;
+        }
+    }
+#if USE(SKIA)
+    // Not kept in the list: parsing is cheap next to making a transform.
+    skcms_ICCProfile parsed;
+    if (skcms_Parse(profileBytes.data(), profileBytes.size(), &parsed) && skcms_ApproximatelyEqualProfiles(&parsed, skcms_sRGB_profile()))
+        return nullptr;
+#endif
+    // Profiles that fail are not kept: a broken one is rare and cheap to reject.
+    RefPtr transform = create(cmsFLAGS_NOCACHE);
+    if (!transform || profileBytes.size() > 64 * 1024)
+        return transform;
+    Locker locker { lock };
+    if (entries->size() >= 8)
+        entries->removeAt(0);
+    entries->append({ Vector<uint8_t>(profileBytes), transform });
+    return transform;
+}
+#endif
 
 // Gamma constants.
 const double cMaxGamma = 21474.83;
@@ -283,7 +353,11 @@ void PNGImageDecoder::clear()
 {
     m_reader = nullptr;
 #if USE(LCMS)
+#if PLATFORM(HAIKU)
+    m_iccTransform = nullptr;
+#else
     m_iccTransform.reset();
+#endif
 #endif
 }
 
@@ -408,11 +482,15 @@ void PNGImageDecoder::headerAvailable()
         png_uint_32 iccProfileDataSize;
         int compressionType;
         if (png_get_iCCP(png, info, &iccProfileTitle, &compressionType, &iccProfileData, &iccProfileDataSize)) {
+#if PLATFORM(HAIKU)
+            m_iccTransform = sharedICCTransformHaiku(std::span<const uint8_t> { iccProfileData, iccProfileDataSize });
+#else
             auto iccProfile = LCMSProfilePtr(cmsOpenProfileFromMem(iccProfileData, iccProfileDataSize));
             if (iccProfile && cmsGetColorSpace(iccProfile.get()) == cmsSigRgbData) {
                 auto srgbProfile = LCMSProfilePtr(cmsCreate_sRGBProfile());
                 m_iccTransform = LCMSTransformPtr(cmsCreateTransform(iccProfile.get(), TYPE_BGRA_8, srgbProfile.get(), TYPE_BGRA_8, INTENT_RELATIVE_COLORIMETRIC, 0));
             }
+#endif
         }
     }
 #endif
@@ -553,8 +631,13 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 #if USE(LCMS)
+#if PLATFORM(HAIKU)
+    if (m_iccTransform)
+        cmsDoTransform(m_iccTransform->get(), destinationRow.data(), destinationRow.data(), width);
+#else
     if (m_iccTransform)
         cmsDoTransform(m_iccTransform.get(), destinationRow.data(), destinationRow.data(), width);
+#endif
 #endif
 
     if (nonTrivialAlphaMask && !buffer.hasAlpha())
@@ -984,8 +1067,13 @@ void PNGImageDecoder::paintFrame()
             address = address.subspan(1);
         }
 #if USE(LCMS)
+#if PLATFORM(HAIKU)
+        if (m_iccTransform)
+            cmsDoTransform(m_iccTransform->get(), destinationRow.data(), destinationRow.data(), rect.width());
+#else
         if (m_iccTransform)
             cmsDoTransform(m_iccTransform.get(), destinationRow.data(), destinationRow.data(), rect.width());
+#endif
 #endif
     }
 

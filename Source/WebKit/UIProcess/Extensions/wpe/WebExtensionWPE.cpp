@@ -20,7 +20,8 @@
 #include "config.h"
 #include "WebExtension.h"
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+// Summit: replaced by its own implementation where USE(SUMMIT_EXTENSIONS).
+#if ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)
 
 #include "Logging.h"
 #include "WebExtensionLocalization.h"

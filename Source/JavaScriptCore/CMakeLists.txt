@@ -1932,6 +1932,16 @@ WEBKIT_DEFINE_SUBTARGET_WITH_PREFIX(JavaScriptCore JavaScriptCoreJIT
 
 WEBKIT_FRAMEWORK(JavaScriptCore)
 
+if (PORT STREQUAL "Haiku" AND SUMMIT_LTO_JAVASCRIPTCORE AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # Every object in libJavaScriptCore (OptionsHaiku.cmake).
+    foreach (_target WTF bmalloc LowLevelInterpreterLib JavaScriptCore JavaScriptCoreJIT)
+        if (TARGET ${_target})
+            target_compile_options(${_target} PRIVATE -flto=auto -fno-fat-lto-objects)
+        endif ()
+    endforeach ()
+    target_link_options(JavaScriptCore PRIVATE -flto=auto)
+endif ()
+
 if (USE_APPLE_INTERNAL_SDK)
     WEBKIT_TARGET_USE_PGO(JavaScriptCore PROFILE JavaScriptCore)
 endif ()

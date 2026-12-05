@@ -31,6 +31,7 @@
 #include "WebExtensionAPIEvent.h"
 #include "WebExtensionAPIObject.h"
 #include "WebPageProxyIdentifier.h"
+#include <wtf/JSONValues.h>
 
 OBJC_CLASS NSArray;
 OBJC_CLASS NSDictionary;
@@ -44,6 +45,40 @@ class WebExtensionAPIAction : public WebExtensionAPIObject, public JSWebExtensio
     WEB_EXTENSION_DECLARE_JS_WRAPPER_CLASS(WebExtensionAPIAction, action, action);
 
 public:
+    void getTitle(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void setTitle(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void getBadgeText(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void setBadgeText(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void enable(JSContextRef, JSValueRef, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void disable(JSContextRef, JSValueRef, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void isEnabled(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void getPopup(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void setPopup(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    WebExtensionAPIEvent& onClicked() LIFETIME_BOUND;
+
+    void getBadgeBackgroundColor(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void setBadgeBackgroundColor(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    // Preserve native ImageData wrappers for the platform's icon converter.
+    void setIcon(WebFrame&, JSContextRef, JSValueRef, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void openPopup(WebPageProxyIdentifier, RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+#if USE(SUMMIT_EXTENSIONS)
+    void getBadgeTextColor(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void setBadgeTextColor(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void getUserSettings(Ref<WebExtensionCallbackHandler>&&);
+    WebExtensionAPIEvent& onUserSettingsChanged() LIFETIME_BOUND;
+    // browser.pageAction: the same interface as an object of its own, which
+    // has show/hide/isShown and not the browser action's own members.
+    void setIsPageAction(const WebExtensionAPIObject& parent)
+    {
+        m_isPageAction = true;
+        setPropertyPath("pageAction"_s, &parent);
+    }
+    bool isPageAction() const { return m_isPageAction; }
+    bool isPropertyAllowed(const ASCIILiteral& propertyName, WebPage*);
+    void show(JSContextRef, JSValueRef, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void hide(JSContextRef, JSValueRef, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void isShown(RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+#endif
 #if PLATFORM(COCOA)
     void getTitle(NSDictionary *details, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
     void setTitle(NSDictionary *details, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
@@ -64,8 +99,6 @@ public:
     void setPopup(NSDictionary *details, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
     void openPopup(WebPageProxyIdentifier, NSDictionary *details, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
 
-    WebExtensionAPIEvent& onClicked() LIFETIME_BOUND;
-
 private:
     friend class WebExtensionAPIMenus;
 
@@ -82,8 +115,19 @@ private:
     static bool parseTabIdentifierOrActionDetails(NSObject *details, std::optional<WebExtensionWindowIdentifier>&, std::optional<WebExtensionTabIdentifier>&, NSString **outExceptionString);
     void setEnabled(NSObject *details, bool enabled, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
 
-    const RefPtr<WebExtensionAPIEvent> m_onClicked;
 #endif
+private:
+#if USE(SUMMIT_EXTENSIONS)
+    void getBadgeColor(bool background, RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void setBadgeColor(bool background, RefPtr<JSON::Value>, Ref<WebExtensionCallbackHandler>&&, String& exception);
+#endif
+#if USE(SUMMIT_EXTENSIONS)
+    // A page action's call: "summit.pageAction.METHOD" with {tabId, ...}.
+    void sendPageAction(const String& method, Ref<JSON::Object>&& arguments, Ref<WebExtensionCallbackHandler>&&);
+    RefPtr<WebExtensionAPIEvent> m_onUserSettingsChanged;
+    bool m_isPageAction { false };
+#endif
+    RefPtr<WebExtensionAPIEvent> m_onClicked;
 };
 
 } // namespace WebKit

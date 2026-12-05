@@ -1354,7 +1354,8 @@ ExceptionOr<void> HTMLElement::hidePopoverInternal(FocusPreviousElement focusPre
     ASSERT(popoverData());
 
     PopoverData::ScopedStartShowingOrHiding showOrHidingPopoverScope(*this);
-    if (showOrHidingPopoverScope.wasShowingOrHiding())
+    PopoverData::ScopedStartHiding hidingPopoverScope(*this);
+    if (hidingPopoverScope.wasHiding())
         fireEvents = FireEvents::No;
 
     Ref document = this->document();

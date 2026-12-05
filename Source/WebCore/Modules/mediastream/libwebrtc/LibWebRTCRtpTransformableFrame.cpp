@@ -25,6 +25,8 @@
 #include "config.h"
 #include "LibWebRTCRtpTransformableFrame.h"
 #include "LibWebRTCUtils.h"
+#include <algorithm>
+#include <cmath>
 #include <wtf/TZoneMallocInlines.h>
 
 #if ENABLE(WEB_RTC) && USE(LIBWEBRTC)
@@ -33,6 +35,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 
 #include <webrtc/api/frame_transformer_factory.h>
 #include <webrtc/api/frame_transformer_interface.h>
+#include <webrtc/system_wrappers/include/clock.h>
 
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
@@ -40,10 +43,32 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LibWebRTCRtpTransformableFrame);
 
+static MonotonicTime captureTimeInLocalClock(const webrtc::TransformableFrameInterface& frame, webrtc::Timestamp time)
+{
+    if (frame.GetDirection() != webrtc::TransformableFrameInterface::Direction::kReceiver)
+        return MonotonicTime::fromRawSeconds(time.seconds<double>());
+
+    // A received capture time carries the capturer's NTP clock reading. Map
+    // its era to the nearest local NTP reading, retaining any sender clock skew.
+    auto* clock = webrtc::Clock::GetRealTimeClock();
+    auto now = clock->CurrentTime();
+    auto ntpNow = clock->ConvertTimestampToNtpTime(now);
+    auto ntpNowUs = webrtc::UQ32x32ToInt64Us(static_cast<uint64_t>(ntpNow));
+    constexpr double ntpEraSeconds = 4294967296.0;
+    auto delta = std::remainder((time.us() - ntpNowUs) / 1000000.0, ntpEraSeconds);
+    return MonotonicTime::fromRawSeconds(now.seconds<double>() + delta);
+}
+
 LibWebRTCRtpTransformableFrame::LibWebRTCRtpTransformableFrame(std::unique_ptr<webrtc::TransformableFrameInterface>&& frame, bool isAudio)
     : m_rtcFrame(WTF::move(frame))
     , m_isAudio(isAudio)
 {
+    if (auto time = m_rtcFrame->ReceiveTime(); time && time->IsFinite())
+        m_timing.receiveTime = RTCEncodedFrameTimestamp { MonotonicTime::fromRawSeconds(time->seconds<double>()) };
+    if (auto time = m_rtcFrame->CaptureTime(); time && time->IsFinite())
+        m_timing.captureTime = RTCEncodedFrameTimestamp { captureTimeInLocalClock(*m_rtcFrame, *time) };
+    if (auto offset = m_rtcFrame->SenderCaptureTimeOffset(); offset && offset->IsFinite())
+        m_timing.senderCaptureTimeOffset = offset->ms<double>();
 }
 
 LibWebRTCRtpTransformableFrame::~LibWebRTCRtpTransformableFrame() = default;
@@ -91,16 +116,21 @@ RTCEncodedAudioFrameMetadata LibWebRTCRtpTransformableFrame::audioMetadata() con
         return { };
 
     Vector<uint32_t> cssrcs;
+    auto& audioFrame = static_cast<webrtc::TransformableAudioFrameInterface&>(*m_rtcFrame);
+    auto audioLevel = m_audioLevelOverride;
+    if (!audioLevel) {
+        if (auto level = audioFrame.AudioLevel())
+            audioLevel = linearAudioLevelFromRTP(*level);
+    }
     std::optional<uint16_t> sequenceNumber;
     if (m_rtcFrame->GetDirection() == webrtc::TransformableFrameInterface::Direction::kReceiver) {
-        auto* audioFrame = static_cast<webrtc::TransformableAudioFrameInterface*>(m_rtcFrame.get());
-        auto contributingSources = audioFrame->GetContributingSources();
+        auto contributingSources = audioFrame.GetContributingSources();
         cssrcs = Vector<uint32_t>(contributingSources.size(), [&](size_t cptr) {
             return contributingSources[cptr];
         });
-        sequenceNumber = audioFrame->SequenceNumber();
+        sequenceNumber = audioFrame.SequenceNumber();
     }
-    return { m_rtcFrame->GetSsrc(), m_rtcFrame->GetPayloadType(), WTF::move(cssrcs), sequenceNumber, timestampFromRtpTimestampInfo(m_rtcFrame->GetRtpTimestampInfo()), fromStdString(m_rtcFrame->GetMimeType()) };
+    return { m_rtcFrame->GetSsrc(), m_rtcFrame->GetPayloadType(), WTF::move(cssrcs), sequenceNumber, timestampFromRtpTimestampInfo(m_rtcFrame->GetRtpTimestampInfo()), fromStdString(m_rtcFrame->GetMimeType()), { }, audioLevel };
 }
 
 RTCEncodedVideoFrameMetadata LibWebRTCRtpTransformableFrame::videoMetadata() const
@@ -141,12 +171,31 @@ Ref<RTCRtpTransformableFrame> LibWebRTCRtpTransformableFrame::clone()
         rtcClone = webrtc::CloneAudioFrame(static_cast<webrtc::TransformableAudioFrameInterface*>(m_rtcFrame.get()));
     else
         rtcClone = webrtc::CloneVideoFrame(static_cast<webrtc::TransformableVideoFrameInterface*>(m_rtcFrame.get()));
-    return adoptRef(*new LibWebRTCRtpTransformableFrame(WTF::move(rtcClone), m_isAudio));
+    auto clone = adoptRef(*new LibWebRTCRtpTransformableFrame(WTF::move(rtcClone), m_isAudio));
+    clone->m_timing = m_timing;
+    clone->m_audioLevelOverride = m_audioLevelOverride;
+    return clone;
+}
+
+void LibWebRTCRtpTransformableFrame::setCaptureTime(MonotonicTime time)
+{
+    auto microseconds = time.secondsSinceEpoch().microseconds();
+    if (m_rtcFrame && m_rtcFrame->CanSetCaptureTime() && microseconds >= 0 && microseconds < static_cast<double>(std::numeric_limits<int64_t>::max()))
+        m_rtcFrame->SetCaptureTime(webrtc::Timestamp::Micros(static_cast<int64_t>(microseconds)));
 }
 
 void LibWebRTCRtpTransformableFrame::setOptions(const RTCEncodedAudioFrameMetadata& metadata)
 {
     ASSERT(m_isAudio);
+    if (metadata.audioLevel) {
+        m_audioLevelOverride = metadata.audioLevel;
+        auto& audioFrame = static_cast<webrtc::TransformableAudioFrameInterface&>(*m_rtcFrame);
+        if (audioFrame.CanSetAudioLevel()) {
+            auto level = *metadata.audioLevel;
+            auto decibelsBelowFullScale = level > 0 ? std::clamp(std::round(-20 * std::log10(level)), 0.0, 127.0) : 127.0;
+            audioFrame.SetAudioLevel(static_cast<uint8_t>(decibelsBelowFullScale));
+        }
+    }
     // FIXME: Support more metadata.
     if (metadata.rtpTimestamp)
         m_rtcFrame->SetRTPTimestamp(*metadata.rtpTimestamp);

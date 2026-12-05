@@ -27,15 +27,30 @@
 #include "AccessibilityObject.h"
 #include "AccessibilityObjectAtspi.h"
 #include "AccessibilityRenderObject.h"
+#include "Chrome.h"
+#include "ChromeClient.h"
 #include "DocumentPage.h"
 #include "DocumentView.h"
 #include "Element.h"
 #include "HTMLSelectElement.h"
+#include "Page.h"
 #include "Range.h"
 #include "RenderView.h"
 #include "TextIterator.h"
 
 namespace WebCore {
+
+#if USE(SUMMIT)
+// Summit's screen-reader bridge (WebPageAccessibilityHaiku.cpp, summit#315)
+// hears what AT-SPI hears, through the ChromeClient, as air/OS's port does
+// (AXObjectCachePlayStation.cpp). It does nothing unless a screen reader
+// asked for the page's tree.
+static ChromeClient* summitAccessibilityClient(Document* document)
+{
+    RefPtr page = document ? document->page() : nullptr;
+    return page ? &page->chrome().client() : nullptr;
+}
+#endif
 
 void AXObjectCache::attachWrapper(AccessibilityObject& axObject)
 {
@@ -71,6 +86,11 @@ void AXObjectCache::platformPerformDeferredCacheUpdate()
 
 void AXObjectCache::postPlatformNotification(AccessibilityObject& coreObject, AXNotification notification)
 {
+#if USE(SUMMIT)
+    if (auto* client = summitAccessibilityClient(document()))
+        client->postAccessibilityNotification(coreObject, notification);
+#endif
+
     auto* wrapper = coreObject.wrapper();
     if (!wrapper)
         return;
@@ -170,6 +190,11 @@ void AXObjectCache::postTextStateChangePlatformNotification(AccessibilityObject*
     if (text.isEmpty())
         return;
 
+#if USE(SUMMIT)
+    if (auto* client = summitAccessibilityClient(document()))
+        client->postAccessibilityNodeTextChangeNotification(coreObject, AXTextChange::Inserted, 0, text);
+#endif
+
     auto* wrapper = coreObject->wrapper();
     if (!wrapper)
         return;
@@ -208,6 +233,11 @@ void AXObjectCache::postTextReplacementPlatformNotificationForTextControl(Access
     if (deletedText.isEmpty() && insertedText.isEmpty())
         return;
 
+#if USE(SUMMIT)
+    if (auto* client = summitAccessibilityClient(document()))
+        client->postAccessibilityNodeTextChangeNotification(coreObject, AXTextChange::Replaced, 0, insertedText);
+#endif
+
     auto* wrapper = coreObject->wrapper();
     if (!wrapper)
         return;
@@ -229,6 +259,11 @@ void AXObjectCache::postTextReplacementPlatformNotification(AccessibilityObject*
     if (deletedText.isEmpty() && insertedText.isEmpty())
         return;
 
+#if USE(SUMMIT)
+    if (auto* client = summitAccessibilityClient(document()))
+        client->postAccessibilityNodeTextChangeNotification(coreObject, AXTextChange::Replaced, 0, insertedText);
+#endif
+
     auto* wrapper = coreObject->wrapper();
     if (!wrapper)
         return;
@@ -247,6 +282,11 @@ void AXObjectCache::frameLoadingEventPlatformNotification(RenderView* renderView
     RefPtr object = getOrCreate(*renderView);
     if (!object || object->role() != AccessibilityRole::WebArea)
         return;
+
+#if USE(SUMMIT)
+    if (auto* client = summitAccessibilityClient(document()))
+        client->postAccessibilityFrameLoadingEventNotification(object.get(), loadingEvent);
+#endif
 
     auto* wrapper = object->wrapper();
     if (!wrapper)
@@ -273,6 +313,10 @@ void AXObjectCache::frameLoadingEventPlatformNotification(RenderView* renderView
 
 void AXObjectCache::platformHandleFocusedUIElementChanged(AccessibilityObject* oldFocus, AccessibilityObject* newFocus)
 {
+#if USE(SUMMIT)
+    if (auto* client = newFocus ? summitAccessibilityClient(document()) : nullptr)
+        client->postAccessibilityNotification(*newFocus, AXNotification::FocusedUIElementChanged);
+#endif
     if (oldFocus) {
         if (auto* wrapper = oldFocus->wrapper())
             wrapper->stateChanged("focused", false);

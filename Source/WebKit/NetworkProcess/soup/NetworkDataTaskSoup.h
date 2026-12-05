@@ -68,6 +68,7 @@ private:
     bool shouldBlockCookies(const WebCore::ResourceRequest&, WasBlockingCookies) const;
     void createRequest(WebCore::ResourceRequest&&, WasBlockingCookies);
     void clearRequest();
+    SoupSession* soupSession() const;
 
     struct SendRequestData {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(SendRequestData);
@@ -160,6 +161,10 @@ private:
     WebCore::ContentSniffingPolicy m_shouldContentSniff;
     PreconnectOnly m_shouldPreconnectOnly { PreconnectOnly::No };
     GRefPtr<SoupMessage> m_soupMessage;
+#if USE(SUMMIT)
+    // The Tor session's SoupSession for the request's site (#357).
+    GRefPtr<SoupSession> m_soupSessionSummit;
+#endif
     GRefPtr<GFile> m_file;
     GRefPtr<GInputStream> m_inputStream;
     GRefPtr<SoupMultipartInputStream> m_multipartInputStream;

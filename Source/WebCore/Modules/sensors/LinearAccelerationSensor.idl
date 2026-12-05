@@ -1,0 +1,12 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// https://w3c.github.io/accelerometer/#linearaccelerationsensor-interface
+[
+    ActiveDOMObject,
+    Conditional=GENERIC_SENSORS,
+    EnabledBySetting=GenericSensorAPIEnabled,
+    Exposed=Window,
+    SecureContext
+] interface LinearAccelerationSensor : Accelerometer {
+    [CallWith=CurrentScriptExecutionContext] constructor(optional AccelerometerSensorOptions options = {});
+};

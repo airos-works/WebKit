@@ -52,6 +52,9 @@ private:
 
     void applyLayerPositionsInternal() final;
     void didCompleteRenderingUpdate() final;
+#if USE(SUMMIT)
+    MonotonicTime scrollAnimationSampleTimeHaiku(MonotonicTime now) final WTF_REQUIRES_LOCK(m_treeLock);
+#endif
 
 #if HAVE(DISPLAY_LINK)
     // ScrollingTree

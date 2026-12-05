@@ -94,8 +94,38 @@ String NavigatorBase::appVersion() const
     return agent.substring(agent.find('/') + 1);
 }
 
+#if USE(SUMMIT) && OS(HAIKU)
+// The platform a user agent string names, for a user agent of another
+// system (Summit's user agent presets, #123, and its mobile agent): the
+// value that browser reports, so navigator.platform agrees with
+// navigator.userAgent in pages and workers (#323). Null for Summit's own
+// agent and anything unrecognised.
+static String platformForUserAgent(const String& agent)
+{
+    if (agent.isEmpty() || agent.contains("Haiku"_s))
+        return { };
+    if (agent.contains("iPhone"_s))
+        return "iPhone"_s;
+    if (agent.contains("iPad"_s))
+        return "iPad"_s;
+    if (agent.contains("Windows"_s))
+        return "Win32"_s;
+    if (agent.contains("Macintosh"_s))
+        return "MacIntel"_s;
+    if (agent.contains("Android"_s))
+        return "Linux armv8l"_s;
+    if (agent.contains("Linux"_s))
+        return agent.contains("aarch64"_s) ? "Linux aarch64"_s : "Linux x86_64"_s;
+    return { };
+}
+#endif
+
 String NavigatorBase::platform() const
 {
+#if USE(SUMMIT) && OS(HAIKU)
+    if (auto platform = platformForUserAgent(userAgent()); !platform.isNull())
+        return platform;
+#endif
 #if OS(LINUX)
     static NeverDestroyed<String> platformName = [] {
         struct utsname osname;
@@ -130,10 +160,26 @@ String NavigatorBase::productSub()
     return WEBCORE_NAVIGATOR_PRODUCT_SUB;
 }
 
+#if USE(SUMMIT) && OS(HAIKU)
+String NavigatorBase::vendor() const
+{
+    // A user agent preset of another browser (#123) reports its vendor, so
+    // navigator.vendor agrees with navigator.userAgent (#323).
+    auto& agent = userAgent();
+    if (!agent.contains("Haiku"_s)) {
+        if (agent.contains("Firefox/"_s))
+            return emptyString();
+        if (agent.contains("Chrome/"_s) || agent.contains("CriOS/"_s))
+            return "Google Inc."_s;
+    }
+    return WEBCORE_NAVIGATOR_VENDOR;
+}
+#else
 String NavigatorBase::vendor()
 {
     return WEBCORE_NAVIGATOR_VENDOR;
 }
+#endif
 
 String NavigatorBase::vendorSub()
 {
@@ -186,6 +232,13 @@ int NavigatorBase::hardwareConcurrency(ScriptExecutionContext& context)
 {
     if (context.requiresScriptTrackingPrivacyProtection(ScriptTrackingPrivacyCategory::HardwareConcurrency))
         return context.advancedPrivacyProtections().contains(AdvancedPrivacyProtections::OverrideHardwareConcurrency) ? 8 : 4;
+
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #323): one value for every machine,
+    // the most common one, instead of 4 or 8 by the processor count.
+    if (context.advancedPrivacyProtections().contains(AdvancedPrivacyProtections::FingerprintingProtections))
+        return 8;
+#endif
 
     // Enforce a maximum for the number of cores reported to mitigate
     // fingerprinting for the minority of machines with large numbers of cores.

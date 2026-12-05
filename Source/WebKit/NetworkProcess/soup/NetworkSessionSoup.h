@@ -29,11 +29,18 @@
 #include "SoupCookiePersistentStorageType.h"
 #include "WebPageProxyIdentifier.h"
 #include <wtf/TZoneMalloc.h>
+#if USE(SUMMIT)
+#include <wtf/HashMap.h>
+#include <wtf/glib/GRefPtr.h>
+#include <wtf/text/StringHash.h>
+#endif
 
 typedef struct _SoupSession SoupSession;
 
 namespace WebCore {
 class CertificateInfo;
+class ResourceError;
+class ResourceRequest;
 class SoupNetworkSession;
 struct SoupNetworkProxySettings;
 }
@@ -67,6 +74,37 @@ public:
     void allowSpecificHTTPSCertificateForHost(const WebCore::CertificateInfo&, const String&);
     void setProxySettings(const WebCore::SoupNetworkProxySettings&);
 
+#if USE(SUMMIT)
+    // Summit's Tor session (Tor tabs on Android and Linux, #357), as
+    // CurlNetworkSettingsHaiku's on air/OS (#330, #331). The settings are
+    // tor::EngineSettingsJSON's: {"proxy": {"socks": "127.0.0.1:PORT"},
+    // "tor": {"isolation": SECRET, "sites": {SITE: GENERATION}}}; empty ends
+    // it. Every request then goes through tor's SOCKS port with the name
+    // resolved by tor, each top-level site with SOCKS credentials of its own
+    // (user: the site, password: the secret and the site's generation), so
+    // that tor gives each site its own circuits (IsolateSOCKSAuth). libsoup
+    // pools connections per host whatever the proxy credentials, so each site
+    // has a SoupSession of its own, sharing the session's cookie jar. Port 0
+    // (tor not ready) is a closed loopback port: nothing loads.
+    void setTorSettingsSummit(const String& json);
+    bool isTorSummit() const { return m_torSummit.enabled; }
+    // The SoupSession a request to url under the top-level firstParty goes
+    // through: the site's in a Tor session, else the session's own.
+    SoupSession* soupSessionForSummit(const URL&, const URL& firstPartyForCookies);
+
+    // A name under .onion (RFC 7686).
+    static bool isOnionHostSummit(StringView host);
+    // The site a request's circuit belongs to: the registrable domain (or
+    // host) of its top-level document, else of the request itself.
+    static String torSiteSummit(const URL&, const URL& firstPartyForCookies);
+    // The error of a request to .onion outside the Tor session (domain
+    // "SummitOnion"), which the browser shows as "Open in a Tor tab".
+    static WebCore::ResourceError onionBlockedErrorSummit(const URL&);
+    // A request from an onion site to another host carries no Referer, and
+    // Origin: null.
+    static void stripOnionReferrerSummit(WebCore::ResourceRequest&);
+#endif
+
 private:
     RefPtr<WebSocketTask> createWebSocketTask(WebPageProxyIdentifier, std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::PageIdentifier>, NetworkSocketChannel&, const WebCore::ResourceRequest&, const String& protocol, const WebCore::ClientOrigin&, bool, bool, OptionSet<WebCore::AdvancedPrivacyProtections>, WebCore::StoredCredentialsPolicy, WebCore::IsInitiatedByWorker) final;
     void clearCredentials(WallTime) final;
@@ -74,6 +112,16 @@ private:
 
     const std::unique_ptr<WebCore::SoupNetworkSession> m_networkSession;
     bool m_persistentCredentialStorageEnabled { true };
+#if USE(SUMMIT)
+    struct TorSummit {
+        bool enabled { false };
+        uint16_t port { 0 };
+        String secret;
+        HashMap<String, String> generations;
+        HashMap<String, std::unique_ptr<WebCore::SoupNetworkSession>> sites;
+    };
+    TorSummit m_torSummit;
+#endif
 };
 
 } // namespace WebKit

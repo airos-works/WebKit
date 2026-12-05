@@ -130,6 +130,9 @@ public:
     bool isWebThreadAware() const { return m_isWebThreadAware; }
 
 private:
+#if USE(SUMMIT)
+    friend class JSLockHolder;
+#endif
     void lock(intptr_t lockCount);
     void unlock(intptr_t unlockCount);
 

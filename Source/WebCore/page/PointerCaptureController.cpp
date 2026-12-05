@@ -32,6 +32,7 @@
 #include "DocumentQuirks.h"
 #include "Element.h"
 #include "EventHandler.h"
+#include "EventLoop.h"
 #include "EventNames.h"
 #include "EventTarget.h"
 #include "FrameDestructionObserverInlines.h"
@@ -44,7 +45,6 @@
 #include "PointerEvent.h"
 #include "Quirks.h"
 #include "Settings.h"
-#include "TaskSource.h"
 #include <algorithm>
 #include <ranges>
 #include <wtf/Borrow.h>
@@ -167,19 +167,27 @@ void PointerCaptureController::elementWasRemovedSlow(Element& element)
     ASSERT(m_haveAnyCapturingElement);
 
     for (auto [pointerId, capturingData] : m_activePointerIdsToCapturingData) {
-        if (capturingData->pendingTargetOverride == &element || capturingData->targetOverride == &element) {
-            // https://w3c.github.io/pointerevents/#implicit-release-of-pointer-capture
-            // When the pointer capture target override is no longer connected, the pending pointer capture target override and pointer capture target
-            // override nodes SHOULD be cleared and also a PointerEvent named lostpointercapture corresponding to the captured pointer SHOULD be fired
-            // at the document.
-            ASSERT(isInBounds<PointerID>(pointerId));
-            auto pointerType = capturingData->pointerType;
-            releasePointerCapture(&element, pointerId);
-            // FIXME: Spec doesn't specify which task source to use.
-            protect(element.document())->queueTaskToDispatchEvent(TaskSource::UserInteraction, PointerEvent::create(eventNames().lostpointercaptureEvent, pointerId, pointerType));
-            return;
+        if (capturingData->pendingTargetOverride == &element)
+            capturingData->pendingTargetOverride = nullptr;
+        if (capturingData->targetOverride != &element)
+            continue;
+
+        capturingData->targetOverride = nullptr;
+        Ref document = element.document();
+        if (capturingData->pointerType == mousePointerEventType()) {
+            if (RefPtr frame = document->frame())
+                frame->eventHandler().pointerCaptureElementDidChange(nullptr);
         }
+
+        // Script cannot run during removal. Deliver capture loss at the
+        // checkpoint after the handler, before processing more pointer input.
+        ASSERT(isInBounds<PointerID>(pointerId));
+        auto event = PointerEvent::createForPointerCapture(eventNames().lostpointercaptureEvent, pointerId, capturingData->isPrimary, capturingData->pointerType);
+        document->eventLoop().queueMicrotask(document->vm(), [document, event = WTF::move(event)] {
+            document->dispatchEvent(event);
+        });
     }
+    updateHaveAnyCapturingElement();
 }
 
 void PointerCaptureController::reset()
@@ -531,6 +539,50 @@ void PointerCaptureController::clearUnmatchedMouseDown(PointerID pointerID)
         capturingData->pointerIsPressed = false;
 }
 
+static std::expected<MouseButton, MouseButtonState> resolvedPointerButton(const AtomString& mouseType, std::expected<MouseButton, MouseButtonState> button, std::expected<MouseButton, MouseButtonState> previousButton, bool pressed)
+{
+    if (!PointerEvent::typeRequiresResolvedButton(PointerEvent::typeFromMouseEventType(mouseType)) && (!pressed || button == previousButton))
+        return std::unexpected { MouseButtonState::PointerHasNotChanged };
+    return button;
+}
+
+#if ENABLE(POINTER_RAW_UPDATE)
+RefPtr<PointerEvent> PointerCaptureController::rawUpdateForMouseEvent(Element& target, const PlatformMouseEvent& platformEvent, const AtomString& type)
+{
+    auto& names = eventNames();
+    auto& document = target.document();
+    if (!document.eventListenerCountsOfType(names.pointerrawupdateEvent).hasAny() || !document.isSecureContext())
+        return nullptr;
+
+    auto id = platformEvent.pointerId();
+    RefPtr data = m_activePointerIdsToCapturingData.get(id);
+    bool pressed = data && data->pointerIsPressed;
+    bool isChord = pressed && (type == names.mousedownEvent || (type == names.mouseupEvent && platformEvent.buttons()));
+    if (type != names.mousemoveEvent && !isChord)
+        return nullptr;
+
+    auto samples = WTF::map(platformEvent.coalescedEvents(), [&](auto&& sample) {
+        return MouseEvent::create(type, document.windowProxy(), sample, { }, { }, 0, nullptr);
+    });
+    auto mouse = MouseEvent::create(type, document.windowProxy(), platformEvent, samples, { }, 0, nullptr);
+    std::expected<MouseButton, MouseButtonState> previousButton = data ? data->previousMouseButton : std::unexpected { MouseButtonState::PointerHasNotChanged };
+    auto button = resolvedPointerButton(type, platformEvent.button(), previousButton, pressed);
+    return PointerEvent::create(names.pointerrawupdateEvent, button, mouse, id, platformEvent.pointerType(), Event::CanBubble::Yes, Event::IsCancelable::No);
+}
+
+void PointerCaptureController::dispatchMousePointerBoundaryEvents(RefPtr<Element> previous, RefPtr<Element> current, const PlatformMouseEvent& platformEvent)
+{
+    if (previous == current)
+        return;
+    dispatchBoundaryEvents(previous.get(), current.get(), [&](const AtomString& type) {
+        bool entering = type == eventNames().pointeroverEvent || type == eventNames().pointerenterEvent;
+        auto& document = (entering ? current : previous)->document();
+        auto mouse = MouseEvent::create(type, document.windowProxy(), platformEvent, { }, { }, 0, entering ? previous.get() : current.get());
+        return PointerEvent::create(type, std::unexpected { MouseButtonState::PointerHasNotChanged }, mouse, platformEvent.pointerId(), platformEvent.pointerType());
+    });
+}
+#endif
+
 RefPtr<PointerEvent> PointerCaptureController::pointerEventForMouseEvent(const MouseEvent& mouseEvent, PointerID pointerId, const String& pointerType)
 {
     // If we already have known touches then we cannot dispatch a mouse event,
@@ -548,14 +600,7 @@ RefPtr<PointerEvent> PointerCaptureController::pointerEventForMouseEvent(const M
 
     auto newButton = mouseEvent.button();
     std::expected<MouseButton, MouseButtonState> previousMouseButton = capturingData ? capturingData->previousMouseButton : std::unexpected { MouseButtonState::PointerHasNotChanged };
-    auto button = [&] -> std::expected<MouseButton, MouseButtonState> {
-        auto pointerEventType = PointerEvent::typeFromMouseEventType(type);
-        if (!PointerEvent::typeRequiresResolvedButton(pointerEventType)) {
-            if (newButton == previousMouseButton || !pointerIsPressed)
-                return std::unexpected { MouseButtonState::PointerHasNotChanged };
-        }
-        return newButton;
-    }();
+    auto button = resolvedPointerButton(type, newButton, previousMouseButton, pointerIsPressed);
 
     // https://w3c.github.io/pointerevents/#chorded-button-interactions
     // Some pointer devices, such as mouse or pen, support multiple buttons. In the Mouse Event model, each button
@@ -771,27 +816,26 @@ void PointerCaptureController::processPendingPointerCapture(PointerID pointerId)
     // 1. If the pointer capture target override for this pointer is set and is not equal to the pending pointer capture target override,
     // then fire a pointer event named lostpointercapture at the pointer capture target override node.
     if (auto targetOverride = capturingData->targetOverride; targetOverride && targetOverride != pendingTargetOverride) {
-        if (capturingData->targetOverride->isConnected())
-            protect(capturingData->targetOverride)->dispatchEvent(PointerEvent::createForPointerCapture(eventNames().lostpointercaptureEvent, pointerId, capturingData->isPrimary, capturingData->pointerType));
+        capturingData->targetOverride = nullptr;
+        if (targetOverride->isConnected())
+            targetOverride->dispatchEvent(PointerEvent::createForPointerCapture(eventNames().lostpointercaptureEvent, pointerId, capturingData->isPrimary, capturingData->pointerType));
         if (capturingData->pointerType == mousePointerEventType()) {
-            if (RefPtr frame = capturingData->targetOverride->document().frame())
+            if (RefPtr frame = targetOverride->document().frame())
                 frame->eventHandler().pointerCaptureElementDidChange(nullptr);
         }
     }
 
     // 2. If the pending pointer capture target override for this pointer is set and is not equal to the pointer capture target override,
     // then fire a pointer event named gotpointercapture at the pending pointer capture target override.
-    if (capturingData->pendingTargetOverride && capturingData->targetOverride != pendingTargetOverride) {
+    if (pendingTargetOverride && pendingTargetOverride->isConnected() && capturingData->targetOverride != pendingTargetOverride) {
+        capturingData->targetOverride = pendingTargetOverride;
         if (capturingData->pointerType == mousePointerEventType()) {
             if (RefPtr frame = pendingTargetOverride->document().frame())
                 frame->eventHandler().pointerCaptureElementDidChange(pendingTargetOverride.get());
         }
-        pendingTargetOverride->dispatchEvent(PointerEvent::createForPointerCapture(eventNames().gotpointercaptureEvent, pointerId, capturingData->isPrimary, capturingData->pointerType));
+        if (capturingData->targetOverride == pendingTargetOverride)
+            pendingTargetOverride->dispatchEvent(PointerEvent::createForPointerCapture(eventNames().gotpointercaptureEvent, pointerId, capturingData->isPrimary, capturingData->pointerType));
     }
-
-    // 3. Set the pointer capture target override to the pending pointer capture target override, if set. Otherwise, clear the pointer
-    // capture target override.
-    capturingData->targetOverride = pendingTargetOverride;
 
     m_processingPendingPointerCapture = false;
 }

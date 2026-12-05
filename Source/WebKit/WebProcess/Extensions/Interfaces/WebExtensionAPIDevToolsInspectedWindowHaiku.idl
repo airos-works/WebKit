@@ -1,0 +1,15 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPIDevToolsInspectedWindowHaiku {
+    [RaisesStringException, NeedsPageIdentifier] void eval(DOMString expression, [Optional, JSONValue=NullAllowed] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier] void reload([Optional, JSONValue=NullAllowed] any options);
+    [NeedsPageIdentifier] void getResources([Optional, CallbackHandler] function callback);
+    [NeedsPage] readonly attribute double tabId;
+    readonly attribute WebExtensionAPIEvent onResourceAdded;
+    readonly attribute WebExtensionAPIEvent onResourceContentCommitted;
+};

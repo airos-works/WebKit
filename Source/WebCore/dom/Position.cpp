@@ -765,7 +765,8 @@ Position Position::upstream(EditingBoundaryCrossingRule rule) const
 
         // return current position if it is in rendered text
         if (CheckedPtr textRenderer = dynamicDowncast<RenderText>(*renderer)) {
-            auto [firstTextBox, orderCache] = InlineIterator::firstTextBoxInLogicalOrderFor(*textRenderer);
+            auto textOffset = convertNodeOffsetToOffsetInTextFragment(*textRenderer, currentPosition.offsetInLeafNode());
+            auto [firstTextBox, orderCache] = InlineIterator::firstTextBoxInLogicalOrderFor(*textRenderer, textOffset);
             if (!firstTextBox)
                 continue;
 
@@ -778,7 +779,6 @@ Position Position::upstream(EditingBoundaryCrossingRule rule) const
                 return makeDeprecatedLegacyPosition(currentNode.ptr(), caretMaxOffset(currentNode));
             }
 
-            auto textOffset = convertNodeOffsetToOffsetInTextFragment(*textRenderer, currentPosition.offsetInLeafNode());
             for (auto box = firstTextBox; box;) {
                 if (textOffset > box->start() && textOffset <= box->end())
                     return currentPosition;
@@ -878,7 +878,8 @@ Position Position::downstream(EditingBoundaryCrossingRule rule) const
 
         // return current position if it is in rendered text
         if (CheckedPtr textRenderer = dynamicDowncast<RenderText>(*renderer)) {
-            auto [firstTextBox, orderCache] = InlineIterator::firstTextBoxInLogicalOrderFor(*textRenderer);
+            auto textOffset = convertNodeOffsetToOffsetInTextFragment(*textRenderer, currentPosition.offsetInLeafNode());
+            auto [firstTextBox, orderCache] = InlineIterator::firstTextBoxInLogicalOrderFor(*textRenderer, textOffset);
             if (!firstTextBox)
                 continue;
 
@@ -887,7 +888,6 @@ Position Position::downstream(EditingBoundaryCrossingRule rule) const
                 return makeContainerOffsetPosition(currentNode.ptr(), textRenderer->caretMinOffset());
             }
 
-            auto textOffset = convertNodeOffsetToOffsetInTextFragment(*textRenderer, currentPosition.offsetInLeafNode());
             for (auto box = firstTextBox; box;) {
                 if (!box->length() && textOffset == box->start())
                     return currentPosition;
@@ -1301,7 +1301,7 @@ InlineBoxAndOffset Position::inlineBoxAndOffset(Affinity affinity, TextDirection
         if (!caretOffset)
             box = InlineIterator::boxFor(*lineBreakRenderer);
     } else if (CheckedPtr textRenderer = dynamicDowncast<RenderText>(*renderer)) {
-        auto textBox = InlineIterator::lineLeftmostTextBoxFor(*textRenderer);
+        auto textBox = InlineIterator::textBoxForTextOffset(*textRenderer, caretOffset);
         InlineIterator::TextBoxIterator candidate;
 
         for (; textBox; ++textBox) {

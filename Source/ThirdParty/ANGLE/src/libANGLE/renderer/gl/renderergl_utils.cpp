@@ -2468,8 +2468,12 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     ANGLE_FEATURE_CONDITION(features, preAddTexelFetchOffsets, IsApple() && isIntel);
 
     // Workaround for the widespread OpenGL ES driver implementaion bug
+    // Mesa reads norm16 buffers as RGBA/UNSIGNED_SHORT itself, and the
+    // workaround refuses RED_INTEGER/UNSIGNED_SHORT, the implementation read
+    // format of R16UI (WebGL 2 read-pixels-from-fbo-test then loses the
+    // context): not on Mesa (zink on air/OS's PowerVR and others).
     ANGLE_FEATURE_CONDITION(features, readPixelsUsingImplementationColorReadFormatForNorm16,
-                            !isIntel && functions->standard == STANDARD_GL_ES &&
+                            !isIntel && !isMesa && functions->standard == STANDARD_GL_ES &&
                                 functions->isAtLeastGLES(gl::Version(3, 1)) &&
                                 functions->hasGLESExtension("GL_EXT_texture_norm16"));
 

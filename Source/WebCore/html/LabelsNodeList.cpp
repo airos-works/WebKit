@@ -25,10 +25,12 @@
 #include "LabelsNodeList.h"
 
 #include "CommonAtomStrings.h"
+#include "ElementInlines.h"
 #include "HTMLLabelElement.h"
 #include "HTMLNames.h"
 #include "LiveNodeListInlines.h"
 #include "NodeRareData.h"
+#include "TreeScope.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -52,6 +54,24 @@ LabelsNodeList::~LabelsNodeList()
     ownerNode().nodeLists()->removeCacheWithAtomName(*this, starAtom());
 } 
     
+bool LabelsNodeList::isDefinitelyEmpty() const
+{
+    // In the owner's tree scope a label labels the owner only if it is an ancestor without a for
+    // attribute (its control is a labelable descendant), or if its for attribute names the owner's
+    // id. Labels elsewhere resolve to controls in other tree scopes. Field watchers in password
+    // managers read `labels` of every new field, and each read walked the whole document.
+    Ref owner = downcast<HTMLElement>(ownerNode());
+    for (RefPtr ancestor = owner->parentNode(); ancestor; ancestor = ancestor->parentNode()) {
+        if (is<HTMLLabelElement>(*ancestor))
+            return false;
+    }
+    auto& id = owner->getIdAttribute();
+    if (id.isEmpty())
+        return true;
+    auto* labels = owner->treeScope().labelElementsForId(id);
+    return !labels || labels->isEmpty();
+}
+
 bool LabelsNodeList::elementMatches(Element& testNode) const
 {
     RefPtr label = dynamicDowncast<HTMLLabelElement>(testNode);

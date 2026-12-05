@@ -54,6 +54,11 @@ struct WebExtensionMenuItemParameters {
     std::optional<Vector<String>> targetURLPatterns;
 
     std::optional<OptionSet<WebExtensionMenuItemContextType>> contexts;
+
+#if USE(SUMMIT_EXTENSIONS)
+    // Firefox's viewTypes: "tab", "popup", "sidebar" (absent: all).
+    std::optional<Vector<String>> viewTypes;
+#endif
 };
 
 } // namespace WebKit

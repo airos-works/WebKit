@@ -1,0 +1,18 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.topSites and Firefox's topSites (Summit #394): the most visited pages
+// of the browser's history.
+// https://developer.chrome.com/docs/extensions/reference/api/topSites
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPITopSites {
+
+    [RaisesStringException] void get([Optional, JSONValue] any options, [Optional, CallbackHandler] function callback);
+
+};

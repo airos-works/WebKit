@@ -77,6 +77,13 @@ struct WillChangeAnimatableFeature {
     {
     }
 
+    static constexpr std::array backdropRootProperties {
+        CSSPropertyID::Opacity, CSSPropertyID::BackdropFilter, CSSPropertyID::WebkitBackdropFilter,
+        CSSPropertyID::ClipPath, CSSPropertyID::Filter, CSSPropertyID::MixBlendMode,
+        CSSPropertyID::Mask, CSSPropertyID::MaskImage, CSSPropertyID::MaskBorder, CSSPropertyID::MaskBorderSource,
+        CSSPropertyID::ViewTransitionName
+    };
+
     NODELETE static bool propertyCreatesStackingContext(CSSPropertyID);
     NODELETE static bool propertyTriggersCompositing(CSSPropertyID);
     NODELETE static bool propertyTriggersCompositingOnBoxesOnly(CSSPropertyID);

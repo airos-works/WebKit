@@ -166,6 +166,7 @@ class DataSegment;
 class DocumentSyncData;
 class DoublePoint;
 class DragData;
+class PasteboardCustomData;
 class Exception;
 class FloatPoint;
 #if ENABLE(CONNECTED_VOLUMETRIC_SCENE)
@@ -655,6 +656,7 @@ class WebPreferences;
 class WebProcessActivityState;
 class WebProcessProxy;
 class WebScreenOrientationManagerProxy;
+class WebSensorProviderProxy;
 class WebTouchEvent;
 class WebURLSchemeHandler;
 class WebUserContentControllerProxy;
@@ -1231,6 +1233,27 @@ public:
     void clearSelection(std::optional<WebCore::FrameIdentifier> = std::nullopt);
     void restoreSelectionInFocusedEditableElement();
 
+#if PLATFORM(HAIKU)
+    void didFallBackToSoftwareRenderingHaiku();
+#endif
+#if PLATFORM(HAIKU) && USE(SUMMIT) && ENABLE(CONTENT_EXTENSIONS)
+    // What the network process did for Summit's blocker on the page (a
+    // cloaked tracker stopped, cookies refused, #341 #342): to the
+    // navigation client, as the web process's content rule list results.
+    void summitProtectionEventHaiku(const String& kind, URL&&, const String& canonicalName, const String& type);
+#endif
+#if PLATFORM(HAIKU) || (USE(SUMMIT) && USE(ATSPI))
+    void accessibilityChangedHaiku(uint64_t focusedNode, String&& announcement, bool assertive, String&& nodes, bool treeChanged);
+#endif
+#if ENABLE(CUSTOM_PROTOCOL_HANDLERS)
+    void protocolHandlerRequested(IPC::Connection&, WebCore::FrameIdentifier, const String&, IPC::Untrusted<URL>&&, bool);
+#endif
+#if ENABLE(WEBUSB)
+    void usbRequest(IPC::Connection&, WebCore::FrameIdentifier, const String&, Vector<uint8_t>&&, CompletionHandler<void(String&&, Vector<uint8_t>&&)>&&);
+#endif
+#if ENABLE(WEB_BLUETOOTH)
+    void bluetoothRequest(IPC::Connection&, WebCore::FrameIdentifier, const String&, Vector<uint8_t>&&, CompletionHandler<void(String&&, Vector<uint8_t>&&)>&&);
+#endif
     NODELETE PageClient* pageClient() const;
 
     void setViewNeedsDisplay(const WebCore::Region&);
@@ -2007,6 +2030,9 @@ public:
 #if PLATFORM(GTK) || PLATFORM(WPE)
     void startDrag(WebCore::SelectionData&&, OptionSet<WebCore::DragOperation>, std::optional<WebCore::ShareableBitmapHandle>&& dragImage, WebCore::IntPoint&& dragImageHotspot);
 #endif
+#if PLATFORM(HAIKU)
+    void startDragHaiku(WebCore::PasteboardCustomData&&, OptionSet<WebCore::DragOperation>, std::optional<WebCore::ShareableBitmapHandle>&&, const WebCore::IntPoint&, const String&);
+#endif
 #if ENABLE(MODEL_PROCESS)
     void modelDragEnded(const WebCore::NodeIdentifier);
 #endif
@@ -2121,6 +2147,9 @@ public:
 #endif
 
     void preferencesDidChange();
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    void setNativePrivacyPreferences(std::optional<bool> prediction, std::optional<bool> hyperlinkAuditing);
+#endif
 
 #if ENABLE(CONTEXT_MENUS)
     // Called by the WebContextMenuProxy.
@@ -3748,6 +3777,10 @@ private:
 
     // Spelling and grammar.
     void checkSpellingOfString(const String& text, CompletionHandler<void(int32_t misspellingLocation, int32_t misspellingLength)>&&);
+#if PLATFORM(HAIKU)
+    void checkSpellingForLanguageHaiku(const String&, const String&, CompletionHandler<void(int32_t, int32_t)>&&);
+    void getSpellingGuessesForLanguageHaiku(const String&, const String&, CompletionHandler<void(Vector<String>&&)>&&);
+#endif
     void checkGrammarOfString(const String& text, CompletionHandler<void(Vector<WebCore::GrammarDetail>&&, int32_t badGrammarLocation, int32_t badGrammarLength)>&&);
     void spellingUIIsShowing(CompletionHandler<void(bool)>&&);
     void updateSpellingUIWithMisspelledWord(const String& misspelledWord);
@@ -4238,6 +4271,13 @@ private:
     Ref<WebProcessProxy> m_legacyMainFrameProcess;
     const Ref<WebPageGroup> m_pageGroup;
     Ref<WebPreferences> m_preferences;
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    void updateNativePrivacyPreferencesStore();
+    std::optional<bool> m_nativePrivacyPrediction;
+    std::optional<bool> m_nativePrivacyHyperlinkAuditing;
+    std::unique_ptr<WebPreferencesStore> m_nativePrivacyPreferencesStore;
+    bool m_changingNativePrivacyPreferences { false };
+#endif
 
     const Ref<WebUserContentControllerProxy> m_userContentController;
 
@@ -4698,6 +4738,10 @@ private:
         
 #if PLATFORM(IOS_FAMILY) && ENABLE(DEVICE_ORIENTATION)
     RefPtr<WebDeviceOrientationUpdateProviderProxy> m_webDeviceOrientationUpdateProviderProxy;
+#endif
+
+#if ENABLE(GENERIC_SENSORS)
+    RefPtr<WebSensorProviderProxy> m_sensorProviderProxy;
 #endif
 
     RefPtr<WebScreenOrientationManagerProxy> m_screenOrientationManager;

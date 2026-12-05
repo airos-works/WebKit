@@ -1,0 +1,18 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// browser.publicSuffix (Chrome 153, Summit #394): the engine's Public Suffix List.
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    UseCPPAPI,
+] interface WebExtensionAPIPublicSuffix {
+
+    [RaisesStringException] boolean isKnownSuffix(DOMString hostname);
+    [NeedsScriptContext, RaisesStringException] any getKnownSuffix(DOMString hostname);
+    [NeedsScriptContext, RaisesStringException] any getDomain(DOMString hostname, [Optional, JSONValue] any options);
+    [ImplementedAs=domainEncodings] readonly attribute any DomainEncoding;
+
+};

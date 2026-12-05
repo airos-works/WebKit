@@ -31,9 +31,10 @@
 #include <glib.h>
 #include <wtf/glib/Application.h>
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+// Summit: replaced by its own implementation where USE(SUMMIT_EXTENSIONS).
+#if ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)
 
-#if ENABLE(2022_GLIB_API)
+#if (ENABLE(2022_GLIB_API) && !USE(SUMMIT_EXTENSIONS))
 
 static constexpr auto groupNameStateKey = "ExtensionState"_s;
 static constexpr auto backgroundContentEventListenersKey = "BackgroundContentEventListeners"_s;

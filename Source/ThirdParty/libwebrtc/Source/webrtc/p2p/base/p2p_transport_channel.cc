@@ -350,6 +350,7 @@ void P2PTransportChannel::SetIceRole(IceRole ice_role) {
     for (PortInterface* port : pruned_ports_) {
       port->SetIceRole(ice_role);
     }
+    SendRoleChanged(ice_role);
   }
 }
 

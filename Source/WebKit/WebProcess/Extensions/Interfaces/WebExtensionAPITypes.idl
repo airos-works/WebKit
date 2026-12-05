@@ -1,0 +1,12 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// chrome.types (ChromeSettingScope, LevelOfControl) and Firefox's types (SettingScope): the setting enums.
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    UseCPPAPI,
+] interface WebExtensionAPITypes {
+    [ImplementedAs=enumChromeSettingScope] readonly attribute any ChromeSettingScope;
+    [ImplementedAs=enumSettingScope] readonly attribute any SettingScope;
+    [ImplementedAs=enumLevelOfControl] readonly attribute any LevelOfControl;
+};

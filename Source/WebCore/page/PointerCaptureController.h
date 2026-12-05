@@ -62,6 +62,10 @@ public:
     void pointerLockWasApplied();
     void elementWasRemoved(Element&);
 
+#if ENABLE(POINTER_RAW_UPDATE)
+    RefPtr<PointerEvent> rawUpdateForMouseEvent(Element&, const PlatformMouseEvent&, const AtomString& mouseEventType);
+    void dispatchMousePointerBoundaryEvents(RefPtr<Element> previousTarget, RefPtr<Element> currentTarget, const PlatformMouseEvent&);
+#endif
     RefPtr<PointerEvent> pointerEventForMouseEvent(const MouseEvent&, PointerID, const String& pointerType);
 
 #if ENABLE(TOUCH_EVENTS) && (PLATFORM(IOS_FAMILY) || PLATFORM(WPE) || PLATFORM(GTK))

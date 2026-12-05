@@ -62,6 +62,9 @@
 #include <WebCore/ServiceWorkerUpdateViaCache.h>
 #include <algorithm>
 #include <cstdint>
+#if PLATFORM(HAIKU)
+#include "haiku/WebPushServiceHaiku.h"
+#endif
 #include <wtf/Borrow.h>
 #include <wtf/MainThread.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -695,9 +698,33 @@ void WebSWServerConnection::updateThrottleState()
     }
 }
 
+#if PLATFORM(HAIKU)
+static RefPtr<WebCore::SWServerRegistration> pushRegistrationHaiku(WebSWServerConnection& connection, WebCore::ServiceWorkerRegistrationIdentifier registrationIdentifier)
+{
+    RefPtr server = connection.server();
+    return server ? server->getRegistration(registrationIdentifier) : nullptr;
+}
+
+static RefPtr<WebPushServiceHaiku> pushServiceHaiku(WebSWServerConnection& connection)
+{
+    CheckedPtr session = connection.session();
+    return session ? WebPushServiceHaiku::forSession(session->sessionID()) : nullptr;
+}
+#endif
+
 void WebSWServerConnection::subscribeToPushService(WebCore::ServiceWorkerRegistrationIdentifier registrationIdentifier, Vector<uint8_t>&& applicationServerKey, CompletionHandler<void(std::expected<PushSubscriptionData, ExceptionData>&&)>&& completionHandler)
 {
-#if !ENABLE(WEB_PUSH_NOTIFICATIONS)
+#if PLATFORM(HAIKU)
+    // The session's own push service (WebPushServiceHaiku); the web process
+    // asked for the notification permission first.
+    RefPtr registration = pushRegistrationHaiku(*this, registrationIdentifier);
+    RefPtr service = pushServiceHaiku(*this);
+    if (!registration || !service) {
+        completionHandler(makeUnexpected(ExceptionData { ExceptionCode::NotAllowedError, registration ? "Push messages are not available in this browsing session"_s : "Subscribing for push requires an active service worker"_s }));
+        return;
+    }
+    service->subscribe(registration->scopeURLWithoutFragment(), WTF::move(applicationServerKey), WTF::move(completionHandler));
+#elif !ENABLE(WEB_PUSH_NOTIFICATIONS)
     UNUSED_PARAM(registrationIdentifier);
     UNUSED_PARAM(applicationServerKey);
     completionHandler(makeUnexpected(ExceptionData { ExceptionCode::AbortError, "Push service not implemented"_s }));
@@ -735,7 +762,15 @@ void WebSWServerConnection::subscribeToPushService(WebCore::ServiceWorkerRegistr
 
 void WebSWServerConnection::unsubscribeFromPushService(WebCore::ServiceWorkerRegistrationIdentifier registrationIdentifier, WebCore::PushSubscriptionIdentifier subscriptionIdentifier, CompletionHandler<void(std::expected<bool, ExceptionData>&&)>&& completionHandler)
 {
-#if !ENABLE(WEB_PUSH_NOTIFICATIONS)
+#if PLATFORM(HAIKU)
+    RefPtr registration = pushRegistrationHaiku(*this, registrationIdentifier);
+    RefPtr service = pushServiceHaiku(*this);
+    if (!registration || !service) {
+        completionHandler(false);
+        return;
+    }
+    service->unsubscribe(registration->scopeURLWithoutFragment(), subscriptionIdentifier, WTF::move(completionHandler));
+#elif !ENABLE(WEB_PUSH_NOTIFICATIONS)
     UNUSED_PARAM(registrationIdentifier);
     UNUSED_PARAM(subscriptionIdentifier);
 
@@ -765,7 +800,15 @@ void WebSWServerConnection::unsubscribeFromPushService(WebCore::ServiceWorkerReg
 
 void WebSWServerConnection::getPushSubscription(WebCore::ServiceWorkerRegistrationIdentifier registrationIdentifier, CompletionHandler<void(std::expected<std::optional<PushSubscriptionData>, ExceptionData>&&)>&& completionHandler)
 {
-#if !ENABLE(WEB_PUSH_NOTIFICATIONS)
+#if PLATFORM(HAIKU)
+    RefPtr registration = pushRegistrationHaiku(*this, registrationIdentifier);
+    RefPtr service = pushServiceHaiku(*this);
+    if (!registration || !service) {
+        completionHandler(std::optional<PushSubscriptionData>(std::nullopt));
+        return;
+    }
+    service->getSubscription(registration->scopeURLWithoutFragment(), WTF::move(completionHandler));
+#elif !ENABLE(WEB_PUSH_NOTIFICATIONS)
     UNUSED_PARAM(registrationIdentifier);
 
     completionHandler(std::optional<PushSubscriptionData>(std::nullopt));

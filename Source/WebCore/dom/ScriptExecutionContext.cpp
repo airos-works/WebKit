@@ -28,6 +28,8 @@
 #include "config.h"
 #include "ScriptExecutionContext.h"
 
+#include "AdvancedPrivacyProtections.h"
+
 #include "CSSValuePool.h"
 #include "CachedScript.h"
 #include "ClientOrigin.h"
@@ -1084,6 +1086,14 @@ bool ScriptExecutionContext::requiresScriptTrackingPrivacyProtection(ScriptTrack
     case JSC::SourceTaintedOrigin::KnownTainted:
         break;
     }
+
+#if USE(SUMMIT)
+    // Summit (#323): known fingerprinting scripts lose access only where the
+    // page is under fingerprinting protection, so its switch and a site's
+    // exception cover them too (Safari restricts them in all browsing).
+    if (!advancedPrivacyProtections().contains(AdvancedPrivacyProtections::ScriptTrackingPrivacy))
+        return false;
+#endif
 
     auto* document = dynamicDowncast<Document>(*this);
     if (!document)

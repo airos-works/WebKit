@@ -30,8 +30,9 @@
 #include "JSWebExtensionAPIDeclarativeNetRequest.h"
 #include "WebExtensionAPIObject.h"
 #include "WebExtensionConstants.h"
+#include <wtf/JSONValues.h>
 
-#if ENABLE(DNR_ON_RULE_MATCHED_DEBUG)
+#if ENABLE(DNR_ON_RULE_MATCHED_DEBUG) || USE(SUMMIT_EXTENSIONS)
 #include "WebExtensionAPIEvent.h"
 #endif
 
@@ -43,6 +44,72 @@ class WebExtensionAPIDeclarativeNetRequest : public WebExtensionAPIObject, publi
     WEB_EXTENSION_DECLARE_JS_WRAPPER_CLASS(WebExtensionAPIDeclarativeNetRequest, declarativeNetRequest, declarativeNetRequest);
 
 public:
+#if USE(SUMMIT_EXTENSIONS)
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    RefPtr<JSON::Object> enumRuleConditionKeys();
+    double constantMaxNumberOfUnsafeDynamicRules() const;
+    double constantMaxNumberOfUnsafeSessionRules() const;
+    double constantGetmatchedrulesQuotaInterval() const;
+    double constantMaxGetmatchedrulesCallsPerInterval() const;
+    double constantMaxNumberOfDisabledStaticRules() const;
+#endif
+#if USE(SUMMIT_EXTENSIONS)
+    // C++ port of Cocoa/WebExtensionAPIDeclarativeNetRequestCocoa.mm.
+    void updateEnabledRulesets(RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+    void getEnabledRulesets(Ref<WebExtensionCallbackHandler>&&);
+
+    void updateDynamicRules(RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+    void getDynamicRules(RefPtr<JSON::Value> filter, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+
+    void updateSessionRules(RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+    void getSessionRules(RefPtr<JSON::Value> filter, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+
+    void getMatchedRules(RefPtr<JSON::Value> filter, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+    void testMatchOutcome(RefPtr<JSON::Value> request, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+    // #367
+    void updateStaticRules(RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+    void getDisabledRuleIds(RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+
+    void isRegexSupported(RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+    void setExtensionActionOptions(RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+
+    void getAvailableStaticRuleCount(Ref<WebExtensionCallbackHandler>&&);
+
+private:
+    void staticRules(ASCIILiteral method, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+
+public:
+
+    double maxNumberOfStaticRulesets() const { return webExtensionDeclarativeNetRequestMaximumNumberOfStaticRulesets; }
+    double maxNumberOfEnabledRulesets() const { return webExtensionDeclarativeNetRequestMaximumNumberOfEnabledRulesets; }
+    double maxNumberOfDynamicAndSessionRules() const { return webExtensionDeclarativeNetRequestMaximumNumberOfDynamicAndSessionRules; }
+    double maxNumberOfDynamicRules() const { return webExtensionDeclarativeNetRequestMaximumNumberOfDynamicAndSessionRules; }
+    // Chrome's 5000 for Chrome packages, the engine's limit for the others (WebExtensionAPIEnumsSummit.cpp).
+    double maxNumberOfSessionRules() const;
+    double maxNumberOfRegexRules() const { return webExtensionDeclarativeNetRequestMaximumNumberOfRegexRules; }
+    double guaranteedMinimumStaticRules() const { return webExtensionDeclarativeNetRequestGuaranteedMinimumStaticRules; }
+    String dynamicRulesetIdentifier() const { return "_dynamic"_s; }
+    String sessionRulesetIdentifier() const { return "_session"_s; }
+
+    RefPtr<JSON::Object> ruleActionTypes();
+    RefPtr<JSON::Object> headerOperations();
+    RefPtr<JSON::Object> resourceTypes();
+    RefPtr<JSON::Object> requestMethods();
+    RefPtr<JSON::Object> domainTypes();
+    RefPtr<JSON::Object> unsupportedRegexReasons();
+
+    bool isPropertyAllowed(const ASCIILiteral& propertyName, WebPage*);
+    WebExtensionAPIEvent& onRuleMatchedDebug();
+
+private:
+    RefPtr<WebExtensionAPIEvent> m_onRuleMatchedDebug;
+
+    void updateRules(bool session, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+    void getRules(bool session, RefPtr<JSON::Value> filter, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+
+public:
+#endif // USE(SUMMIT_EXTENSIONS)
+
 #if PLATFORM(COCOA)
     void updateEnabledRulesets(NSDictionary *options, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
     void getEnabledRulesets(Ref<WebExtensionCallbackHandler>&&);

@@ -25,6 +25,8 @@ endif ()
 add_subdirectory(JavaScriptCore)
 
 # Every port installs the WebGPU C++ API header, which WebCore uses even when WebGPU is disabled.
+# (Haiku implements WebGPU on Dawn, WebCore/Modules/WebGPU/Dawn, and needs neither
+# WebGPU.framework nor the WGSL compiler: Source/WebGPU/CMakeLists.txt skips WGSL there.)
 add_subdirectory(WebGPU)
 
 if (ENABLE_WEBGL OR USE_ANGLE_EGL)

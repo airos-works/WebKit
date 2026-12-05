@@ -75,11 +75,25 @@ template<> struct Blending<LineWidth> {
 
 // MARK: - Evaluation
 
+// Summit (#288): most boxes have no border. A zero width stays zero through zoom and
+// device-pixel snapping, so answer it inline and keep the snapping call for nonzero widths.
 template<> struct Evaluation<LineWidth, float> {
-    NODELETE WEBCORE_EXPORT float operator()(const LineWidth&, ZoomFactor, float deviceScaleFactor);
+    NODELETE auto operator()(const LineWidth& value, ZoomFactor zoom, float deviceScaleFactor) -> float
+    {
+        if (value.isZero())
+            return 0.0f;
+        return evaluateNonZero(value, zoom, deviceScaleFactor);
+    }
+    NODELETE WEBCORE_EXPORT static float evaluateNonZero(const LineWidth&, ZoomFactor, float deviceScaleFactor);
 };
 template<> struct Evaluation<LineWidth, LayoutUnit> {
-    NODELETE WEBCORE_EXPORT LayoutUnit operator()(const LineWidth&, ZoomFactor, float deviceScaleFactor);
+    NODELETE auto operator()(const LineWidth& value, ZoomFactor zoom, float deviceScaleFactor) -> LayoutUnit
+    {
+        if (value.isZero())
+            return { };
+        return evaluateNonZero(value, zoom, deviceScaleFactor);
+    }
+    NODELETE WEBCORE_EXPORT static LayoutUnit evaluateNonZero(const LineWidth&, ZoomFactor, float deviceScaleFactor);
 };
 
 template<> struct Evaluation<LineWidthBox, FloatBoxExtent> {

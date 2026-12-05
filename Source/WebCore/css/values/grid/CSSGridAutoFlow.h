@@ -76,7 +76,7 @@ template<typename... F> decltype(auto) GridAutoFlow::switchOn(NOESCAPE F&&... f)
     case Direction::Row:
         switch (packing()) {
         case Packing::Dense:
-            return visitor(SpaceSeparatedTuple { CSS::Keyword::Row { }, CSS::Keyword::Dense { } });
+            return visitor(CSS::Keyword::Dense { });
         case Packing::Sparse:
             return visitor(CSS::Keyword::Row { });
         }

@@ -51,9 +51,57 @@
 #include <WebCore/WindowEventLoop.h>
 #include <wtf/SetForScope.h>
 #include <wtf/SystemTracing.h>
+#if USE(SUMMIT)
+#include "WebPageProxyMessages.h"
+#include <WebCore/GLContext.h>
+#include <WebCore/PlatformDisplay.h>
+#if USE(LIBEPOXY)
+#include <epoxy/gl.h>
+#else
+#include <GLES2/gl2.h>
+#endif
+#endif
 
 namespace WebKit {
+
+#if USE(SUMMIT)
+// Makes the process's GPU display on first need (WebProcessHaiku.cpp, #170).
+void initializePlatformDisplayIfNeededHaiku();
+#endif
 using namespace WebCore;
+
+#if USE(SUMMIT)
+// Whether the display's OpenGL is Mesa's softpipe, which runs every shader in
+// an interpreter on one core. That is what air/OS has without a GPU driver on
+// arm64 (its Mesa has no llvmpipe: a virtual machine's virtio-gpu, a board
+// whose driver failed) and what GALLIUM_DRIVER=softpipe selects. Compositing
+// with it is far slower than painting the page with Skia on the CPU: in a
+// 4-core VM at 200%, 139 ms to draw a 2.5 Mpx frame: a wheel burst got 5
+// frames, against 62 painted without compositing (#291). llvmpipe (x86_64
+// without a GPU) composites the same page at 55-60 frames a second and keeps
+// it. Asked once a process, on the sharing context that every compositor's
+// context is made with anyway (the first page waits for that context, a
+// spare process has made it already). SUMMIT_COORDINATED_COMPOSITING=1
+// composites on softpipe too; =0 never composites.
+static bool displayIsSoftpipeHaiku(PlatformDisplay& display)
+{
+    static std::optional<bool> softpipe;
+    if (softpipe)
+        return *softpipe;
+    softpipe = false;
+    if (const char* value = getenv("SUMMIT_COORDINATED_COMPOSITING"); value && !strcmp(value, "1"))
+        return false;
+    auto context = display.sharingGLContext();
+    if (!context)
+        return false;
+    GLContext::ScopedGLContextCurrent current(*context);
+    const char* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    softpipe = renderer && strstr(renderer, "softpipe");
+    if (*softpipe)
+        WTFLogAlways("Summit: %s composites too slowly; pages are painted without compositing (SUMMIT_COORDINATED_COMPOSITING=1 composites anyway)", renderer);
+    return *softpipe;
+}
+#endif
 
 DrawingAreaCoordinatedGraphics::DrawingAreaCoordinatedGraphics(WebPage& webPage, const WebPageCreationParameters& parameters)
     : DrawingArea(parameters.drawingAreaIdentifier, webPage)
@@ -123,6 +171,35 @@ void DrawingAreaCoordinatedGraphics::updatePreferences(const WebPreferencesStore
     }
 #endif
     settings.setForceCompositingMode(store.getBoolValueForKey(WebPreferencesKey::forceCompositingModeKey()));
+#if PLATFORM(HAIKU)
+    // Made here for the process's first page unless it was made at launch
+    // (the spare process, #170).
+    initializePlatformDisplayIfNeededHaiku();
+    if (!PlatformDisplay::sharedDisplayIfExists()) {
+        // Apply after every preference update: a later change must not turn
+        // GPU features back on while this process has no display. Disabling
+        // hardware acceleration also selects CPU-backed surface buffers.
+        settings.setHardwareAccelerationEnabled(false);
+        settings.setAcceleratedCompositingEnabled(false);
+        settings.setForceCompositingMode(false);
+        settings.setCanvasUsesAcceleratedDrawing(false);
+        settings.setWebGLEnabled(false);
+        if (!std::exchange(m_notifiedSoftwareRenderingHaiku, true))
+            m_webPage->send(Messages::WebPageProxy::DidFallBackToSoftwareRenderingHaiku());
+    }
+#endif
+#if USE(SUMMIT)
+    // SUMMIT_COORDINATED_COMPOSITING=0 (enterAcceleratedCompositingModeIfNeeded)
+    // paints without a layer tree: WebCore must not composite either, or it
+    // asks the non-composited renderer for layers and the process stops.
+    // On softpipe the same, decided by the driver (displayIsSoftpipeHaiku()).
+    // WebGL stays: its canvases are painted into the page.
+    auto* display = PlatformDisplay::sharedDisplayIfExists();
+    if (const char* value = getenv("SUMMIT_COORDINATED_COMPOSITING"); (value && !strcmp(value, "0")) || (display && displayIsSoftpipeHaiku(*display))) {
+        settings.setAcceleratedCompositingEnabled(false);
+        settings.setForceCompositingMode(false);
+    }
+#endif
     // Fixed position elements need to be composited and create stacking contexts
     // in order to be scrolled by the ScrollingCoordinator.
     settings.setAcceleratedCompositingForFixedPositionEnabled(settings.acceleratedCompositingEnabled());
@@ -132,6 +209,17 @@ void DrawingAreaCoordinatedGraphics::updatePreferences(const WebPreferencesStore
     if (m_supportsAsyncScrolling) {
         auto disableAsyncScrolling = StringView::fromLatin1(getenv("WEBKIT_DISABLE_ASYNC_SCROLLING"));
         if (!disableAsyncScrolling.isEmpty() && disableAsyncScrolling != "0"_s)
+            m_supportsAsyncScrolling = false;
+    }
+#endif
+#if USE(SUMMIT)
+    // The upstream switch above is behind ENABLE(DEVELOPER_MODE), which release
+    // builds do not set. SUMMIT_DISABLE_ASYNC_SCROLLING=1 keeps the scrolling
+    // thread out of the picture, which is how a scrolling problem is told apart
+    // from a painting one.
+    if (m_supportsAsyncScrolling) {
+        const char* value = getenv("SUMMIT_DISABLE_ASYNC_SCROLLING");
+        if (value && strcmp(value, "0"))
             m_supportsAsyncScrolling = false;
     }
 #endif
@@ -147,10 +235,22 @@ void DrawingAreaCoordinatedGraphics::updatePreferences(const WebPreferencesStore
 bool DrawingAreaCoordinatedGraphics::enterAcceleratedCompositingModeIfNeeded()
 {
     Ref webPage = m_webPage;
-    if (webPage->corePage()->settings().acceleratedCompositingEnabled())
+    // SUMMIT_COORDINATED_COMPOSITING=0 takes the non-composited renderer, which
+    // paints the page with Skia on the CPU and needs no GL context. It is the
+    // way to tell a compositing problem apart from a painting one.
+    static const bool compositingAllowed = [] {
+        const char* value = getenv("SUMMIT_COORDINATED_COMPOSITING");
+        return !value || strcmp(value, "0");
+    }();
+    if (compositingAllowed && webPage->corePage()->settings().acceleratedCompositingEnabled())
         m_renderer = LayerTreeHost::create(webPage.get());
     else
         m_renderer = NonCompositedFrameRenderer::create(webPage.get());
+    if (getenv("SUMMIT_FRAME_STATS")) {
+        WTFLogAlways("Summit coordinated: renderer %s surface %llu",
+            m_renderer ? (compositingAllowed && webPage->corePage()->settings().acceleratedCompositingEnabled() ? "layer tree" : "non-composited") : "none",
+            m_renderer ? (unsigned long long)m_renderer->surfaceID() : 0ull);
+    }
 
     if (m_renderer) {
         if (m_layerTreeStateIsFrozen)
@@ -270,10 +370,19 @@ void DrawingAreaCoordinatedGraphics::triggerRenderingUpdate()
     m_renderer->scheduleRenderingUpdate();
 }
 
+#if USE(SUMMIT)
+std::optional<std::pair<MonotonicTime, Seconds>> DrawingAreaCoordinatedGraphics::compositorFrameGridHaiku() const
+{
+    return m_renderer ? m_renderer->compositorFrameGridHaiku() : std::nullopt;
+}
+#endif
+
+#if HAVE(DISPLAY_LINK)
 RefPtr<DisplayRefreshMonitor> DrawingAreaCoordinatedGraphics::createDisplayRefreshMonitor(PlatformDisplayID displayID)
 {
     return WebDisplayRefreshMonitor::create(displayID);
 }
+#endif // HAVE(DISPLAY_LINK)
 
 void DrawingAreaCoordinatedGraphics::activityStateDidChange(OptionSet<ActivityState> changed, ActivityStateChangeID, CompletionHandler<void()>&& completionHandler)
 {

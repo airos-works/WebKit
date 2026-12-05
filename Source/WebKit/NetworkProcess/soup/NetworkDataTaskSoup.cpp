@@ -169,16 +169,40 @@ void NetworkDataTaskSoup::createRequest(ResourceRequest&& request, WasBlockingCo
         return;
     }
 
+#if !USE(SUMMIT)
     if (hasPendingStreamBody()) {
         // Fetch upload streams are not yet supported by the Soup backend.
         scheduleFailure(FailureType::InvalidURL);
         return;
     }
+#endif
 
     restrictRequestReferrerToOriginIfNeeded(m_currentRequest);
 
     if (RegistrableDomain(m_currentRequest.firstPartyForCookies()).isEmpty())
         m_currentRequest.setAllowCookies(false);
+#if USE(SUMMIT)
+    {
+        // Onion names only in the Tor session, refused before any lookup
+        // (RFC 7686, #357); no Referer from an onion site to another host. In
+        // the Tor session each top-level site has a SoupSession of its own.
+        auto& session = static_cast<NetworkSessionSoup&>(*m_session);
+        if (NetworkSessionSoup::isOnionHostSummit(m_currentRequest.url().host()) && !session.isTorSummit()) {
+            // As scheduleFailure: the task may still be in its constructor.
+            RunLoop::mainSingleton().dispatch([weakThis = ThreadSafeWeakPtr { *this }, error = NetworkSessionSoup::onionBlockedErrorSummit(m_currentRequest.url())] {
+                RefPtr protectedThis = weakThis.get();
+                if (!protectedThis || protectedThis->state() == State::Canceling || protectedThis->state() == State::Completed)
+                    return;
+                protectedThis->clearRequest();
+                if (RefPtr client = protectedThis->m_client.get())
+                    client->didCompleteWithError(error);
+            });
+            return;
+        }
+        NetworkSessionSoup::stripOnionReferrerSummit(m_currentRequest);
+        m_soupSessionSummit = session.isTorSummit() ? session.soupSessionForSummit(m_currentRequest.url(), m_currentRequest.firstPartyForCookies()) : nullptr;
+    }
+#endif
 
     m_soupMessage = m_currentRequest.createSoupMessage(m_session->blobRegistry());
     if (!m_soupMessage) {
@@ -248,6 +272,15 @@ void NetworkDataTaskSoup::createRequest(ResourceRequest&& request, WasBlockingCo
         g_signal_connect(m_soupMessage.get(), "content-sniffed", G_CALLBACK(didSniffContentCallback), this);
 }
 
+SoupSession* NetworkDataTaskSoup::soupSession() const
+{
+#if USE(SUMMIT)
+    if (m_soupSessionSummit)
+        return m_soupSessionSummit.get();
+#endif
+    return static_cast<NetworkSessionSoup&>(*m_session).soupSession();
+}
+
 void NetworkDataTaskSoup::clearRequest()
 {
     if (m_state == State::Completed)
@@ -291,13 +324,13 @@ void NetworkDataTaskSoup::resume()
     if (m_soupMessage && !m_cancellable) {
         m_cancellable = adoptGRef(g_cancellable_new());
         if (m_shouldPreconnectOnly == PreconnectOnly::Yes) {
-            soup_session_preconnect_async(static_cast<NetworkSessionSoup&>(*m_session).soupSession(), m_soupMessage.get(), RunLoopSourcePriority::AsyncIONetwork, m_cancellable.get(),
+            soup_session_preconnect_async(soupSession(), m_soupMessage.get(), RunLoopSourcePriority::AsyncIONetwork, m_cancellable.get(),
                 reinterpret_cast<GAsyncReadyCallback>(preconnectCallback), protectedThis.leakRef());
         } else {
             // We need to protect cancellable here, because soup_session_send_async uses it after emitting SoupSession::request-queued, and we
             // might cancel the operation in a feature callback emitted on request-queued, for example hsts-enforced.
             GRefPtr<GCancellable> protectCancellable(m_cancellable);
-            soup_session_send_async(static_cast<NetworkSessionSoup&>(*m_session).soupSession(), m_soupMessage.get(), RunLoopSourcePriority::AsyncIONetwork, m_cancellable.get(),
+            soup_session_send_async(soupSession(), m_soupMessage.get(), RunLoopSourcePriority::AsyncIONetwork, m_cancellable.get(),
                 reinterpret_cast<GAsyncReadyCallback>(sendRequestCallback), new SendRequestData({ m_soupMessage, WTF::move(protectedThis) }));
             if (!g_cancellable_is_cancelled(protectCancellable.get()) && !m_networkLoadMetrics.fetchStart) {
                 auto* metrics = soup_message_get_metrics(m_soupMessage.get());
@@ -324,7 +357,7 @@ void NetworkDataTaskSoup::resume()
         else if (m_multipartInputStream)
             requestNextPartCallback(m_multipartInputStream.get(), pendingResult.get(), protectedThis.leakRef());
         else if (m_soupMessage) {
-            sendRequestCallback(static_cast<NetworkSessionSoup&>(*m_session).soupSession(), pendingResult.get(),
+            sendRequestCallback(soupSession(), pendingResult.get(),
                 static_cast<SendRequestData*>(g_object_steal_data(G_OBJECT(pendingResult.get()), "wk-send-request-data")));
         } else if (m_file) {
             if (m_response.expectedContentLength() == -1)
@@ -634,6 +667,16 @@ gboolean NetworkDataTaskSoup::authenticateCallback(SoupMessage* soupMessage, Sou
         return FALSE;
     }
     ASSERT(task->m_soupMessage.get() == soupMessage);
+
+#if USE(SUMMIT)
+    // A streamed request body (fetch with a ReadableStream) has gone and
+    // cannot be sent again with credentials: fail, as the Cocoa port and
+    // air/OS's curl backend do.
+    if (task->hasPendingStreamBody()) {
+        task->didFail(ResourceError { errorDomainWebKitInternal, 0, task->firstRequest().url(), "Fetch upload streams cannot handle 401"_s, ResourceError::Type::Cancellation });
+        return FALSE;
+    }
+#endif
 
     task->authenticate(AuthenticationChallenge(soupMessage, soupAuth, retrying));
     return TRUE;
@@ -1543,6 +1586,14 @@ void NetworkDataTaskSoup::restartedCallback(SoupMessage* soupMessage, NetworkDat
 
 void NetworkDataTaskSoup::didRestart()
 {
+#if USE(SUMMIT)
+    // libsoup sends the message again (a 421 on a coalesced HTTP/2
+    // connection): a streamed body cannot be.
+    if (hasPendingStreamBody()) {
+        didFail(ResourceError { errorDomainWebKitInternal, 0, firstRequest().url(), "Fetch upload streams cannot be sent again"_s, ResourceError::Type::Cancellation });
+        return;
+    }
+#endif
     m_networkLoadMetrics = NetworkLoadMetrics::emptyMetrics();
     auto* metrics = soup_message_get_metrics(m_soupMessage.get());
     m_networkLoadMetrics.fetchStart = MonotonicTime::fromRawSeconds(Seconds::fromMicroseconds(soup_message_metrics_get_fetch_start(metrics)).seconds());

@@ -490,7 +490,19 @@ MediaProducerMediaStateFlags MediaStreamTrack::captureState(const RealtimeMediaS
         if (source.isProducingData())
             return MediaProducerMediaState::HasActiveWindowCaptureDevice;
         break;
+#if USE(SUMMIT)
+    // The computer's sound shared with the screen (getDisplayMedia).
     case CaptureDevice::DeviceType::SystemAudio:
+        if (source.muted())
+            return MediaProducerMediaState::HasMutedSystemAudioCaptureDevice;
+        if (source.interrupted())
+            return MediaProducerMediaState::HasInterruptedSystemAudioCaptureDevice;
+        if (source.isProducingData())
+            return MediaProducerMediaState::HasActiveSystemAudioCaptureDevice;
+        break;
+#else
+    case CaptureDevice::DeviceType::SystemAudio:
+#endif
     case CaptureDevice::DeviceType::Speaker:
     case CaptureDevice::DeviceType::Unknown:
         ASSERT_NOT_REACHED();

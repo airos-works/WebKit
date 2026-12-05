@@ -78,6 +78,35 @@ bool ResourceError::isCertificationVerificationError() const
     return domain() == curlErrorDomain() && errorCode() == CURLE_PEER_FAILED_VERIFICATION;
 }
 
+// HTTPS-First (Summit #160): whether a load that WebKit upgraded from http
+// may go back to http. Only failures that say the host has no usable HTTPS:
+// nothing listens (refused, reset, no reply), it took too long (the upgrade's
+// 3 s timeout), the port speaks plain HTTP (the TLS handshake fails), or its
+// certificate is not for this host. FrameLoader asks only for upgraded loads.
+auto ResourceError::errorRecoveryMethod() const -> ErrorRecoveryMethod
+{
+    bool recoverable = false;
+    if (domain() == curlErrorDomain()) {
+        switch (errorCode()) {
+        case CURLE_COULDNT_CONNECT:
+        case CURLE_OPERATION_TIMEDOUT:
+        case CURLE_SSL_CONNECT_ERROR:
+        case CURLE_PEER_FAILED_VERIFICATION:
+        case CURLE_GOT_NOTHING:
+        case CURLE_RECV_ERROR:
+        case CURLE_SEND_ERROR:
+            recoverable = true;
+            break;
+        default:
+            break;
+        }
+    } else if (domain() == errorDomainWebKitNetwork)
+        recoverable = errorCode() == errorCodeHTTPSUpgradeRedirectLoop;
+    if (type() == Type::Timeout)
+        recoverable = true;
+    return recoverable ? ErrorRecoveryMethod::HTTPFallback : ErrorRecoveryMethod::NoRecovery;
+}
+
 void ResourceError::doPlatformIsolatedCopy(const ResourceError&)
 {
 }

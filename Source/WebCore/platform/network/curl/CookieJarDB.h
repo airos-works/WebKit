@@ -24,14 +24,18 @@
 
 #pragma once
 
-#include "Cookie.h"
+#include "CookieChange.h"
 #include "CookieJar.h"
 #include "SQLiteDatabase.h"
 #include "SQLiteStatement.h"
 #include <expected>
+#include <wtf/Function.h>
 #include <wtf/HashMap.h>
 #include <wtf/Noncopyable.h>
+#include <wtf/RunLoop.h>
+#include <wtf/SharedTask.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/WallTime.h>
 #include <wtf/text/StringHash.h>
 
 namespace WebCore {
@@ -56,19 +60,37 @@ public:
     WEBCORE_EXPORT void open();
     bool isEnabled() const;
 
-    void setAcceptPolicy(CookieAcceptPolicy policy) { m_acceptPolicy = policy; }
+    void setAcceptPolicy(CookieAcceptPolicy policy) { m_acceptPolicy = policy; scheduleCookieExpiration(); }
     CookieAcceptPolicy acceptPolicy() const { return m_acceptPolicy; }
 
     WEBCORE_EXPORT HashSet<String> allDomains();
+    WEBCORE_EXPORT Vector<Cookie> domCookiesForHost(const URL&);
     WEBCORE_EXPORT std::optional<Vector<Cookie>> searchCookies(const URL& firstParty, const SameSiteInfo&, const URL& requestUrl, const std::optional<bool>& httpOnly, const std::optional<bool>& secure, const std::optional<bool>& session);
+    // Lookups that are not for a request (cookie APIs, extensions, the
+    // HttpOnly check before a script write) see every cookie, whatever its
+    // SameSite policy.
+    std::optional<Vector<Cookie>> searchCookies(const URL& firstParty, const URL& requestUrl, const std::optional<bool>& httpOnly, const std::optional<bool>& secure, const std::optional<bool>& session)
+    {
+        return searchCookies(firstParty, SameSiteInfo { .isSameSite = true, .isTopSite = true, .isSafeHTTPMethod = true }, requestUrl, httpOnly, secure, session);
+    }
     WEBCORE_EXPORT Vector<Cookie> getAllCookies();
     WEBCORE_EXPORT bool setCookie(const URL& firstParty, const URL&, const String& cookie, Source, std::optional<Seconds> cappedLifetime = std::nullopt);
     WEBCORE_EXPORT bool setCookie(const Cookie&);
+    // Returns the row actually stored, including preserved creation time and
+    // normalized expiry. Successful expiry/deletion returns an empty cookie.
+    WEBCORE_EXPORT bool setCookieWithResult(const Cookie&, std::optional<Cookie>&);
 
+    WEBCORE_EXPORT bool deleteCookie(const Cookie&);
     WEBCORE_EXPORT bool deleteCookie(const String& url, const String& name);
     bool deleteCookies(const String& url);
     WEBCORE_EXPORT bool deleteCookiesForHostname(const String& hostname, IncludeHttpOnlyCookies);
     WEBCORE_EXPORT bool deleteAllCookies();
+    WEBCORE_EXPORT bool deleteCookiesModifiedSince(WallTime);
+    WEBCORE_EXPORT bool deleteExpiredCookies();
+
+    using ChangeHandler = SharedTask<void(Vector<CookieChange>&&)>;
+    // A replacement is delivered as one ordered batch, after the SQL commit.
+    WEBCORE_EXPORT void setCookieChangeHandler(RefPtr<ChangeHandler>&&);
 
     WEBCORE_EXPORT CookieJarDB(const String& databasePath);
     WEBCORE_EXPORT ~CookieJarDB();
@@ -108,7 +130,17 @@ private:
     std::expected<void, DatabaseError> executeSQLStatement(std::unique_ptr<SQLiteStatement>&&);
 
     bool deleteCookieInternal(const String& name, const String& domain, const String& path);
-    bool hasHttpOnlyCookie(const String& name, const String& domain, const String& path);
+    bool readCookie(const Cookie&, std::optional<Cookie>&);
+    bool evictOldestCookies(const Cookie& kept, Vector<CookieChange>&);
+    Vector<Cookie> cookiesMatchingRequest(SQLiteStatement&, const SameSiteInfo&, const String& requestHost, const String& requestPath);
+    bool deleteCookiesMatching(ASCIILiteral selectSQL, ASCIILiteral deleteSQL, Function<bool(SQLiteStatement&)>&&, CookieChangeCause);
+    void notifyCookieChanges(Vector<CookieChange>&&);
+    void scheduleCookieExpiration();
+    void cookieExpirationTimerFired();
+    RefPtr<ChangeHandler> m_cookieChangeHandler;
+    std::unique_ptr<RunLoop::Timer> m_cookieExpirationTimer;
+
+    bool hasHttpOnlyCookie(const Cookie&);
     bool canAcceptCookie(const Cookie&, const URL& firstParty, const URL&, CookieJarDB::Source);
     bool checkCookieAcceptPolicy(const URL& firstParty, const URL&);
     bool hasCookies(const URL&);

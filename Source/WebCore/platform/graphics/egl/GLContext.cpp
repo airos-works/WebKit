@@ -45,6 +45,9 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(GLContext);
 const char* GLContext::errorString(int statusCode)
 {
     static_assert(sizeof(int) >= sizeof(EGLint), "EGLint must not be wider than int");
+#if USE(SUMMIT)
+    static_assert(std::is_same_v<GLNativeWindowType, unsigned long>, "GLContext.h declares GLNativeWindowType as unsigned long for ANGLE's translation units");
+#endif
     switch (statusCode) {
 #define CASE_RETURN_STRING(name) case name: return #name
         // https://www.khronos.org/registry/EGL/sdk/docs/man/html/eglGetError.xhtml
@@ -232,6 +235,14 @@ std::unique_ptr<GLContext> GLContext::createPbufferContext(GLDisplay& display, E
 
 std::unique_ptr<GLContext> GLContext::createOffscreenContext(GLDisplay& display, Target target, EGLContext sharingContext)
 {
+#if USE(SUMMIT)
+    // Pbuffers are the offscreen path Mesa's Haiku EGL platform is qualified
+    // with, so try them first. Surfaceless contexts remain the fallback below.
+    if (auto context = createPbufferContext(display, sharingContext))
+        return context;
+    RELEASE_LOG_INFO(Compositing, "Could not create Pbuffer context: %s. Trying a surfaceless context.", lastErrorString());
+#endif
+
     if (auto context = createSurfacelessContext(display, target, sharingContext))
         return context;
 
@@ -264,6 +275,10 @@ std::unique_ptr<GLContext> GLContext::createOffscreenContext(GLDisplay& display,
 std::unique_ptr<GLContext> GLContext::create(GLDisplay& display, Target target, GLContext* sharingGLContext, GLNativeWindowType window)
 {
     RELEASE_ASSERT(display.eglDisplay() != EGL_NO_DISPLAY);
+#if USE(SUMMIT)
+    if (sharingGLContext && sharingGLContext->resourceState().isLost())
+        return nullptr;
+#endif
 
     if (eglBindAPI(EGL_OPENGL_ES_API) == EGL_FALSE) {
         RELEASE_LOG_INFO(Compositing, "Cannot create EGL context: error binding OpenGL ES API (%s)\n", lastErrorString());
@@ -274,6 +289,10 @@ std::unique_ptr<GLContext> GLContext::create(GLDisplay& display, Target target, 
     auto context = window ? createWindowContext(display, target, window, eglSharingContext) : createOffscreenContext(display, target, eglSharingContext);
     if (!context)
         RELEASE_LOG_INFO(Compositing, "Could not create EGL context.");
+#if USE(SUMMIT)
+    else if (sharingGLContext)
+        context->resourceState().shareWith(sharingGLContext->resourceState());
+#endif
     return context;
 }
 
@@ -298,12 +317,18 @@ static GLContext::Target targetForPlatformDisplay(PlatformDisplay& platformDispl
 
 std::unique_ptr<GLContext> GLContext::create(PlatformDisplay& platformDisplay, GLNativeWindowType window)
 {
-    return GLContext::create(platformDisplay.glDisplay(), targetForPlatformDisplay(platformDisplay), platformDisplay.sharingGLContext(), window);
+    auto sharingContext = platformDisplay.sharingGLContext();
+    if (!sharingContext)
+        return nullptr;
+    return GLContext::create(platformDisplay.glDisplay(), targetForPlatformDisplay(platformDisplay), sharingContext.get(), window);
 }
 
 std::unique_ptr<GLContext> GLContext::createOffscreen(PlatformDisplay& platformDisplay)
 {
-    return GLContext::create(platformDisplay.glDisplay(), targetForPlatformDisplay(platformDisplay), platformDisplay.sharingGLContext());
+    auto sharingContext = platformDisplay.sharingGLContext();
+    if (!sharingContext)
+        return nullptr;
+    return GLContext::create(platformDisplay.glDisplay(), targetForPlatformDisplay(platformDisplay), sharingContext.get());
 }
 
 std::unique_ptr<GLContext> GLContext::createSharing(PlatformDisplay& platformDisplay)
@@ -451,11 +476,24 @@ GLContext::GLContext(GLDisplay& display, EGLContext context, EGLSurface surface,
 
 GLContext::~GLContext()
 {
+#if USE(SUMMIT)
+    m_resourceState->didDestroyContext();
+#endif
     if (auto display = m_display.get()) {
         // Thread-local contexts are destroyed when their thread exits, which can happen _while_ the main thread terminates the display.
         display->runIfNotTerminated([&](EGLDisplay eglDisplay) {
             if (m_context) {
+#if USE(SUMMIT)
+                // Destroying a non-current context must not unbind a sibling
+                // while GLContextWrapper still considers that sibling current.
+                if (eglGetCurrentContext() == m_context) {
+                    eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+                    if (isCurrent())
+                        didUnmakeContextCurrent();
+                }
+#else
                 eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+#endif
                 eglDestroyContext(eglDisplay, m_context);
             }
 
@@ -487,6 +525,27 @@ EGLContext GLContext::createEGLContext(GLDisplay& display, EGLConfig config, EGL
         EGL_CONTEXT_CLIENT_VERSION, 2,
     };
 
+#if USE(SUMMIT) && !PLATFORM(WPE)
+    // Use the GLES EXT attributes, including for the sharing and Skia
+    // contexts. Mesa may terminate a process whose ordinary context loses
+    // the device; loss-reporting contexts let the renderer retire it instead.
+    // Do not retry without these attributes if an advertised implementation
+    // rejects them: that would silently restore the abort-on-reset behavior.
+    // Not on WPE (Android, Linux): GStreamer's GL contexts, which share with
+    // these (video upload and conversion), have the default strategy, and a
+    // context must share with one of the same reset notification strategy:
+    // Adreno and Mesa refuse it (EGL_BAD_MATCH), glupload is left without a
+    // context and offers no caps, and playbin finds no decoder for any video
+    // (an Adreno 730; llvmpipe and nouveau on Linux). WebGL's contexts
+    // (GraphicsContextGLEGL) share with none of these and stay robust.
+    if (isExtensionSupported(eglQueryString(display.eglDisplay(), EGL_EXTENSIONS), "EGL_EXT_create_context_robustness")) {
+        contextAttributes.append(EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT);
+        contextAttributes.append(EGL_LOSE_CONTEXT_ON_RESET_EXT);
+        contextAttributes.append(EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT);
+        contextAttributes.append(EGL_TRUE);
+    }
+#endif
+
 #if !RELEASE_LOG_DISABLED
     if (shouldEnableDebugLogging()) {
         if (display.checkVersion(1, 5)) {
@@ -506,8 +565,20 @@ EGLContext GLContext::createEGLContext(GLDisplay& display, EGLConfig config, EGL
 bool GLContext::makeCurrentImpl()
 {
     ASSERT(m_context);
+#if USE(SUMMIT)
+    if (m_resourceState->isLost())
+        return false;
+    auto display = m_display.get();
+    if (!display || !eglMakeCurrent(display->eglDisplay(), m_surface, m_surface, m_context)) {
+        m_resourceState->markLost();
+        return false;
+    }
+    initializeResetStatusFunction();
+    return !checkForContextLoss();
+#else
     auto display = m_display.get();
     return display ? eglMakeCurrent(display->eglDisplay(), m_surface, m_surface, m_context) : false;
+#endif
 }
 
 bool GLContext::unmakeCurrentImpl()
@@ -523,8 +594,15 @@ unsigned GLContext::glVersion() const
 
 bool GLContext::makeContextCurrent()
 {
+#if USE(SUMMIT)
+    if (m_resourceState->isLost())
+        return false;
+    if (isCurrent() && eglGetCurrentContext() == m_context)
+        return !checkForContextLoss();
+#else
     if (isCurrent())
         return true;
+#endif
 
     // ANGLE doesn't know anything about non-ANGLE contexts, and does
     // nothing in MakeCurrent if what it thinks is current hasn't changed.
@@ -538,8 +616,19 @@ bool GLContext::makeContextCurrent()
     auto display = m_display.get();
     if (display && eglMakeCurrent(display->eglDisplay(), m_surface, m_surface, m_context)) {
         didMakeContextCurrent();
+#if USE(SUMMIT)
+        initializeResetStatusFunction();
+        return !checkForContextLoss();
+#else
         return true;
+#endif
     }
+
+#if USE(SUMMIT)
+    // Retire the group's objects even when only this context failed to bind.
+    // A replacement must use a fresh group; do not consume the EGL error here.
+    m_resourceState->markLost();
+#endif
 
     // If we failed to make the native context current, restore the previous ANGLE one.
     if (isSwitchingFromANGLE)
@@ -572,12 +661,92 @@ GLContext* GLContext::current()
 
 void GLContext::swapBuffers()
 {
+#if USE(SUMMIT)
+    if (m_resourceState->isLost())
+        return;
+#endif
     if (m_surface == EGL_NO_SURFACE)
         return;
 
-    if (auto display = m_display.get())
+    if (auto display = m_display.get()) {
+#if USE(SUMMIT)
+        if (!eglSwapBuffers(display->eglDisplay(), m_surface))
+            m_resourceState->markLost();
+        else
+            checkForContextLoss();
+#else
         eglSwapBuffers(display->eglDisplay(), m_surface);
+#endif
+    }
 }
+
+#if USE(SUMMIT)
+RefPtr<GLContextState> GLContext::currentState()
+{
+    auto* context = current();
+    return context ? RefPtr { context->resourceState() } : nullptr;
+}
+
+void GLContext::initializeResetStatusFunction()
+{
+    if (std::exchange(m_didInitializeResetStatusFunction, true))
+        return;
+    // Resolve while the context is current. Never use libepoxy's lazy GL
+    // resolver after loss, including during destruction of retained resources.
+    using GetStringFunction = const unsigned char* (*)(unsigned);
+    auto getString = reinterpret_cast<GetStringFunction>(eglGetProcAddress("glGetString"));
+    auto* extensions = getString ? reinterpret_cast<const char*>(getString(GL_EXTENSIONS)) : nullptr;
+    if (!extensions) {
+        m_resourceState->markLost();
+        return;
+    }
+    const char* name = isExtensionSupported(extensions, "GL_KHR_robustness") ? "glGetGraphicsResetStatusKHR"
+        : isExtensionSupported(extensions, "GL_EXT_robustness") ? "glGetGraphicsResetStatusEXT" : nullptr;
+    if (!name) {
+        auto* versionString = reinterpret_cast<const char*>(getString(GL_VERSION));
+        if (versionString && versionFromString(versionString) >= 320)
+            name = "glGetGraphicsResetStatus";
+    }
+    if (name)
+        m_resetStatusFunction = reinterpret_cast<ResetStatusFunction>(eglGetProcAddress(name));
+}
+
+bool GLContext::checkForContextLoss()
+{
+    if (m_resourceState->isLost())
+        return true;
+    auto display = m_display.get();
+    if (!display || display->eglDisplay() == EGL_NO_DISPLAY) {
+        m_resourceState->markLost();
+        return true;
+    }
+    if (eglGetCurrentContext() != m_context)
+        return false;
+    if (m_resetStatusFunction) {
+        auto status = m_resetStatusFunction();
+        if (status) {
+            m_resourceState->markLost();
+            WTFLogAlways("Summit GL: retiring a share group after graphics reset 0x%x", status);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool GLContextState::canDeleteResources(bool contextLocal) const
+{
+    if (isLost() || (contextLocal && m_destroyed.load()))
+        return false;
+    auto* current = GLContext::current();
+    if (!current || !sharesObjectsWith(current->resourceState()))
+        return false;
+    if (contextLocal && this != &current->resourceState())
+        return false;
+    if (eglGetCurrentContext() != current->platformContext())
+        return false;
+    return !current->checkForContextLoss();
+}
+#endif
 
 GCGLContext GLContext::platformContext() const
 {

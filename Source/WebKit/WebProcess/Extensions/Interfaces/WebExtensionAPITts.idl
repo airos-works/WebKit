@@ -1,0 +1,27 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.tts, on the browser's speech synthesis (Summit #145, #394).
+// https://developer.chrome.com/docs/extensions/reference/api/tts
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPITts {
+
+    [NeedsFrameIdentifier, NeedsScriptContext, RaisesStringException] void speak(DOMString utterance, [Optional] any options, [Optional, CallbackHandler] function callback);
+    void stop();
+    void pause();
+    void resume();
+    void isSpeaking([Optional, CallbackHandler] function callback);
+    void getVoices([Optional, CallbackHandler] function callback);
+
+    [ImplementedAs=eventTypes] readonly attribute any EventType;
+    [ImplementedAs=voiceGenders] readonly attribute any VoiceGender;
+
+    readonly attribute WebExtensionAPIEvent onVoicesChanged;
+
+};

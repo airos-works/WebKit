@@ -29,6 +29,7 @@
 
 #include "JSWebExtensionAPIWebRequest.h"
 #include "WebExtensionAPIObject.h"
+#include <wtf/JSONValues.h>
 #include "WebExtensionAPIWebRequestEvent.h"
 
 namespace WebKit {
@@ -41,7 +42,12 @@ class WebExtensionAPIWebRequest : public WebExtensionAPIObject, public JSWebExte
 public:
 #if PLATFORM(COCOA)
     NODELETE NSDictionary *resourceType();
-
+#endif
+#if USE(SUMMIT_EXTENSIONS)
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    RefPtr<JSON::Object> enumIgnoredActionType();
+    double constantMaxHandlerBehaviorChangedCallsPer10Minutes() const;
+#endif
     WebExtensionAPIWebRequestEvent& onBeforeRequest() LIFETIME_BOUND;
     WebExtensionAPIWebRequestEvent& onBeforeSendHeaders() LIFETIME_BOUND;
     WebExtensionAPIWebRequestEvent& onSendHeaders() LIFETIME_BOUND;
@@ -51,6 +57,26 @@ public:
     WebExtensionAPIWebRequestEvent& onResponseStarted() LIFETIME_BOUND;
     WebExtensionAPIWebRequestEvent& onCompleted() LIFETIME_BOUND;
     WebExtensionAPIWebRequestEvent& onErrorOccurred() LIFETIME_BOUND;
+    RefPtr<JSON::Object> onBeforeRequestOptions();
+    RefPtr<JSON::Object> onBeforeSendHeadersOptions();
+    RefPtr<JSON::Object> onSendHeadersOptions();
+    RefPtr<JSON::Object> onHeadersReceivedOptions();
+    RefPtr<JSON::Object> onAuthRequiredOptions();
+    RefPtr<JSON::Object> onResponseStartedOptions();
+    RefPtr<JSON::Object> onBeforeRedirectOptions();
+    RefPtr<JSON::Object> onCompletedOptions();
+    RefPtr<JSON::Object> onErrorOccurredOptions();
+    RefPtr<JSON::Object> resourceTypes();
+
+#if USE(SUMMIT_EXTENSIONS)
+    // Listeners are consulted for every request, so there is no cached decision to discard.
+    void handlerBehaviorChanged(Ref<WebExtensionCallbackHandler>&& callback) { callback->call(); }
+    // Firefox's StreamFilter and security info (WebExtensionAPIWebRequestStreamFilterHaiku.cpp, #383).
+    JSValueRef filterResponseData(WebCore::FrameIdentifier, JSContextRef, const String& requestId, String& outExceptionString);
+    void getSecurityInfo(const String& requestId, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+    // From the network process (NetworkProcessConnection::streamFilterEventHaiku).
+    static void dispatchStreamFilterEventHaiku(uint64_t filterIdentifier, uint8_t event, std::span<const uint8_t>, const String& error);
+#endif
 
 private:
     const RefPtr<WebExtensionAPIWebRequestEvent> m_onBeforeRequestEvent;
@@ -63,7 +89,6 @@ private:
     const RefPtr<WebExtensionAPIWebRequestEvent> m_onCompletedEvent;
     const RefPtr<WebExtensionAPIWebRequestEvent> m_onErrorOccurredEvent;
 
-#endif
 };
 
 } // namespace WebKit

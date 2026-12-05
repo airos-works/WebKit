@@ -248,6 +248,10 @@ public:
     const MemoryCompactRobinHoodHashMap<String, Vector<AudioParamDescriptor>>& parameterDescriptorMap() const LIFETIME_BOUND { return m_parameterDescriptorMap; }
 
     OptionSet<NoiseInjectionPolicy> noiseInjectionPolicies() const { return m_noiseInjectionPolicies; }
+#if USE(SUMMIT)
+    // Fingerprinting protection's salt for the document (Summit #322).
+    std::optional<uint64_t> noiseInjectionSalt() const { return m_noiseInjectionSalt; }
+#endif
 
 protected:
     explicit BaseAudioContext(Document&);
@@ -397,6 +401,9 @@ private:
     bool m_automaticPullNodesNeedUpdating { false };
     bool m_hasFinishedAudioSourceNodes { false };
     OptionSet<NoiseInjectionPolicy> m_noiseInjectionPolicies;
+#if USE(SUMMIT)
+    std::optional<uint64_t> m_noiseInjectionSalt;
+#endif
 };
 
 } // WebCore

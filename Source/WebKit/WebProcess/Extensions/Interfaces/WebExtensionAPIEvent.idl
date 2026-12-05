@@ -25,11 +25,21 @@
 
 [
     Conditional=WK_WEB_EXTENSIONS,
-    UseCPPAPI
+    UseCPPAPI,
 ] interface WebExtensionAPIEvent {
 
-    [NeedsFrameIdentifier] void addListener([CallbackHandler] function listener);
-    [NeedsFrameIdentifier] void removeListener([CallbackHandler] function listener);
-    boolean hasListener([CallbackHandler] function listener);
+    // Chrome ignores a listener that is not a function (EventEmitter::AddListener);
+    // Vue.js devtools adds null to a port's onMessage before its handler exists.
+    // Firefox's tabs.onUpdated takes a filter ({urls, properties, tabId, windowId}) as a second argument.
+    [NeedsFrameIdentifier, NeedsScriptContext, ImplementedAs=addListenerFromScript] void addListener([ValuesAllowed] any listener, [Optional, ValuesAllowed] any filter);
+    [NeedsFrameIdentifier, NeedsScriptContext, ImplementedAs=removeListenerFromScript] void removeListener([ValuesAllowed] any listener);
+    [NeedsScriptContext, ImplementedAs=hasListenerFromScript] boolean hasListener([ValuesAllowed] any listener);
+
+    // Chrome's and Firefox's Event: hasListeners(), and the rules methods of
+    // declarative events, which no event here has (they throw, as in Chrome).
+    [Platform=SUMMIT] boolean hasListeners();
+    [Platform=SUMMIT, RaisesStringException] void addRules([Optional, ValuesAllowed] any rules, [Optional, ValuesAllowed] any callback);
+    [Platform=SUMMIT, RaisesStringException] void getRules([Optional, ValuesAllowed] any ruleIdentifiers, [Optional, ValuesAllowed] any callback);
+    [Platform=SUMMIT, RaisesStringException] void removeRules([Optional, ValuesAllowed] any ruleIdentifiers, [Optional, ValuesAllowed] any callback);
 
 };

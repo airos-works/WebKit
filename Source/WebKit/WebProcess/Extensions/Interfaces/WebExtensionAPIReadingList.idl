@@ -1,0 +1,24 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.readingList (Summit #394), on the browser's Reading List.
+// https://developer.chrome.com/docs/extensions/reference/api/readingList
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIReadingList {
+
+    [RaisesStringException] void addEntry([JSONValue] any entry, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeEntry([JSONValue] any info, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void updateEntry([JSONValue] any info, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void query([JSONValue] any info, [Optional, CallbackHandler] function callback);
+
+    readonly attribute WebExtensionAPIEvent onEntryAdded;
+    readonly attribute WebExtensionAPIEvent onEntryRemoved;
+    readonly attribute WebExtensionAPIEvent onEntryUpdated;
+
+};

@@ -26,6 +26,7 @@
 #pragma once
 
 #include "GLDisplay.h"
+#include <memory>
 #include <wtf/Noncopyable.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/TypeCasts.h>
@@ -72,6 +73,9 @@ public:
 #if PLATFORM(WIN)
         Windows,
 #endif
+#if USE(SUMMIT)
+        Haiku,
+#endif
 #if USE(WPE_RENDERER)
         WPE,
 #endif
@@ -89,7 +93,7 @@ public:
 
     virtual Type type() const = 0;
 
-    WEBCORE_EXPORT GLContext* sharingGLContext();
+    WEBCORE_EXPORT std::shared_ptr<GLContext> sharingGLContext();
     void clearGLContexts();
     EGLDisplay eglDisplay() const;
     GLDisplay& glDisplay() const { return m_eglDisplay.get(); }
@@ -107,8 +111,8 @@ public:
 #endif
 
 #if ENABLE(WEBGL)
-    EGLDisplay angleEGLDisplay() const;
-    EGLContext angleSharingGLContext();
+    WEBCORE_EXPORT EGLDisplay angleEGLDisplay() const;
+    EGLContext angleSharingGLContext(const std::shared_ptr<GLContext>&);
 #endif
 
 #if ENABLE(VIDEO) && USE(GSTREAMER_GL)
@@ -131,7 +135,8 @@ protected:
     explicit PlatformDisplay(Ref<GLDisplay>&&);
 
     const Ref<GLDisplay> m_eglDisplay;
-    std::unique_ptr<GLContext> m_sharingGLContext;
+    Lock m_sharingGLContextLock;
+    std::shared_ptr<GLContext> m_sharingGLContext WTF_GUARDED_BY_LOCK(m_sharingGLContextLock);
 
 #if ENABLE(WEBGL) && !PLATFORM(WIN)
     std::optional<int> m_anglePlatform;

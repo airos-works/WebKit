@@ -30,6 +30,7 @@
 #include "JSWebExtensionAPITabs.h"
 #include "WebExtensionAPIEvent.h"
 #include "WebExtensionAPIObject.h"
+#include <wtf/JSONValues.h>
 #include "WebExtensionFrameIdentifier.h"
 #include "WebExtensionTab.h"
 #include "WebPageProxyIdentifier.h"
@@ -42,24 +43,109 @@ OBJC_CLASS NSString;
 namespace WebKit {
 
 class WebExtensionAPIPort;
+struct WebExtensionMessage;
 struct WebExtensionMessageTargetParameters;
 struct WebExtensionScriptInjectionParameters;
 struct WebExtensionTabParameters;
 struct WebExtensionTabQueryParameters;
 
+#if USE(SUMMIT_EXTENSIONS)
+// tabs and find methods beyond the upstream messages ("tabs.METHOD",
+// "find.METHOD"), answered with JSON (WebExtensionTabsExtraHaiku.cpp).
+void sendTabsExtraMessageHaiku(WebExtensionContextIdentifier, const String& method, Ref<JSON::Object>&& arguments, Ref<WebExtensionCallbackHandler>&&);
+#endif
+
 class WebExtensionAPITabs : public WebExtensionAPIObject, public JSWebExtensionWrappable {
     WEB_EXTENSION_DECLARE_JS_WRAPPER_CLASS(WebExtensionAPITabs, tabs, tabs);
 
 public:
-#if PLATFORM(COCOA)
+#if USE(SUMMIT_EXTENSIONS)
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    RefPtr<JSON::Object> enumTabStatus();
+    RefPtr<JSON::Object> enumMutedInfoReason();
+    RefPtr<JSON::Object> enumZoomSettingsMode();
+    RefPtr<JSON::Object> enumZoomSettingsScope();
+    RefPtr<JSON::Object> enumWindowType();
+    double constantTabIndexNone() const;
+    double constantSplitViewIdNone() const;
+    double constantMaxCaptureVisibleTabCallsPerSecond() const;
+#endif
+    void getCurrent(WebPageProxyIdentifier, Ref<WebExtensionCallbackHandler>&&);
+    double tabIdentifierNone() const { return -1; }
+
+    WebExtensionAPIEvent& onActivated() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onAttached() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onCreated() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onDetached() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onHighlighted() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onMoved() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onRemoved() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onReplaced() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onUpdated() LIFETIME_BOUND;
+#if USE(SUMMIT_EXTENSIONS)
+    WebExtensionAPIEvent& onZoomChange() LIFETIME_BOUND;
+#endif
+
+    void query(WebPageProxyIdentifier page, RefPtr<JSON::Value> info, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void get(double tabID, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void sendMessage(WebFrame&, JSContextRef, double tabID, JSValueRef message, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void executeScript(WebPageProxyIdentifier page, double tabID, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
     bool isPropertyAllowed(const ASCIILiteral& propertyName, WebPage*);
+    void createTab(WebPageProxyIdentifier page, RefPtr<JSON::Value> properties, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void update(WebPageProxyIdentifier page, double tabID, RefPtr<JSON::Value> properties, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    // A tab identifier or an array of them: not a dictionary, so the binding passes the value through.
+    void remove(JSContextRef, JSValueRef tabIDs, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void reload(WebPageProxyIdentifier page, double tabID, RefPtr<JSON::Value> properties, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void goBack(WebPageProxyIdentifier page, double tabID, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void goForward(WebPageProxyIdentifier page, double tabID, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    RefPtr<WebExtensionAPIPort> connect(WebFrame& frame, JSContextRef context, double tabID, RefPtr<JSON::Value> options, String& exception);
+    void insertCSS(WebPageProxyIdentifier page, double tabID, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void removeCSS(WebPageProxyIdentifier page, double tabID, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void captureVisibleTab(WebPageProxyIdentifier page, double windowID, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void move(JSContextRef, JSValueRef tabIDs, RefPtr<JSON::Value> properties, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+#if USE(SUMMIT_EXTENSIONS)
+    void getSelected(WebPageProxyIdentifier page, double windowID, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void duplicate(double tabID, RefPtr<JSON::Value> properties, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void getZoom(WebPageProxyIdentifier page, double tabID, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void setZoom(WebPageProxyIdentifier page, double tabID, double zoomFactor, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void detectLanguage(WebPageProxyIdentifier page, double tabID, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void getZoomSettings(double tabID, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void setZoomSettings(double tabID, RefPtr<JSON::Value> zoomSettings, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void discard(double tabID, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void toggleReaderMode(WebPageProxyIdentifier page, double tabID, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void group(RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void ungroup(JSContextRef, JSValueRef tabIds, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void hide(JSContextRef, JSValueRef tabIds, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void show(JSContextRef, JSValueRef tabIds, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void moveInSuccession(JSContextRef, JSValueRef tabIds, JSValueRef tabId, JSValueRef options, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void warmup(double tabID, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void captureTab(double tabID, RefPtr<JSON::Value> options, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void print(Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void printPreview(Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void saveAsPDF(RefPtr<JSON::Value> pageSettings, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void highlight(WebPageProxyIdentifier, RefPtr<JSON::Value> highlightInfo, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void createSplit(JSContextRef, JSValueRef tabIds, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void unsplit(double splitViewId, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void getAllInWindow(WebPageProxyIdentifier, double windowID, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    void sendRequest(WebFrame&, double tabID, const String& request, Ref<WebExtensionCallbackHandler>&&, String& exception);
+    WebExtensionAPIEvent& onActiveChanged() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onSelectionChanged() LIFETIME_BOUND;
+    WebExtensionAPIEvent& onHighlightChanged() LIFETIME_BOUND;
+#endif
+#if PLATFORM(COCOA)
+    void getSelected(WebPageProxyIdentifier page, double windowID, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void duplicate(double tabID, RefPtr<JSON::Value> properties, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void getZoom(WebPageProxyIdentifier page, double tabID, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void setZoom(WebPageProxyIdentifier page, double tabID, double zoomFactor, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void detectLanguage(WebPageProxyIdentifier page, double tabID, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+    void toggleReaderMode(WebPageProxyIdentifier page, double tabID, Ref<WebExtensionCallbackHandler>&& callback, String& exception);
+
 
     void createTab(WebPageProxyIdentifier, NSDictionary *properties, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
 
     void query(WebPageProxyIdentifier, NSDictionary *info, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
 
     void get(double tabID, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
-    void getCurrent(WebPageProxyIdentifier, Ref<WebExtensionCallbackHandler>&&);
     void getSelected(WebPageProxyIdentifier, double windowID, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
 
     void duplicate(double tabID, NSDictionary *properties, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
@@ -85,20 +171,8 @@ public:
     void insertCSS(WebPageProxyIdentifier, double tabID, NSDictionary *options, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
     void removeCSS(WebPageProxyIdentifier, double tabID, NSDictionary *options, Ref<WebExtensionCallbackHandler>&&, NSString **outExceptionString);
 
-    double tabIdentifierNone() const { return -1; }
-
     NODELETE NSDictionary *tabStatus();
     NODELETE NSDictionary *windowType();
-
-    WebExtensionAPIEvent& onActivated() LIFETIME_BOUND;
-    WebExtensionAPIEvent& onAttached() LIFETIME_BOUND;
-    WebExtensionAPIEvent& onCreated() LIFETIME_BOUND;
-    WebExtensionAPIEvent& onDetached() LIFETIME_BOUND;
-    WebExtensionAPIEvent& onHighlighted() LIFETIME_BOUND;
-    WebExtensionAPIEvent& onMoved() LIFETIME_BOUND;
-    WebExtensionAPIEvent& onRemoved() LIFETIME_BOUND;
-    WebExtensionAPIEvent& onReplaced() LIFETIME_BOUND;
-    WebExtensionAPIEvent& onUpdated() LIFETIME_BOUND;
 
 private:
     bool parseTabCreateOptions(NSDictionary *, WebExtensionTabParameters&, NSString *sourceKey, NSString **outExceptionString);
@@ -110,15 +184,27 @@ private:
     static bool parseConnectOptions(NSDictionary *, std::optional<String>& name, WebExtensionMessageTargetParameters&, bool& usesStructuredClone, NSString *sourceKey, NSString **outExceptionString);
     static bool parseScriptOptions(NSDictionary *, WebExtensionScriptInjectionParameters&, NSString **outExceptionString);
 
-    const RefPtr<WebExtensionAPIEvent> m_onActivated;
-    const RefPtr<WebExtensionAPIEvent> m_onAttached;
-    const RefPtr<WebExtensionAPIEvent> m_onCreated;
-    const RefPtr<WebExtensionAPIEvent> m_onDetached;
-    const RefPtr<WebExtensionAPIEvent> m_onHighlighted;
-    const RefPtr<WebExtensionAPIEvent> m_onMoved;
-    const RefPtr<WebExtensionAPIEvent> m_onRemoved;
-    const RefPtr<WebExtensionAPIEvent> m_onReplaced;
-    const RefPtr<WebExtensionAPIEvent> m_onUpdated;
+
+#endif
+private:
+#if USE(SUMMIT_EXTENSIONS)
+    void sendMessageHaiku(WebFrame&, WebExtensionTabIdentifier, WebExtensionMessage&&, const WebExtensionMessageTargetParameters&, bool usesStructuredClone, Ref<WebExtensionCallbackHandler>&&, String& exception);
+#endif
+
+    RefPtr<WebExtensionAPIEvent> m_onActivated;
+    RefPtr<WebExtensionAPIEvent> m_onAttached;
+    RefPtr<WebExtensionAPIEvent> m_onCreated;
+    RefPtr<WebExtensionAPIEvent> m_onDetached;
+    RefPtr<WebExtensionAPIEvent> m_onHighlighted;
+    RefPtr<WebExtensionAPIEvent> m_onMoved;
+    RefPtr<WebExtensionAPIEvent> m_onRemoved;
+    RefPtr<WebExtensionAPIEvent> m_onReplaced;
+    RefPtr<WebExtensionAPIEvent> m_onUpdated;
+#if USE(SUMMIT_EXTENSIONS)
+    RefPtr<WebExtensionAPIEvent> m_onZoomChange;
+    RefPtr<WebExtensionAPIEvent> m_onActiveChanged;
+    RefPtr<WebExtensionAPIEvent> m_onSelectionChanged;
+    RefPtr<WebExtensionAPIEvent> m_onHighlightChanged;
 #endif
 };
 

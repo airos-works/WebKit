@@ -111,6 +111,10 @@ public:
     const WebExtension::MatchPatternSet& documentPatterns() const LIFETIME_BOUND { return m_documentPatterns; }
     const WebExtension::MatchPatternSet& targetPatterns() const LIFETIME_BOUND { return m_targetPatterns; }
     OptionSet<WebExtensionMenuItemContextType> contexts() const { return m_contexts; }
+#if USE(SUMMIT_EXTENSIONS)
+    // Firefox's viewTypes ("tab", "popup", "sidebar"); empty for all.
+    const Vector<String>& viewTypes() const LIFETIME_BOUND { return m_viewTypes; }
+#endif
 
     WebExtensionMenuItem* parentMenuItem() const { return m_parentMenuItem.get(); }
     const MenuItemVector& submenuItems() const LIFETIME_BOUND { return m_submenuItems; }
@@ -152,6 +156,9 @@ private:
     WebExtension::MatchPatternSet m_documentPatterns;
     WebExtension::MatchPatternSet m_targetPatterns;
     OptionSet<WebExtensionMenuItemContextType> m_contexts;
+#if USE(SUMMIT_EXTENSIONS)
+    Vector<String> m_viewTypes;
+#endif
 
     WeakPtr<WebExtensionMenuItem> m_parentMenuItem;
     MenuItemVector m_submenuItems;

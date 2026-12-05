@@ -2489,6 +2489,15 @@ void Session::elementSendKeys(const String& elementID, const String& text, Funct
                     "function focus(element) {"
                     "    let doc = element.ownerDocument || element;"
                     "    let prevActiveElement = doc.activeElement;"
+#if PLATFORM(HAIKU) || USE(SUMMIT)
+                    // Keys sent to the body go to the element that has focus,
+                    // as in Safari: test_driver.send_keys(document.body, Tab)
+                    // tabs on from the focused button (Summit #187). Keys sent
+                    // to the root element still blur it first (dialog
+                    // close-request tests rely on that).
+                    "    if (element === doc.body && prevActiveElement && prevActiveElement !== doc.body)"
+                    "        return;"
+#endif
                     "    let elementRootNode = element.getRootNode();"
                     "    if (elementRootNode.activeElement !== element && prevActiveElement)"
                     "        prevActiveElement.blur();"
@@ -2870,6 +2879,26 @@ static Ref<JSON::Object> serializeCookie(const Session::Cookie& cookie)
     return cookieObject;
 }
 
+void Session::setStorageAccessPermission(const String& state, Function<void(CommandResult&&)>&& completionHandler)
+{
+    if (!m_currentBrowsingContext) {
+        completionHandler(CommandResult::fail(CommandResult::ErrorCode::NoSuchWindow));
+        return;
+    }
+
+    auto parameters = JSON::Object::create();
+    parameters->setString("browsingContextHandle"_s, uncheckedTopLevelBrowsingContext());
+    parameters->setString("frameHandle"_s, m_currentBrowsingContext.value());
+    parameters->setString("state"_s, state);
+    m_host->sendCommandToBackend("setStorageAccessPermissionState"_s, WTF::move(parameters), [protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)](SessionHost::CommandResponse&& response) {
+        if (response.isError) {
+            completionHandler(CommandResult::fail(WTF::move(response.responseObject)));
+            return;
+        }
+        completionHandler(CommandResult::success());
+    });
+}
+
 void Session::getAllCookies(Function<void(CommandResult&&)>&& completionHandler)
 {
     if (!m_currentBrowsingContext) {
@@ -3105,11 +3134,16 @@ void Session::performActions(Vector<Vector<Action>>&& actionsByTick, Function<vo
                 case Action::Type::Pointer: {
                     switch (action.subtype) {
                     case Action::Subtype::PointerUp:
-                        currentState.pressedButton = std::nullopt;
+                        if (!currentState.pressedButtons.removeFirst(action.button.value()))
+                            break;
+                        currentState.interactionButton = action.button;
                         currentState.mouseInteraction = MouseInteraction::Up;
                         break;
                     case Action::Subtype::PointerDown:
-                        currentState.pressedButton = action.button.value();
+                        if (currentState.pressedButtons.contains(action.button.value()))
+                            break;
+                        currentState.pressedButtons.append(action.button.value());
+                        currentState.interactionButton = action.button;
                         currentState.mouseInteraction = MouseInteraction::Down;
                         break;
                     case Action::Subtype::PointerMove: {
@@ -3122,6 +3156,7 @@ void Session::performActions(Vector<Vector<Action>>&& actionsByTick, Function<vo
                         state->setObject("location"_s, WTF::move(location));
                         if (action.origin->type == PointerOrigin::Type::Element)
                             state->setString("nodeHandle"_s, action.origin->elementID.value());
+                        currentState.interactionButton = currentState.pressedButtons.isEmpty() ? std::nullopt : std::optional { currentState.pressedButtons.last() };
                         currentState.mouseInteraction = MouseInteraction::Move;
                         [[fallthrough]];
                     }
@@ -3130,15 +3165,16 @@ void Session::performActions(Vector<Vector<Action>>&& actionsByTick, Function<vo
                             state->setDouble("duration"_s, action.duration.value());
                         break;
                     case Action::Subtype::PointerCancel:
-                        currentState.pressedButton = std::nullopt;
+                        currentState.pressedButtons.clear();
+                        currentState.interactionButton.reset();
                         break;
                     case Action::Subtype::KeyUp:
                     case Action::Subtype::KeyDown:
                     case Action::Subtype::Scroll:
                         ASSERT_NOT_REACHED();
                     }
-                    if (currentState.pressedButton)
-                        state->setString("pressedButton"_s, mouseButtonForAutomation(currentState.pressedButton.value()));
+                    if (currentState.interactionButton)
+                        state->setString("pressedButton"_s, mouseButtonForAutomation(currentState.interactionButton.value()));
                     if (currentState.mouseInteraction)
                         state->setString("mouseInteraction"_s, mouseInteractionForAutomation(currentState.mouseInteraction.value()));
                     break;

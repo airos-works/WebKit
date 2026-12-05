@@ -412,6 +412,45 @@ bool FlexFormattingUtils::needToStretchFlexItemLogicalHeight(const FlexLayoutIte
     return alignmentForFlexItem(flexItem) == ItemPosition::Stretch && flexItem->style().logicalHeight().isAuto();
 }
 
+static std::optional<LayoutUnit> definiteBorderBoxLogicalHeightFromParentFlexLayout(const RenderFlexibleBox& flexBox)
+{
+    if (!flexBox.isFlexItem() || !flexBox.overridingBorderBoxLogicalHeight())
+        return std::nullopt;
+
+    CheckedRef parentFlexBox = downcast<RenderFlexibleBox>(*flexBox.parent());
+    return parentFlexBox->usedFlexItemOverridingLogicalHeightForPercentageResolution(flexBox);
+}
+
+LayoutUnit FlexFormattingUtils::definiteRowContentCrossSize(const RenderFlexibleBox& flexBox)
+{
+    // Keep this in sync with hasDefiniteCrossSizeForFlexItem().
+    auto isHorizontal = isHorizontalFlow(flexBox);
+    auto size = isHorizontal ? flexBox.style().height() : flexBox.style().width();
+    auto innerCrossSize = LayoutUnit { };
+    if (auto height = definiteBorderBoxLogicalHeightFromParentFlexLayout(flexBox))
+        innerCrossSize = flexBox.contentBoxLogicalHeight(*height);
+    else if (auto fixedSize = size.tryFixed())
+        innerCrossSize = flexBox.adjustContentBoxLogicalHeightForBoxSizing(size, LayoutUnit { fixedSize->resolveZoom(flexBox.style().usedZoomForLength()) }, flexBox.containingBlockLogicalWidthForBoxSizing(size));
+    else if (size.isPercent())
+        innerCrossSize = flexBox.availableLogicalHeightForPercentageComputation().value_or(0_lu);
+    else if (canResolveFullyConstrainedLogicalHeight(flexBox) || hasDefiniteLogicalWidthForAspectRatioCrossSize(flexBox))
+        innerCrossSize = std::max(0_lu, flexBox.computeLogicalHeight(flexBox.logicalHeight(), 0_lu).extent - flexBox.borderAndPaddingLogicalHeight() - flexBox.scrollbarLogicalHeight());
+    else {
+        ASSERT_NOT_REACHED();
+        return 0_lu;
+    }
+
+    auto maximumSize = isHorizontal ? flexBox.style().maxHeight() : flexBox.style().maxWidth();
+    if (auto fixedMaximumSize = maximumSize.tryFixed())
+        innerCrossSize = std::min(innerCrossSize, flexBox.adjustContentBoxLogicalHeightForBoxSizing(maximumSize, LayoutUnit { fixedMaximumSize->resolveZoom(flexBox.style().usedZoomForLength()) }, flexBox.containingBlockLogicalWidthForBoxSizing(maximumSize)));
+
+    auto minimumSize = isHorizontal ? flexBox.style().minHeight() : flexBox.style().minWidth();
+    if (auto fixedMinimumSize = minimumSize.tryFixed())
+        innerCrossSize = std::max(innerCrossSize, flexBox.adjustContentBoxLogicalHeightForBoxSizing(minimumSize, LayoutUnit { fixedMinimumSize->resolveZoom(flexBox.style().usedZoomForLength()) }, flexBox.containingBlockLogicalWidthForBoxSizing(minimumSize)));
+
+    return innerCrossSize;
+}
+
 LayoutUnit FlexFormattingUtils::innerCrossSizeForFlexItem(const RenderBox& flexItem)
 {
     return innerCrossSizeForFlexItem(flexItem, crossAxisMarginExtentForFlexItem(flexItem));
@@ -423,33 +462,7 @@ LayoutUnit FlexFormattingUtils::innerCrossSizeForFlexItem(const RenderBox& flexI
     if (isColumnFlow(flexBox))
         return flexBox->contentBoxLogicalWidth();
 
-    // Keep this sync'ed with hasDefiniteCrossSizeForFlexItem().
-    auto flexContainerInnerCrossSize = [&] {
-        auto isHorizontal = isHorizontalFlow(flexBox);
-        auto size = isHorizontal ? flexBox->style().height() : flexBox->style().width();
-        auto innerCrossSize = LayoutUnit { };
-        if (auto fixedSize = size.tryFixed())
-            innerCrossSize = flexBox->adjustContentBoxLogicalHeightForBoxSizing(size, LayoutUnit { fixedSize->resolveZoom(flexBox->style().usedZoomForLength()) }, flexBox->containingBlockLogicalWidthForBoxSizing(size));
-        else if (size.isPercent())
-            innerCrossSize = flexBox->availableLogicalHeightForPercentageComputation().value_or(0_lu);
-        else if (canResolveFullyConstrainedLogicalHeight(flexBox) || hasDefiniteLogicalWidthForAspectRatioCrossSize(flexBox))
-            innerCrossSize = std::max(0_lu, flexBox->computeLogicalHeight(flexBox->logicalHeight(), 0_lu).extent - flexBox->borderAndPaddingLogicalHeight() - flexBox->scrollbarLogicalHeight());
-        else {
-            ASSERT_NOT_REACHED();
-            return 0_lu;
-        }
-
-        auto maximumSize = isHorizontal ? flexBox->style().maxHeight() : flexBox->style().maxWidth();
-        if (auto fixedMaximumSize = maximumSize.tryFixed())
-            innerCrossSize = std::min(innerCrossSize, flexBox->adjustContentBoxLogicalHeightForBoxSizing(maximumSize, LayoutUnit { fixedMaximumSize->resolveZoom(flexBox->style().usedZoomForLength()) }, flexBox->containingBlockLogicalWidthForBoxSizing(maximumSize)));
-
-        auto minimumSize = isHorizontal ? flexBox->style().minHeight() : flexBox->style().minWidth();
-        if (auto fixedMinimumSize = minimumSize.tryFixed())
-            innerCrossSize = std::max(innerCrossSize, flexBox->adjustContentBoxLogicalHeightForBoxSizing(minimumSize, LayoutUnit { fixedMinimumSize->resolveZoom(flexBox->style().usedZoomForLength()) }, flexBox->containingBlockLogicalWidthForBoxSizing(minimumSize)));
-
-        return innerCrossSize;
-    };
-    return std::max(0_lu, flexContainerInnerCrossSize() - crossAxisMarginExtent);
+    return std::max(0_lu, definiteRowContentCrossSize(flexBox) - crossAxisMarginExtent);
 }
 
 LayoutUnit FlexFormattingUtils::columnInnerMainSize(LayoutUnit hypotheticalMainSize) const
@@ -669,7 +682,7 @@ bool FlexFormattingUtils::hasDefiniteCrossSizeForFlexItem(const RenderBox& flexI
             return true;
         // This must be kept in sync with computeMainSizeFromAspectRatioUsing().
         auto& crossSize = isHorizontalFlow(flexBox) ? flexBox->style().height() : flexBox->style().width();
-        if (crossSize.isFixed())
+        if (definiteBorderBoxLogicalHeightFromParentFlexLayout(flexBox) || crossSize.isFixed())
             return true;
         if (crossSize.isPercent() && flexBox->availableLogicalHeightForPercentageComputation())
             return true;

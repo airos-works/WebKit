@@ -30,14 +30,37 @@
 
 #include "RemoteInspectorSocketEndpoint.h"
 #include <wtf/JSONValues.h>
+#include <wtf/HashSet.h>
+#include <wtf/Lock.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/RunLoop.h>
 
 namespace Inspector {
 
+// Received events reach the client on the main run loop, after the socket
+// thread queued them. A client destroyed in between (WebDriver's SessionHost
+// when its session is deleted while the browser still talks) must not get
+// them: the clients that may still receive events are kept here.
+static Lock liveClientsLock;
+static HashSet<const RemoteInspectorConnectionClient*>& liveClients() WTF_REQUIRES_LOCK(liveClientsLock)
+{
+    static NeverDestroyed<HashSet<const RemoteInspectorConnectionClient*>> clients;
+    return clients;
+}
+
+static bool isLiveClient(const RemoteInspectorConnectionClient* client)
+{
+    Locker locker { liveClientsLock };
+    return liveClients().contains(client);
+}
+
 RemoteInspectorConnectionClient::~RemoteInspectorConnectionClient()
 {
+    // No more data reaches this client after invalidateClient().
     auto& endpoint = Inspector::RemoteInspectorSocketEndpoint::singleton();
     endpoint.invalidateClient(*this);
+    Locker locker { liveClientsLock };
+    liveClients().remove(this);
 }
 
 std::optional<ConnectionID> RemoteInspectorConnectionClient::connectInet(UTF8CStringView serverAddr, uint16_t serverPort)
@@ -66,11 +89,17 @@ void RemoteInspectorConnectionClient::didReceive(RemoteInspectorSocketEndpoint&,
 {
     ASSERT(!isMainThread());
 
+    {
+        Locker locker { liveClientsLock };
+        liveClients().add(this);
+    }
     Locker locker { m_parsersLock };
     auto result = m_parsers.ensure(clientID, [this, clientID] {
         return MessageParser([this, clientID](Vector<uint8_t>&& data) {
             if (auto event = RemoteInspectorConnectionClient::extractEvent(clientID, WTF::move(data))) {
                 RunLoop::mainSingleton().dispatch([this, event = WTF::move(*event)] {
+                    if (!isLiveClient(this))
+                        return;
                     const auto& methodName = event.methodName;
                     auto& methods = dispatchMap();
                     if (methods.contains(methodName)) {

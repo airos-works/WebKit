@@ -1,0 +1,6 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+[Conditional=WEBUSB, Exposed=Window, SecureContext]
+interface USBIsochronousOutTransferResult {
+    constructor(sequence<USBIsochronousOutTransferPacket> packets);
+    readonly attribute FrozenArray<USBIsochronousOutTransferPacket> packets;
+  };

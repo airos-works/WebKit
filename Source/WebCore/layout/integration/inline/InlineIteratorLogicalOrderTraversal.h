@@ -39,7 +39,7 @@ struct TextLogicalOrderCacheData {
 };
 using TextLogicalOrderCache = std::unique_ptr<TextLogicalOrderCacheData>;
 
-std::pair<TextBoxIterator, TextLogicalOrderCache> firstTextBoxInLogicalOrderFor(const RenderText&);
+std::pair<TextBoxIterator, TextLogicalOrderCache> firstTextBoxInLogicalOrderFor(const RenderText&, unsigned startOffset = 0);
 TextBoxIterator nextTextBoxInLogicalOrder(const TextBoxIterator&, TextLogicalOrderCache&);
 
 struct LineLogicalOrderCacheData {

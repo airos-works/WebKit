@@ -65,6 +65,7 @@ enum class ViewTransitionPhase : uint8_t {
     CapturingOldState, // Not part of the spec.
     UpdateCallbackCalled,
     Animating,
+    PendingDone,
     Done
 };
 
@@ -276,7 +277,8 @@ private:
     PromiseAndWrapper m_ready;
     PromiseAndWrapper m_updateCallbackDone;
     PromiseAndWrapper m_finished;
-    EventLoopTimerHandle m_updateCallbackTimeout;
+    // The callback timeout and the deferred finish run in disjoint phases.
+    EventLoopTimerHandle m_phaseTimer;
 
     // Set on the old document's transition while a cross-document navigation waits for it to capture.
     OutboundPostCaptureSteps m_outboundPostCaptureSteps;

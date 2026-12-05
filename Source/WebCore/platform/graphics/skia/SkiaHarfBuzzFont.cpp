@@ -30,9 +30,13 @@
 #include "FontCache.h"
 #include "FontCascadeInlines.h"
 #include "FontPlatformData.h"
+#include "LayoutUnit.h"
 #include "NotImplemented.h"
 #include "SkiaHarfBuzzFontCache.h"
 #include <wtf/unicode/CharacterNames.h>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
 
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 #include <skia/core/SkStream.h>
@@ -128,6 +132,12 @@ SkiaHarfBuzzFont::SkiaHarfBuzzFont(SkTypeface& typeface)
     : m_uniqueID(typeface.uniqueID())
     , m_isColorBitmapFont(FontPlatformData::skiaTypefaceHasAnySupportedColorTable(typeface))
 {
+#if USE(SUMMIT)
+    // HarfBuzz reads a stored vertical origin from VORG, or from a
+    // TrueType outline with vertical metrics. Otherwise it synthesizes one.
+    m_hasVerticalGlyphOrigins = typeface.getTableSize(SkSetFourByteTag('V', 'O', 'R', 'G'))
+        || (typeface.getTableSize(SkSetFourByteTag('g', 'l', 'y', 'f')) && typeface.getTableSize(SkSetFourByteTag('v', 'm', 't', 'x')));
+#endif
     auto hbFace = createHarfBuzzFace(typeface);
     HbUniquePtr<hb_font_t> hbFont(hb_font_create(hbFace.get()));
 
@@ -194,11 +204,76 @@ std::optional<hb_codepoint_t> SkiaHarfBuzzFont::glyph(hb_codepoint_t unicode, st
     return std::nullopt;
 }
 
+#if USE(SUMMIT)
+// FreeType scales design units by a 16.16 factor, rounded: Ahem (1000 units
+// to the em) at 10px comes out 9.99998px wide instead of 10, so four glyphs
+// end a LayoutUnit short of 40px and a box anchored to them lands on 39 (#190,
+// WebKitGTK too; CoreText's widths are exact). The parent font holds the
+// face at its own scale, with the typeface's variations, so its advance is
+// the design one. Only rounding noise is replaced: hinted widths and synthetic
+// bold keep Skia's. FreeType also uses linear advances for antialiased
+// light hinting, even when the SkFont has not requested linear metrics.
+SkScalar SkiaHarfBuzzFont::exactWidthHaiku(const SkFont& font, hb_codepoint_t glyph, SkScalar width) const
+{
+    bool usesLightHinting = font.getEdging() != SkFont::Edging::kAlias && font.getHinting() == SkFontHinting::kSlight;
+    if (font.isEmbolden() || (!font.isLinearMetrics() && !usesLightHinting))
+        return width;
+    auto* parent = hb_font_get_parent(m_font.get());
+    int xScale = 0;
+    int yScale = 0;
+    hb_font_get_scale(parent, &xScale, &yScale);
+    if (xScale <= 0)
+        return width;
+    double exact = static_cast<double>(hb_font_get_glyph_h_advance(parent, glyph)) * font.getSize() * font.getScaleX() / xScale;
+    if (std::abs(exact - width) > 1e-4 * (std::abs(width) + 1))
+        return width;
+    return static_cast<SkScalar>(exact);
+}
+
+// Boxes sit on the LayoutUnit grid: a flex item, grid item or inline-block
+// holding text is as wide as its text rounded up to 1/64 px, so the text after
+// it starts up to a LayoutUnit later than the same text does in one run. With
+// subpixel positioning, Skia picks each glyph's image by its quarter-pixel
+// position, and that small shift moves some glyphs into the next quarter:
+// summary-display-flex paints 120 pixels differently from its one-run
+// reference (#260). Advances that are whole LayoutUnits make every box edge
+// exact, so split and unsplit text put each glyph at the same position. The
+// rounding is at most 1/128 px per glyph. SUMMIT_LAYOUT_UNIT_ADVANCES=0 keeps
+// the exact advances.
+float SkiaHarfBuzzFont::layoutUnitAdvanceHaiku(float advance)
+{
+    static const bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_LAYOUT_UNIT_ADVANCES");
+        return !value || std::strcmp(value, "0");
+    }();
+    if (!enabled)
+        return advance;
+    return std::round(advance * kFixedPointDenominator) / kFixedPointDenominator;
+}
+
+std::optional<SkScalar> SkiaHarfBuzzFont::verticalOriginYHaiku(const SkFont& font, hb_codepoint_t glyph) const
+{
+    if (!m_hasVerticalGlyphOrigins)
+        return std::nullopt;
+    auto* parent = hb_font_get_parent(m_font.get());
+    int xScale, yScale;
+    hb_font_get_scale(parent, &xScale, &yScale);
+    hb_position_t x, y;
+    if (yScale <= 0 || !hb_font_get_glyph_v_origin(parent, glyph, &x, &y))
+        return std::nullopt;
+    return static_cast<SkScalar>(static_cast<double>(y) * font.getSize() / yScale);
+}
+#endif
+
 hb_position_t SkiaHarfBuzzFont::glyphWidth(hb_codepoint_t glyph)
 {
     SkScalar width = m_scaledFont.getWidth(glyph);
     if (!m_scaledFont.isSubpixel())
         width = SkScalarRoundToInt(width);
+#if USE(SUMMIT)
+    else
+        width = exactWidthHaiku(m_scaledFont, glyph, width);
+#endif
     return skScalarToHarfBuzzPosition(width);
 }
 
@@ -218,6 +293,12 @@ void SkiaHarfBuzzFont::glyphWidths(unsigned count, const hb_codepoint_t* glyphs,
         for (unsigned i = 0; i < count; ++i)
             widths[i] = SkScalarRoundToInt(widths[i]);
     }
+#if USE(SUMMIT)
+    else {
+        for (unsigned i = 0; i < count; ++i)
+            widths[i] = exactWidthHaiku(m_scaledFont, skGlyphs[i], widths[i]);
+    }
+#endif
 
     for (unsigned i = 0; i < count; ++i) {
         *advances = skScalarToHarfBuzzPosition(widths[i]);

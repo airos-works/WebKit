@@ -160,6 +160,10 @@ public:
     MediaPlayer::ReadyState readyState() const final;
     void setPageIsVisible(bool visible) final { m_pageIsVisible = visible; }
     void setViewportVisibility(ViewportVisibility) final;
+#if USE(SUMMIT)
+    void startVideoFrameMetadataGathering() final;
+    void stopVideoFrameMetadataGathering() final;
+#endif
     void setPresentationSize(const IntSize&) final;
     MediaTime duration() const override;
     MediaTime currentTime() const override;
@@ -399,6 +403,10 @@ protected:
     bool m_canFallBackToLastFinishedSeekPosition { false };
     bool m_isChangingRate { false };
     bool m_didDownloadFinish { false };
+#if USE(SUMMIT)
+    // The download buffer holds the whole file (GstCacheDownloadComplete), until the pipeline goes back to READY.
+    bool m_isWholeFileDownloaded { false };
+#endif
     bool m_didErrorOccur { false };
     mutable bool m_isEndReached { false };
     mutable std::optional<bool> m_isLiveStream;
@@ -658,6 +666,9 @@ private:
     bool m_isMuted { false };
 
     bool m_isVisibleInViewport { true };
+#if USE(SUMMIT)
+    bool m_isGatheringVideoFrameMetadata { false };
+#endif
 
     // Whether the page containing the HTMLMediaElement is visible, reflects: setPageIsVisible()
     bool m_pageIsVisible { false };
@@ -716,6 +727,11 @@ private:
     // Specific to MediaStream playback.
     MediaTime m_startTime;
     std::optional<MediaTime> m_pausedTime;
+#if USE(SUMMIT)
+    // A MediaStream's timeline starts when its media flows (the pipeline
+    // reaches PLAYING), not at play().
+    bool m_mediaStreamClockWaitsForMedia { false };
+#endif
 
     void setupCodecProbe(GstElement*);
     Lock m_decoderConfigurationLock;

@@ -771,6 +771,20 @@ void BackForwardCache::remove(BackForwardFrameItemIdentifier frameItemID, Should
     RELEASE_LOG(BackForwardCache, "BackForwardCache::remove item: %s, size: %u / %u", makeUTF8CString(frameItemID.toString()), pageCount(), maxSize());
 }
 
+#if USE(SUMMIT)
+void BackForwardCache::removePageHoldingDocumentHaiku(const Document& document)
+{
+    for (auto& [frameItemID, entry] : m_cachedPageMap) {
+        auto* cachedPage = std::get_if<UniqueRef<CachedPage>>(&entry);
+        if (!cachedPage || !(*cachedPage)->cachedMainFrame() || !(*cachedPage)->cachedMainFrame()->holdsDocumentHaiku(document))
+            continue;
+        RELEASE_LOG(BackForwardCache, "BackForwardCache::removePageHoldingDocumentHaiku: a worker of the page keeps running");
+        remove(frameItemID);
+        return;
+    }
+}
+#endif
+
 void BackForwardCache::remove(HistoryItem& item)
 {
     remove(item.frameItemID());

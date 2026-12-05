@@ -153,8 +153,17 @@ static std::optional<TextDirection> computeTextDirection(const Element& element,
 }
 
 // Specs: https://html.spec.whatwg.org/multipage/dom.html#contained-text-auto-directionality
-static std::optional<TextDirection> computeContainedTextAutoDirection(const Element& element)
+static std::optional<TextDirection> computeContainedTextAutoDirection(const Element& element, bool canExcludeRoot = false)
 {
+    // Specs: If canExcludeRoot is true, the root is skipped like any descendant
+    // (with its descendants) when it is a bdi, script, style or textarea element,
+    // or has a dir attribute not in the undefined state.
+    if (canExcludeRoot) {
+        if (element.hasTagName(HTMLNames::bdiTag) || element.hasTagName(HTMLNames::scriptTag) || element.hasTagName(HTMLNames::styleTag)
+            || element.isTextField() || element.hasTagName(HTMLNames::textareaTag) || elementHasValidTextDirectionState(element))
+            return std::nullopt;
+    }
+
     for (RefPtr child = element.firstChild(); child; ) {
         // Specs: Skip bdi, script, style nodes.
         if (child->hasTagName(HTMLNames::bdiTag) || child->hasTagName(HTMLNames::scriptTag) || child->hasTagName(HTMLNames::styleTag)) {
@@ -201,7 +210,7 @@ static std::optional<TextDirection> computeTextDirectionOfSlotElement(const HTML
         return computeContainedTextAutoDirection(slotElement);
 
     auto* nodes = slotElement.assignedNodes();
-    if (!nodes)
+    if (!nodes || nodes->isEmpty())
         return computeContainedTextAutoDirection(slotElement);
 
     for (RefPtr child : *nodes) {
@@ -213,8 +222,10 @@ static std::optional<TextDirection> computeTextDirectionOfSlotElement(const HTML
         }
 
         if (RefPtr element = dynamicDowncast<Element>(child.get())) {
+            // Specs: Set childDirection to the contained text auto directionality
+            // of child with canExcludeRoot set to true.
             // Specs: If child direction is not null, then return child direction.
-            if (auto direction = computeAutoDirectionality(*element))
+            if (auto direction = computeContainedTextAutoDirection(*element, true))
                 return direction;
         }
     }

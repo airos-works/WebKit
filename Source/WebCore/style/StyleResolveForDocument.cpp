@@ -29,6 +29,8 @@
 #include "config.h"
 #include "StyleResolveForDocument.h"
 
+#include "AdvancedPrivacyProtections.h"
+
 #include "CSSFontSelector.h"
 #include "Document.h"
 #include "DocumentInlines.h"
@@ -90,6 +92,16 @@ UniqueRef<Style::ComputedStyle> resolveForDocument(const Document& document)
         fontDescription.setComputedLocale(document.contentLanguage());
         fontDescription.setOneFamily(WebCore::FontFamily { standardFamily, FontFamilyKind::Generic });
         fontDescription.setShouldAllowUserInstalledFonts(settings.shouldAllowUserInstalledFonts() ? AllowUserInstalledFonts::Yes : AllowUserInstalledFonts::No);
+#if USE(SUMMIT)
+        // Fingerprinting protection (Summit #323): only fonts every Summit
+        // has. On Haiku and Android nothing else limits the fonts.
+        if (document.advancedPrivacyProtections().contains(AdvancedPrivacyProtections::FingerprintingProtections))
+            fontDescription.setShouldAllowUserInstalledFonts(AllowUserInstalledFonts::No);
+#if PLATFORM(HAIKU) || OS(ANDROID)
+        else
+            fontDescription.setShouldAllowUserInstalledFonts(AllowUserInstalledFonts::Yes);
+#endif
+#endif
 
         fontDescription.setKeywordSizeFromIdentifier(CSSValueID::Medium);
         int size = fontSizeForKeyword(CSSValueID::Medium, false, document);

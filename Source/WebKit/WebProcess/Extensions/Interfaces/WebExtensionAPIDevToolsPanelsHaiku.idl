@@ -1,0 +1,19 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPIDevToolsPanelsHaiku {
+    [RaisesStringException, ImplementedAs=createPanel, NeedsPageIdentifier] void create(DOMString title, DOMString iconPath, DOMString pagePath, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier] void openResource(DOMString url, double lineNumber, [Optional] double columnNumber, [Optional, CallbackHandler] function callback);
+
+    [NeedsPageIdentifier] void setOpenResourceHandler([Optional, CallbackHandler] function callback);
+    [NeedsPageIdentifier] void setThemeChangeHandler([Optional, CallbackHandler] function callback);
+
+    [NeedsPage] readonly attribute DOMString themeName;
+    readonly attribute WebExtensionAPIEvent onThemeChanged;
+    readonly attribute WebExtensionAPIDevToolsElementsPanelHaiku elements;
+    readonly attribute WebExtensionAPIDevToolsElementsPanelHaiku sources;
+};

@@ -53,7 +53,8 @@ public:
 
     // Returns the baseline offset of a particular item, based on the max-ascent for its associated
     // baseline-sharing group
-    LayoutUnit baselineOffsetForGridItem(ItemPosition, unsigned sharedContext, const RenderBox&, Style::GridTrackSizingDirection alignmentContextType) const;
+    // A shared baseline can have a zero offset. An absent offset selects fallback alignment.
+    std::optional<LayoutUnit> baselineOffsetForGridItem(ItemPosition, unsigned sharedContext, const RenderBox&, Style::GridTrackSizingDirection alignmentContextType, std::optional<LayoutUnit> inlineSize = std::nullopt) const;
 
     // Sets the Grid Container's writing mode so that we can avoid the dependecy of the LayoutGrid class for
     // determining whether a grid item is orthogonal or not.
@@ -65,9 +66,8 @@ public:
 private:
     LayoutUnit marginOverForGridItem(const RenderBox&, Style::GridTrackSizingDirection alignmentContextType) const;
     LayoutUnit marginUnderForGridItem(const RenderBox&, Style::GridTrackSizingDirection alignmentContextType) const;
-    LayoutUnit logicalAscentForGridItem(const RenderBox&, Style::GridTrackSizingDirection alignmentContextType, ItemPosition) const;
-    LayoutUnit ascentForGridItem(const RenderBox&, Style::GridTrackSizingDirection alignmentContextType, ItemPosition) const;
-    LayoutUnit descentForGridItem(const RenderBox&, LayoutUnit, Style::GridTrackSizingDirection alignmentContextType, ExtraMarginsFromSubgrids) const;
+    LayoutUnit logicalAscentForGridItem(const RenderBox&, Style::GridTrackSizingDirection alignmentContextType, ItemPosition, std::optional<LayoutUnit> inlineSize = std::nullopt) const;
+    LayoutUnit synthesizedAscentForGridItem(const RenderBox&, Style::GridTrackSizingDirection alignmentContextType, std::optional<LayoutUnit> inlineSize = std::nullopt) const;
     NODELETE bool isDescentBaselineForGridItem(const RenderBox&, Style::GridTrackSizingDirection alignmentContextType) const;
     NODELETE bool isVerticalAlignmentContext(Style::GridTrackSizingDirection alignmentContextType) const;
     NODELETE bool isOrthogonalGridItemForBaseline(const RenderBox&) const;

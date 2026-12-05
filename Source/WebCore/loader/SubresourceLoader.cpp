@@ -587,7 +587,7 @@ void SubresourceLoader::didReceiveBuffer(const FragmentedSharedBuffer& buffer, l
     RefPtr resource = m_resource;
     ASSERT(resource);
 
-    if (resource->response().httpStatusCode() >= httpStatus400BadRequest && !resource->shouldIgnoreHTTPStatusCodeErrors())
+    if (responseHasHTTPStatusCodeError())
         return;
     ASSERT(!resource->resourceToRevalidate());
     ASSERT(!resource->errorOccurred());
@@ -613,6 +613,12 @@ void SubresourceLoader::didReceiveBuffer(const FragmentedSharedBuffer& buffer, l
 bool SubresourceLoader::responseHasHTTPStatusCodeError() const
 {
     RefPtr resource = m_resource;
+#if USE(SUMMIT)
+    // Prefetch reports network failures, not HTTP error statuses. A fetched
+    // 404 response is still a completed fetch and fires the link's load event.
+    if (resource->type() == CachedResource::Type::LinkPrefetch)
+        return false;
+#endif
     if (resource->response().httpStatusCode() < httpStatus400BadRequest || resource->shouldIgnoreHTTPStatusCodeErrors())
         return false;
     return true;

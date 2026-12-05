@@ -29,6 +29,9 @@
 #include "CoordinatedPlatformLayerBuffer.h"
 
 namespace WebCore {
+#if USE(SUMMIT)
+class GLContextState;
+#endif
 
 class NativeImage;
 
@@ -42,11 +45,23 @@ public:
 
 private:
     void paintToTextureMapper(TextureMapper&, const FloatRect&, const TransformationMatrix& modelViewMatrix = TransformationMatrix(), float opacity = 1.0) override;
+#if USE(SUMMIT)
+    bool coversTargetOpaquelyHaiku() override;
+    void prepareForPaintingHaiku() override { tryEnsureBuffer(); }
+    bool isImmutableHaiku() const override { return true; }
+    // A hidden page gives back the texture its picture was uploaded to
+    // (LayerTreeHost::releaseGraphicsWhileHiddenHaiku()); the next frame
+    // that draws it uploads it again.
+    void releaseUploadedTextureHaiku() override;
+#endif
 
     bool tryEnsureBuffer();
 
     RefPtr<NativeImage> m_image;
-    const std::unique_ptr<CoordinatedPlatformLayerBuffer> m_buffer;
+    std::unique_ptr<CoordinatedPlatformLayerBuffer> m_buffer;
+#if USE(SUMMIT)
+    RefPtr<GLContextState> m_bufferContextState;
+#endif
 };
 
 } // namespace WebCore

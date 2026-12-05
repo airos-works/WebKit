@@ -4,6 +4,9 @@ useNamespaceAsSuffix=true
 
 
 AbortSignal
+AbsoluteOrientationSensor conditional=GENERIC_SENSORS
+Accelerometer conditional=GENERIC_SENSORS
+AmbientLightSensor conditional=GENERIC_SENSORS
 ApplePaySession conditional=APPLE_PAY
 AudioNode conditional=WEB_AUDIO
 AudioTrackList conditional=VIDEO
@@ -22,10 +25,14 @@ EventSource
 FileReader
 FontFaceSet
 GPUDevice
+GravitySensor conditional=GENERIC_SENSORS
+Gyroscope conditional=GENERIC_SENSORS
 IDBDatabase
 IDBOpenDBRequest
 IDBRequest
 IDBTransaction
+LinearAccelerationSensor conditional=GENERIC_SENSORS
+Magnetometer conditional=GENERIC_SENSORS
 ManagedMediaSource conditional=MEDIA_SOURCE
 ManagedSourceBuffer conditional=MEDIA_SOURCE
 MediaController conditional=VIDEO
@@ -48,6 +55,7 @@ PaymentResponse conditional=PAYMENT_REQUEST
 Performance
 PermissionStatus
 PictureInPictureWindow conditional=PICTURE_IN_PICTURE_API
+RelativeOrientationSensor conditional=GENERIC_SENSORS
 RemotePlayback conditional=WIRELESS_PLAYBACK_TARGET
 RTCDataChannel conditional=WEB_RTC
 RTCDtlsTransport conditional=WEB_RTC
@@ -89,3 +97,11 @@ WebXRLayer conditional=WEBXR
 WebXRSession conditional=WEBXR
 WebXRSpace conditional=WEBXR
 WebXRSystem conditional=WEBXR
+USB conditional=WEBUSB
+HID conditional=WEBUSB
+HIDDevice conditional=WEBUSB
+
+Bluetooth conditional=WEB_BLUETOOTH
+BluetoothDevice conditional=WEB_BLUETOOTH
+BluetoothRemoteGATTService conditional=WEB_BLUETOOTH
+BluetoothRemoteGATTCharacteristic conditional=WEB_BLUETOOTH

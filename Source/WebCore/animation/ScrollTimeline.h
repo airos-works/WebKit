@@ -78,7 +78,8 @@ public:
     NODELETE bool matchesAnonymousScrollFunctionForSource(const Style::ScrollFunction&, const Styleable&) const;
 
     AnimationTimeline::ShouldUpdateAnimationsAndSendEvents documentWillUpdateAnimationsAndSendEvents() override;
-    void updateCurrentTimeIfStale();
+    // Returns whether the updated range invalidated an animation effect.
+    bool updateCurrentTimeIfStale();
 
     AnimationTimelinesController* controller() const override;
 
@@ -106,6 +107,7 @@ public:
     ScrollableArea* sourceScrollableArea() const;
 
 protected:
+    enum class CachePolicy : bool { Always, IfRangeChanged };
     explicit ScrollTimeline(const Style::ScopedName&, ScrollAxis);
 
     struct Data {
@@ -154,7 +156,7 @@ private:
     ProgressResolutionData computeProgressResolutionData() const;
 #endif
     CurrentTimeData computeCurrentTimeData() const;
-    void cacheCurrentTime();
+    virtual bool cacheCurrentTime(CachePolicy = CachePolicy::Always);
     bool isVerticalAxis(WritingMode) const;
 
     WeakStyleable m_source;

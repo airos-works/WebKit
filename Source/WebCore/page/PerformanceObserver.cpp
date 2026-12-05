@@ -75,6 +75,7 @@ ExceptionOr<void> PerformanceObserver::observe(Init&& init)
         }
         if (filter.isEmpty())
             return { };
+        noteEventObservation(filter, false);
         m_typeFilter = filter;
     } else {
         if (init.type.isNull())
@@ -101,6 +102,7 @@ ExceptionOr<void> PerformanceObserver::observe(Init&& init)
         if (init.durationThreshold)
             m_durationThreshold = std::max(PerformanceEventTiming::minimumDurationThreshold, Seconds::fromMilliseconds(*init.durationThreshold));
 
+        noteEventObservation(filter, isBuffered);
         m_typeFilter.add(filter);
     }
 
@@ -128,6 +130,32 @@ void PerformanceObserver::disconnect()
     m_registered = false;
     m_entriesToDeliver.clear();
     m_typeFilter = { };
+    m_eventObservationUpdate = 0;
+    m_bufferedEventObservationUpdate = std::nullopt;
+}
+
+void PerformanceObserver::noteEventObservation(EnumSet<PerformanceEntry::Type> newTypes, bool isBuffered)
+{
+    if (!newTypes.contains(PerformanceEntry::Type::Event))
+        return;
+
+    auto currentUpdate = protect(m_performance)->heldEventDurationUpdate();
+    if (!m_registered || !m_typeFilter.contains(PerformanceEntry::Type::Event))
+        m_eventObservationUpdate = currentUpdate;
+    if (isBuffered)
+        m_bufferedEventObservationUpdate = currentUpdate;
+}
+
+bool PerformanceObserver::shouldReceiveHeldEventEntry(uint32_t heldDurationUpdate, bool isInEntryBuffer) const
+{
+    // The entry would have been queued in that update, had it not waited for
+    // its interaction ID.
+    if (m_eventObservationUpdate < heldDurationUpdate)
+        return true;
+
+    // This observer came later. A buffered observe() would have found the
+    // entry in the entry buffer, if it is slow enough to be there.
+    return isInEntryBuffer && m_bufferedEventObservationUpdate && *m_bufferedEventObservationUpdate >= heldDurationUpdate;
 }
 
 void PerformanceObserver::queueEntry(PerformanceEntry& entry)

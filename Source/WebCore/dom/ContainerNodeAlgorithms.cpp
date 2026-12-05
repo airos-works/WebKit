@@ -173,6 +173,15 @@ RemovedSubtreeResult notifyChildNodeRemoved(ContainerNode& oldParentOfRemovedTre
 
 void removeDetachedChildrenInContainer(ContainerNode& container)
 {
+#if USE(SUMMIT)
+    // Most containers that are destroyed are leaves (an <input>, a <b> with
+    // only text is not one): nothing to unlink, no links to write (#294).
+    if (!container.firstChild())
+        return;
+    // Every child moves to the container's document: protect it once, not
+    // once per child.
+    Ref document = container.document();
+#endif
     container.setLastChild(nullptr);
 
     RefPtr<Node> next;
@@ -187,7 +196,11 @@ void removeDetachedChildrenInContainer(ContainerNode& container)
         if (next)
             next->setPreviousSibling(nullptr);
 
+#if USE(SUMMIT)
+        node->setTreeScopeRecursively(document);
+#else
         node->setTreeScopeRecursively(Ref<Document> { container.document() });
+#endif
         if (node->isInTreeScope())
             notifyChildNodeRemoved(container, *node);
         else if (node->refCount() > 1)

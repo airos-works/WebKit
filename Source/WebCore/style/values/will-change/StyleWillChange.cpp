@@ -185,14 +185,9 @@ bool WillChangeAnimatableFeatures::Data::createsContainingBlockForOutOfFlowPosit
 
 bool WillChangeAnimatableFeatures::Data::canBeBackdropRoot() const
 {
-    return containsProperty(CSSPropertyID::Opacity)
-        || containsProperty(CSSPropertyID::BackdropFilter)
-        || containsProperty(CSSPropertyID::WebkitBackdropFilter)
-        || containsProperty(CSSPropertyID::ClipPath)
-        || containsProperty(CSSPropertyID::Filter)
-        || containsProperty(CSSPropertyID::MixBlendMode)
-        || containsProperty(CSSPropertyID::Mask)
-        || containsProperty(CSSPropertyID::ViewTransitionName);
+    return std::ranges::any_of(WillChangeAnimatableFeature::backdropRootProperties, [this](auto property) {
+        return containsProperty(property);
+    });
 }
 
 // MARK: - Conversion

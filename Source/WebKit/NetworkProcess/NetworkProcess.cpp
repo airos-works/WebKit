@@ -142,6 +142,10 @@
 #include <WebCore/CurlContext.h>
 #endif
 
+#if PLATFORM(HAIKU)
+#include "haiku/WebPushServiceHaiku.h"
+#endif
+
 #if HAVE(WEBCONTENTRESTRICTIONS)
 #include <WebCore/MockParentalControlsURLFilter.h>
 #include <WebCore/ParentalControlsURLFilter.h>
@@ -945,6 +949,10 @@ void NetworkProcess::setSession(PAL::SessionID sessionID, std::unique_ptr<Networ
 void NetworkProcess::destroySession(PAL::SessionID sessionID, CompletionHandler<void()>&& completionHandler)
 {
     RELEASE_ASSERT(RunLoop::isMain());
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // The session's HTTP/3 memory goes with its site data and with it (#414).
+    WebCore::CurlContext::singleton().forgetHttp3OriginsHaiku(sessionID.toUInt64());
+#endif
 
     if (auto session = m_networkSessions.take(sessionID)) {
         auto dataStoreIdentifier = session->dataStoreIdentifier();
@@ -1009,6 +1017,11 @@ void NetworkProcess::getAllPushSubscriptionOrigins(PAL::SessionID sessionID, Com
 #if ENABLE(WEB_PUSH_NOTIFICATIONS)
     if (session) {
         session->notificationManager().getAllPushSubscriptionOrigins(WTF::move(completionHandler));
+        return;
+    }
+#elif PLATFORM(HAIKU)
+    if (RefPtr service = session ? WebPushServiceHaiku::forSession(sessionID) : nullptr) {
+        service->getOrigins(WTF::move(completionHandler));
         return;
     }
 #endif
@@ -1981,7 +1994,7 @@ void NetworkProcess::preconnectTo(PAL::SessionID sessionID, WebPageProxyIdentifi
 
     LOG_WITH_STREAM(Network, stream << "(NetworkProcess) Preconnecting to URL "_s << url.string() << " (storedCredentialsPolicy "_s << (int)storedCredentialsPolicy << ")"_s);
 
-#if ENABLE(SERVER_PRECONNECT)
+#if ENABLE(SERVER_PRECONNECT) || PLATFORM(HAIKU)
 #if ENABLE(LEGACY_CUSTOM_PROTOCOL_MANAGER)
     if (RefPtr { supplement<LegacyCustomProtocolManager>() }->supportsScheme(url.protocol().toString()))
         return;
@@ -2161,6 +2174,10 @@ void NetworkProcess::performDeleteWebsiteDataTask(TaskIdentifier taskIdentifier,
 
 void NetworkProcess::deleteWebsiteData(PAL::SessionID sessionID, OptionSet<WebsiteDataType> websiteDataTypes, WallTime modifiedSince, const HashSet<WebCore::ProcessIdentifier>& activeWebProcesses, CompletionHandler<void()>&& completionHandler)
 {
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // The session's HTTP/3 memory goes with its site data and with it (#414).
+    WebCore::CurlContext::singleton().forgetHttp3OriginsHaiku(sessionID.toUInt64());
+#endif
     auto taskIdentifier = TaskIdentifier::generate();
     bool willWait = false;
     m_deleteWebsiteDataTasks.add(taskIdentifier, DeleteWebsiteDataTask { sessionID, websiteDataTypes, modifiedSince, WTF::move(completionHandler) });
@@ -2238,6 +2255,9 @@ void NetworkProcess::deleteWebsiteDataImpl(PAL::SessionID sessionID, OptionSet<W
 
 #if ENABLE(WEB_PUSH_NOTIFICATIONS)
         session->notificationManager().removeAllPushSubscriptions([clearTasksHandler](auto&&) { });
+#elif PLATFORM(HAIKU)
+        if (RefPtr service = WebPushServiceHaiku::forSession(sessionID))
+            service->removeSubscriptions(std::nullopt, [clearTasksHandler](unsigned) { });
 #endif
     }
 
@@ -2327,6 +2347,10 @@ static void deleteCacheRecordsForOrigin(NetworkCache::Cache& cache, const Client
 
 void NetworkProcess::deleteWebsiteDataForOrigin(PAL::SessionID sessionID, OptionSet<WebsiteDataType> websiteDataTypes, const ClientOrigin& origin, CompletionHandler<void()>&& completionHandler)
 {
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // The session's HTTP/3 memory goes with its site data and with it (#414).
+    WebCore::CurlContext::singleton().forgetHttp3OriginsHaiku(sessionID.toUInt64());
+#endif
     auto clearTasksHandler = WTF::CallbackAggregator::create([completionHandler = WTF::move(completionHandler)]() mutable {
         completionHandler();
         RELEASE_LOG(Storage, "NetworkProcess::deleteWebsiteDataForOrigin finished deleting data");
@@ -2359,6 +2383,10 @@ void NetworkProcess::deleteWebsiteDataForOrigin(PAL::SessionID sessionID, Option
 
 void NetworkProcess::deleteWebsiteDataForOrigins(PAL::SessionID sessionID, OptionSet<WebsiteDataType> websiteDataTypes, const Vector<SecurityOriginData>& originDatas, const Vector<String>& cookieHostNames, const Vector<String>& HSTSCacheHostNames, const Vector<RegistrableDomain>& registrableDomains, CompletionHandler<void()>&& completionHandler)
 {
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // The session's HTTP/3 memory goes with its site data and with it (#414).
+    WebCore::CurlContext::singleton().forgetHttp3OriginsHaiku(sessionID.toUInt64());
+#endif
     auto clearTasksHandler = WTF::CallbackAggregator::create([completionHandler = WTF::move(completionHandler)]() mutable {
         completionHandler();
         RELEASE_LOG(Storage, "NetworkProcess::deleteWebsiteDataForOrigins finished deleting data");
@@ -2401,6 +2429,9 @@ void NetworkProcess::deleteWebsiteDataForOrigins(PAL::SessionID sessionID, Optio
 
 #if ENABLE(WEB_PUSH_NOTIFICATIONS)
             session->notificationManager().removePushSubscriptionsForOrigin(SecurityOriginData { originData }, [clearTasksHandler](auto&&) { });
+#elif PLATFORM(HAIKU)
+            if (RefPtr service = WebPushServiceHaiku::forSession(sessionID))
+                service->removeSubscriptions(originData, [clearTasksHandler](unsigned) { });
 #endif
         }
     }
@@ -2475,6 +2506,10 @@ static Vector<WebCore::SecurityOriginData> filterForRegistrableDomains(const Has
 
 void NetworkProcess::deleteAndRestrictWebsiteDataForRegistrableDomains(PAL::SessionID sessionID, OptionSet<WebsiteDataType> websiteDataTypes, RegistrableDomainsToDeleteOrRestrictWebsiteDataFor&& domains, CompletionHandler<void(HashSet<RegistrableDomain>&&)>&& completionHandler)
 {
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // The session's HTTP/3 memory goes with its site data and with it (#414).
+    WebCore::CurlContext::singleton().forgetHttp3OriginsHaiku(sessionID.toUInt64());
+#endif
     RELEASE_LOG(Storage, "NetworkProcess::deleteAndRestrictWebsiteDataForRegistrableDomains started to delete and restrict data for session %" PRIu64 " with candidate domains - %zu domainsToDeleteAllCookiesFor, %zu domainsToDeleteAllButHttpOnlyCookiesFor, %zu domainsToDeleteAllScriptWrittenStorageFor", sessionID.toUInt64(), domains.domainsToDeleteAllCookiesFor.size(), domains.domainsToDeleteAllButHttpOnlyCookiesFor.size(), domains.domainsToDeleteAllScriptWrittenStorageFor.size());
     CheckedPtr session = networkSession(sessionID);
 
@@ -2584,6 +2619,9 @@ void NetworkProcess::deleteAndRestrictWebsiteDataForRegistrableDomains(PAL::Sess
                         continue;
 #endif
                     session->notificationManager().removePushSubscriptionsForOrigin(SecurityOriginData { securityOrigin }, [callbackAggregator](auto&&) { });
+#elif PLATFORM(HAIKU)
+                    if (RefPtr service = WebPushServiceHaiku::forSession(session->sessionID()))
+                        service->removeSubscriptions(securityOrigin, [callbackAggregator](unsigned) { });
 #endif
                 }
             }
@@ -3021,6 +3059,11 @@ void NetworkProcess::systemDidWake()
 #if USE(SOUP)
 void NetworkProcess::prefetchDNS(const String& hostname)
 {
+#if USE(SOUP) && USE(SUMMIT)
+    // Onion names are never looked up (RFC 7686, #357).
+    if (NetworkSessionSoup::isOnionHostSummit(hostname))
+        return;
+#endif
     WebCore::prefetchDNS(hostname);
 }
 #endif
@@ -3329,6 +3372,15 @@ void NetworkProcess::setPushAndNotificationsEnabledForOrigin(PAL::SessionID sess
         session->notificationManager().setPushAndNotificationsEnabledForOrigin(origin, enabled, WTF::move(callback));
         return;
     }
+#elif PLATFORM(HAIKU)
+    // Blocked in Site Permissions: the site's subscriptions end, as in
+    // Firefox. (They exist only while it may show notifications.)
+    if (RefPtr service = WebPushServiceHaiku::forSession(sessionID); service && !enabled) {
+        service->removeSubscriptions(origin, [callback = WTF::move(callback)](unsigned) mutable {
+            callback();
+        });
+        return;
+    }
 #endif
     callback();
 }
@@ -3338,6 +3390,11 @@ void NetworkProcess::removePushSubscriptionsForOrigin(PAL::SessionID sessionID, 
 #if ENABLE(WEB_PUSH_NOTIFICATIONS)
     if (CheckedPtr session = networkSession(sessionID)) {
         session->notificationManager().removePushSubscriptionsForOrigin(SecurityOriginData { origin }, WTF::move(callback));
+        return;
+    }
+#elif PLATFORM(HAIKU)
+    if (RefPtr service = WebPushServiceHaiku::forSession(sessionID)) {
+        service->removeSubscriptions(origin, WTF::move(callback));
         return;
     }
 #endif

@@ -40,6 +40,9 @@
     readonly attribute boolean stopped;
     attribute RTCRtpTransceiverDirection direction;
     readonly attribute RTCRtpTransceiverDirection? currentDirection;
+    sequence<RTCRtpHeaderExtensionCapability> getHeaderExtensionsToNegotiate();
+    undefined setHeaderExtensionsToNegotiate(sequence<RTCRtpHeaderExtensionCapability> extensions);
+    sequence<RTCRtpHeaderExtensionCapability> getNegotiatedHeaderExtensions();
     undefined stop();
     undefined setCodecPreferences(sequence<RTCRtpCodec> codecs);
 };

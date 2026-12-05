@@ -313,6 +313,7 @@ onpointerleave
 onpointermove
 onpointerout
 onpointerover
+onpointerrawupdate
 onpointerup
 onpopstate
 onprogress

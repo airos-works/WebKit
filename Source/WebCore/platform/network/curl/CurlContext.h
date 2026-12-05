@@ -30,9 +30,11 @@
 #include "CurlProxySettings.h"
 #include "CurlSSLHandle.h"
 
+#include <wtf/HashMap.h>
 #include <wtf/Lock.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/NeverDestroyed.h>
+#include <wtf/RefPtr.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/Seconds.h>
 #include <wtf/TZoneMalloc.h>
@@ -50,8 +52,22 @@ namespace WebCore {
 
 // Values taken from http://www.browserscope.org/ following
 // the rule "Do What Every Other Modern Browser Is Doing".
+#if PLATFORM(HAIKU)
+// libcurl's default sizes its connection cache at four per transfer in progress, so a
+// page that pauses between bursts loses its HTTP/2 connections and pays for new
+// TLS handshakes (The Verge: 203 handshakes for 141 hosts, 129 with this).
+const long CurlDefaultMaxConnects { 128 };
+#else
 const long CurlDefaultMaxConnects { -1 }; // -1 : Does not set CURLMOPT_MAXCONNECTS
+#endif
+#if PLATFORM(HAIKU)
+// Seventeen connections for the whole browser made a restored session of many
+// tabs, or a page with assets on twenty hosts, wait for sockets. Browsers on
+// desktops allow hundreds (Chrome 256); six per host still applies.
+const long CurlDefaultMaxTotalConnections { 256 };
+#else
 const long CurlDefaultMaxTotalConnections { 17 };
+#endif
 const long CurlDefaultMaxHostConnections { 6 };
 
 // CurlGlobal --------------------------------------------
@@ -126,6 +142,18 @@ public:
     bool isAltSvcEnabled() const { return m_isAltSvcEnabled; }
     bool isHttp2Enabled() const { return m_isHttp2Enabled; }
     bool isHttp3Enabled() const { return m_isHttp3Enabled; }
+#if PLATFORM(HAIKU)
+    // Origins that said with Alt-Svc they answer over HTTP/3 on the same port.
+    // A third-party request's origins are kept per top-level site (its
+    // partition, #327).
+    void noteAlternativeServiceHaiku(const URL&, StringView headerValue, const String& partition = { });
+    bool prefersHttp3Haiku(const URL&, const String& partition = { });
+#if USE(SUMMIT)
+    // The origins a session (CurlNetworkSettingsHaiku's session key, which
+    // http3ScopeHaiku() puts first) learnt (#414).
+    WEBCORE_EXPORT void forgetHttp3OriginsHaiku(uint64_t sessionKey);
+#endif
+#endif
 
     // Timeout
     Seconds dnsCacheTimeout() const { return m_dnsCacheTimeout; }
@@ -149,6 +177,10 @@ private:
     bool m_isAltSvcEnabled { false };
     bool m_isHttp2Enabled { false };
     bool m_isHttp3Enabled { false };
+#if PLATFORM(HAIKU)
+    Lock m_http3OriginsLock;
+    HashMap<String, MonotonicTime> m_http3OriginsHaiku WTF_GUARDED_BY_LOCK(m_http3OriginsLock);
+#endif
 
     Seconds m_dnsCacheTimeout { Seconds::fromMinutes(5) };
     Seconds m_connectTimeout { 30.0 };
@@ -216,6 +248,9 @@ private:
 // CurlHandle -------------------------------------------------
 
 class CertificateInfo;
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+class CurlPartitionShareHaiku;
+#endif
 class CurlSSLVerifier;
 class HTTPHeaderMap;
 class NetworkLoadMetrics;
@@ -277,6 +312,11 @@ public:
     void setHttpAuthUserPass(const String&, const String&, long authType = CURLAUTH_ANY);
 
     void disableServerTrustEvaluation();
+#if USE(SUMMIT)
+    // Trust only the certificate with this leaf SHA-256 (one the user
+    // accepted), whatever its issuer and names.
+    void pinServerCertificateHaiku(const Vector<uint8_t>& leafSHA256);
+#endif
     void setCACertPath(UTF8CStringView);
     void setCACertBlob(void*, size_t);
     void setSslVerifyPeer(VerifyPeer);
@@ -285,6 +325,21 @@ public:
     void setSslECCurves(const char*);
 
     void enableProxyIfExists();
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // A network session's settings (CurlNetworkSettingsHaiku::apply): the
+    // caches a partition shares (third-party requests per top-level site,
+    // each non-default session its own), its proxy, and more names libcurl
+    // resolves to given addresses (CURLOPT_RESOLVE).
+    void setPartitionShareHaiku(Ref<CurlPartitionShareHaiku>&&);
+    void setPartitionHaiku(const String& partition) { m_partitionHaiku = partition; }
+    // The session and partition whose HTTP/3 memory the handle uses (#414).
+    void setHttp3ScopeHaiku(const String& scope) { m_http3ScopeHaiku = scope; }
+    const String& partitionHaiku() const LIFETIME_BOUND { return m_partitionHaiku; }
+    void setProxyHaiku(const String& proxyURL, const String& user, const String& password);
+    void setNoProxyHaiku();
+    bool usesProxyHaiku() const { return m_usesProxyHaiku; }
+    void appendResolveHaiku(UTF8CStringView);
+#endif
 
     void setDnsCacheTimeout(Seconds);
     void setConnectTimeout(Seconds);
@@ -294,6 +349,7 @@ public:
     void setHeaderCallbackFunction(curl_write_callback, void*);
     void setWriteCallbackFunction(curl_write_callback, void*);
     void setReadCallbackFunction(curl_read_callback, void*);
+    void setSeekCallbackFunction(curl_seek_callback, void*);
     void setSslCtxCallbackFunction(curl_ssl_ctx_callback, void*);
     void setDebugCallbackFunction(curl_debug_callback, void*);
 
@@ -344,8 +400,20 @@ private:
     CurlSList m_proxyRequestHeaders;
 
     const std::unique_ptr<CurlSSLVerifier> m_sslVerifier;
+#if USE(SUMMIT)
+    Vector<uint8_t> m_pinnedCertificateHaiku;
+#endif
     const std::unique_ptr<TLSConnectionInfo> m_tlsConnectionInfo;
     mutable std::unique_ptr<CertificateInfo> m_certificateInfo;
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // Released after curl_easy_cleanup (the destructor's body): a share
+    // handle must outlive the easy handles that use it.
+    RefPtr<CurlPartitionShareHaiku> m_partitionShareHaiku;
+    String m_partitionHaiku;
+    String m_http3ScopeHaiku;
+    String m_proxyURLHaiku;
+    bool m_usesProxyHaiku { false };
+#endif
 };
 
 } // namespace WebCore

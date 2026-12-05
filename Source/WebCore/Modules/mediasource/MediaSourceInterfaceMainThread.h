@@ -42,6 +42,7 @@ private:
     void monitorSourceBuffers() final;
     bool isClosed() const final;
     bool isEnded() const final;
+    bool isPlaybackEnded() const final;
     MediaTime duration() const final;
     PlatformTimeRanges buffered() const final;
     PlatformTimeRanges seekable() const final;

@@ -56,6 +56,14 @@ public:
         IntRect scissorBox;
         int stencilIndex { 1 };
         unsigned roundedRectCount { 0 };
+#if USE(SUMMIT)
+        // With one rounded rectangle that maps to an axis-aligned one: that
+        // rectangle and its largest corner radii, in the target's pixels.
+        bool roundedRectAxisAlignedHaiku { false };
+        FloatRect roundedRectInTargetHaiku;
+        float roundedRectRadiusXHaiku { 0 };
+        float roundedRectRadiusYHaiku { 0 };
+#endif
     };
 
     // Y-axis should be inverted only when painting into the window.

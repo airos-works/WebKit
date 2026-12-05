@@ -483,6 +483,14 @@ void MediaPlayerPrivateGStreamer::play()
     GST_DEBUG_OBJECT(pipeline(), "Processing playback request");
     if (isMediaStreamPlayer()) {
         m_pausedTime.reset();
+#if USE(SUMMIT)
+        // https://w3c.github.io/mediacapture-main/#mediastreams-in-media-elements: the timeline increments while
+        // the element is potentially playing, which needs media: before the first frame of a remote track arrives
+        // the time stays at 0 (Chrome and Safari; WebRTC's remote-track-currentTime test).
+        if (m_startTime.isInvalid() && m_currentState != GST_STATE_PLAYING)
+            m_mediaStreamClockWaitsForMedia = true;
+        else
+#endif
         if (m_startTime.isInvalid())
             m_startTime = MediaTime::createWithDouble(MonotonicTime::now().secondsSinceEpoch().value());
     }
@@ -857,6 +865,10 @@ MediaTime MediaPlayerPrivateGStreamer::currentTime() const
     if (isMediaStreamPlayer()) {
         if (m_pausedTime)
             return *m_pausedTime;
+#if USE(SUMMIT)
+        if (m_startTime.isInvalid())
+            return MediaTime::zeroTime();
+#endif
 
         return MediaTime::createWithDouble(MonotonicTime::now().secondsSinceEpoch().value()) - m_startTime;
     }
@@ -2386,6 +2398,12 @@ void MediaPlayerPrivateGStreamer::handleMessage(GstMessage* message)
         if (!messageSourceIsPlaybin || m_isDelayingLoad)
             break;
 
+#if USE(SUMMIT)
+        // The download buffer drops its file in READY.
+        if (newState <= GST_STATE_READY)
+            m_isWholeFileDownloaded = false;
+#endif
+
         GST_DEBUG_OBJECT(pipeline(), "Changed state from %s to %s", gst_state_get_name(currentState), gst_state_get_name(newState));
 
         if (!m_isLegacyPlaybin && currentState == GST_STATE_PAUSED && newState == GST_STATE_PLAYING)
@@ -2491,6 +2509,9 @@ void MediaPlayerPrivateGStreamer::handleMessage(GstMessage* message)
         } else if (gst_structure_has_name(structure, "GstCacheDownloadComplete")) {
             GST_INFO_OBJECT(pipeline(), "Stream is fully downloaded, stopping monitoring downloading progress.");
             m_fillTimer.stop();
+#if USE(SUMMIT)
+            m_isWholeFileDownloaded = true;
+#endif
             m_bufferingPercentage = 100;
             updateStates();
         } else if (gst_structure_has_name(structure, "webkit-web-src-has-eos")) {
@@ -2584,6 +2605,18 @@ void MediaPlayerPrivateGStreamer::updateBufferingStatus(GstBufferingMode mode, d
 {
     m_wasBuffering = m_isBuffering;
     m_previousBufferingPercentage = m_bufferingPercentage;
+
+#if USE(SUMMIT)
+    // The download buffer's level is what follows the read position in the downloaded range being
+    // read, and only a range that reaches the end of the file counts as full. A file fetched in
+    // pieces (a demuxer reading an index at its end first) can therefore read low with all of it on
+    // disk: a video that paused for that stayed at its first frame, as nothing more arrives and a
+    // paused pipeline stops reading. A downloaded file needs no buffering.
+    if (mode == GST_BUFFERING_DOWNLOAD && m_isWholeFileDownloaded && percentage < 100) {
+        GST_DEBUG_OBJECT(pipeline(), "[Buffering] %f%% taken as 100%%: the whole file is downloaded", percentage);
+        percentage = 100;
+    }
+#endif
 
 #ifndef GST_DISABLE_GST_DEBUG
     auto modeString = GMallocString::unsafeAdoptFromUTF8(g_enum_to_string(GST_TYPE_BUFFERING_MODE, mode));
@@ -2813,6 +2846,26 @@ void MediaPlayerPrivateGStreamer::configureUriDecodebin2(GstElement* element)
         player->determineContainerTypeFromCaps(caps);
         return TRUE;
     }), this);
+
+#if USE(SUMMIT) && GST_CHECK_VERSION(1, 24, 0)
+    // Before decodebin exposes a decoder's pad, playbin answers the decoder's caps queries from
+    // the video sink but not its allocation query. A decoder that settles on DMA-BUF caps then
+    // sees no GstVideoMeta support and stops ("DMABuf caps negotiated without the mandatory
+    // support of VideoMeta": V4L2 stateless and VA-API decoders, for H.264, HEVC, AV1 and
+    // MPEG-2), and the video fails to load. The video sinks here all read frames through their
+    // GstVideoMeta, as they do when playbin3 plays MSE through the same decoders.
+    g_signal_connect(element, "autoplug-query", G_CALLBACK(+[](GstElement*, GstPad*, GstElement*, GstQuery* query, gpointer) -> gboolean {
+        if (GST_QUERY_TYPE(query) != GST_QUERY_ALLOCATION)
+            return FALSE;
+        GstCaps* caps = nullptr;
+        gst_query_parse_allocation(query, &caps, nullptr);
+        if (!caps || !gst_video_is_dma_drm_caps(caps))
+            return FALSE;
+        if (!gst_query_find_allocation_meta(query, GST_VIDEO_META_API_TYPE, nullptr))
+            gst_query_add_allocation_meta(query, GST_VIDEO_META_API_TYPE, nullptr);
+        return TRUE;
+    }), nullptr);
+#endif
 
 #if ENABLE(ENCRYPTED_MEDIA) && ENABLE(THUNDER)
     if (CDMFactoryThunder::singleton().supportedKeySystems().isEmpty())
@@ -3109,6 +3162,17 @@ void MediaPlayerPrivateGStreamer::updateStates()
             } else if (m_didDownloadFinish || isLooping) {
                 m_readyState = MediaPlayer::ReadyState::HaveEnoughData;
                 m_networkState = MediaPlayer::NetworkState::Loaded;
+#if USE(SUMMIT)
+            } else if (isMediaStreamPlayer() && m_currentState == GST_STATE_PLAYING) {
+                // A live MediaStream that plays has all the data it will have: HAVE_ENOUGH_DATA, as in Chrome and
+                // Safari (it stayed at HAVE_FUTURE_DATA). Its timeline starts now if play() came first.
+                m_readyState = MediaPlayer::ReadyState::HaveEnoughData;
+                m_networkState = MediaPlayer::NetworkState::Loading;
+                if (m_mediaStreamClockWaitsForMedia) {
+                    m_mediaStreamClockWaitsForMedia = false;
+                    m_startTime = MediaTime::createWithDouble(MonotonicTime::now().secondsSinceEpoch().value());
+                }
+#endif
             } else if (!isMediaStreamPlayer() && !m_isLegacyPlaybin && m_readyState < MediaPlayer::ReadyState::HaveFutureData) {
                 // playbin3 download buffering support is not as flexible as in playbin2, so we
                 // need to manually dispatch ready/network state changes sequentially here.
@@ -3138,8 +3202,17 @@ void MediaPlayerPrivateGStreamer::updateStates()
                 m_areVolumeAndMuteInitialized = true;
             }
 
+#if USE(SUMMIT)
+            // A pipeline paused for buffering also restarts when the end of buffering came during its
+            // asynchronous change to PAUSED: that branch ignores it, and a further buffering update before
+            // the change completes (the download done, another 100%) leaves m_wasBuffering false, so the
+            // video stayed at its first frame.
+            bool isBufferingPauseOver = m_playbackRatePausedState == PlaybackRatePausedState::BufferingPaused && !m_isBuffering && !m_isPaused && m_playbackRate;
+#else
+            bool isBufferingPauseOver = false;
+#endif
             if ((m_wasBuffering && !m_isBuffering && !m_isPaused && m_playbackRatePausedState != PlaybackRatePausedState::ManuallyPaused && m_playbackRate)
-                || m_playbackRatePausedState == PlaybackRatePausedState::ShouldMoveToPlaying) {
+                || m_playbackRatePausedState == PlaybackRatePausedState::ShouldMoveToPlaying || isBufferingPauseOver) {
                 m_playbackRatePausedState = PlaybackRatePausedState::Playing;
                 GST_INFO_OBJECT(pipeline(), "[Buffering] Restarting playback (because of buffering or resuming from zero playback rate)");
                 changePipelineState(GST_STATE_PLAYING);
@@ -3568,7 +3641,18 @@ void MediaPlayerPrivateGStreamer::updateDownloadBufferingFlag()
     };
 
     RefPtr player = m_player.get();
+#if USE(SUMMIT)
+    // Summit keeps the download of a looping file: without it every loop fetched the whole file again (a 20 MB
+    // ten-second clip, 2 MB/s for as long as it played; Chrome loops from its media cache).
+    // SUMMIT_MEDIA_LOOP_DOWNLOAD=0 goes back to upstream's choice below.
+    static const bool loopDownload = [] {
+        const char* value = std::getenv("SUMMIT_MEDIA_LOOP_DOWNLOAD");
+        return !value || std::strcmp(value, "0");
+    }();
+    if (player && player->isLooping() && !loopDownload) {
+#else
     if (player && player->isLooping()) {
+#endif
         // See also: https://gitlab.freedesktop.org/gstreamer/gstreamer/-/issues/3129
         GST_DEBUG_OBJECT(pipeline(), "Media is looping. Disabling deadlock-prone on-disk buffering");
         disableDownloading();
@@ -4348,6 +4432,28 @@ void MediaPlayerPrivateGStreamer::setViewportVisibility(ViewportVisibility visib
     managePlayerSuspend();
 }
 
+#if USE(SUMMIT)
+// A page waiting for requestVideoFrameCallback() watches the frames even when the
+// video is not on screen (display:none, scrolled away): it keeps playing while
+// frames are asked for, as on air/OS, and goes back to the power-saving
+// suspension once the page stops asking.
+void MediaPlayerPrivateGStreamer::startVideoFrameMetadataGathering()
+{
+    if (m_isGatheringVideoFrameMetadata)
+        return;
+    m_isGatheringVideoFrameMetadata = true;
+    managePlayerSuspend();
+}
+
+void MediaPlayerPrivateGStreamer::stopVideoFrameMetadataGathering()
+{
+    if (!m_isGatheringVideoFrameMetadata)
+        return;
+    m_isGatheringVideoFrameMetadata = false;
+    managePlayerSuspend();
+}
+#endif
+
 void MediaPlayerPrivateGStreamer::managePlayerSuspend()
 {
     if (!m_pipeline || isMediaStreamPlayer())
@@ -4365,6 +4471,9 @@ void MediaPlayerPrivateGStreamer::managePlayerSuspend()
 
     bool muted = isMuted();
     bool shouldBeSuspended = (player && player->isVideoPlayer()) && muted && !m_isVisibleInViewport && !allowPlaybackOfInvisibleVideos;
+#if USE(SUMMIT)
+    shouldBeSuspended &= !m_isGatheringVideoFrameMetadata;
+#endif
     GST_INFO_OBJECT(m_pipeline.get(), "%s %s player %svisible in viewport", muted ? "Muted" : "Un-muted", (player && player->isVideoPlayer()) ? "video" : "audio", m_isVisibleInViewport ? "" : "not ");
 
     if (shouldBeSuspended && !isSuspended()) {

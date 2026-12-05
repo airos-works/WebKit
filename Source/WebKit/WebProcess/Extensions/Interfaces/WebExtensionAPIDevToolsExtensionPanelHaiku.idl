@@ -1,0 +1,15 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// An ExtensionPanel: shown and hidden, searched (the tools' search field
+// while the panel shows), and its status bar buttons.
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPIDevToolsExtensionPanelHaiku {
+    [RaisesStringException, NeedsPageIdentifier] WebExtensionAPIDevToolsButtonHaiku createStatusBarButton(DOMString iconPath, [Optional] DOMString tooltipText, [Optional] boolean disabled);
+    readonly attribute WebExtensionAPIEvent onShown;
+    readonly attribute WebExtensionAPIEvent onHidden;
+    readonly attribute WebExtensionAPIEvent onSearch;
+};

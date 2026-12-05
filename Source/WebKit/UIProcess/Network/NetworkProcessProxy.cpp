@@ -31,6 +31,9 @@
 #include "APIDataTask.h"
 #include "APIDataTaskClient.h"
 #include "APIHTTPCookieStore.h"
+#if PLATFORM(HAIKU) && USE(CURL)
+#include "WebCookieManagerMessages.h"
+#endif
 #include "APINavigation.h"
 #include "APIPageConfiguration.h"
 #include "APIURLRequest.h"
@@ -77,6 +80,9 @@
 #include "WebProcessMessages.h"
 #include "WebProcessPool.h"
 #include "WebProcessProxy.h"
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+#include <WebCore/CurlNetworkSettingsHaiku.h>
+#endif
 #include "WebProcessProxyMessages.h"
 #include "WebPushMessage.h"
 #include "WebResourceLoadStatisticsStore.h"
@@ -145,6 +151,30 @@ NODELETE static WeakHashSet<NetworkProcessProxy>& networkProcessesSet()
 }
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(NetworkProcessProxy);
+
+#if USE(SOUP) && USE(SUMMIT)
+static HashMap<PAL::SessionID, String>& torSettingsSoup()
+{
+    static NeverDestroyed<HashMap<PAL::SessionID, String>> settings;
+    return settings;
+}
+
+void NetworkProcessProxy::setTorSettingsSoup(PAL::SessionID sessionID, String&& json)
+{
+    if (json.isEmpty())
+        torSettingsSoup().remove(sessionID);
+    else
+        torSettingsSoup().set(sessionID, json);
+    for (Ref networkProcess : allNetworkProcesses())
+        networkProcess->send(Messages::NetworkProcess::SetTorSettingsSoup(sessionID, json), 0);
+}
+#endif
+
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+static Vector<String>& cloakedTrackerHostsHaiku();
+static HashMap<PAL::SessionID, String>& networkSettingsHaiku();
+static HashSet<WebPageProxyIdentifier>& cloakCheckOffPagesHaiku();
+#endif
 
 Vector<Ref<NetworkProcessProxy>> NetworkProcessProxy::allNetworkProcesses()
 {
@@ -219,7 +249,7 @@ void NetworkProcessProxy::sendCreationParametersToNewProcess()
     parameters.urlSchemesRegisteredForCustomProtocols = WebProcessPool::urlSchemesWithCustomProtocolHandlers();
     parameters.localhostAliasesForTesting = LegacyGlobalSettings::singleton().hostnamesToRegisterAsLocal();
 
-#if !PLATFORM(GTK) && !PLATFORM(WPE) // GTK and WPE don't use defaultNetworkProcess
+#if !PLATFORM(GTK) && !PLATFORM(WPE) && !PLATFORM(HAIKU) // These ports add only their own store after process creation.
     parameters.websiteDataStoreParameters = WebsiteDataStore::parametersFromEachWebsiteDataStore();
     WebsiteDataStore::forEachWebsiteDataStore([&](auto& websiteDataStore) {
         addSession(websiteDataStore, SendParametersToNetworkProcess::No);
@@ -300,6 +330,24 @@ NetworkProcessProxy::NetworkProcessProxy()
     sendCreationParametersToNewProcess();
     updateProcessAssertion();
     networkProcessesSet().add(*this);
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    if (auto phases = webRequestBlockingPhasesHaiku())
+        send(Messages::NetworkProcess::SetWebRequestBlockingPhasesHaiku(phases), 0);
+    if (!declarativeNetRequestOrderHaiku().isEmpty())
+        send(Messages::NetworkProcess::SetDeclarativeNetRequestOrderHaiku(declarativeNetRequestOrderHaiku()), 0);
+#endif
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    if (!cloakedTrackerHostsHaiku().isEmpty())
+        send(Messages::NetworkProcess::SetCloakedTrackerHostsHaiku(cloakedTrackerHostsHaiku()), 0);
+    for (auto page : cloakCheckOffPagesHaiku())
+        send(Messages::NetworkProcess::SetCloakedTrackerCheckHaiku(page, false), 0);
+    for (auto& [sessionID, json] : networkSettingsHaiku())
+        send(Messages::NetworkProcess::SetNetworkSettingsHaiku(sessionID, json), 0);
+#endif
+#if USE(SOUP) && USE(SUMMIT)
+    for (auto& [sessionID, json] : torSettingsSoup())
+        send(Messages::NetworkProcess::SetTorSettingsSoup(sessionID, json), 0);
+#endif
 #if PLATFORM(IOS_FAMILY)
     addBackgroundStateObservers();
 #endif
@@ -711,8 +759,15 @@ void NetworkProcessProxy::logDiagnosticMessage(WebPageProxyIdentifier pageID, co
 
 void NetworkProcessProxy::terminateWebProcess(WebCore::ProcessIdentifier webProcessIdentifier, IPC::MessageName invalidMessageName)
 {
-    if (auto process = WebProcessProxy::processForIdentifier(webProcessIdentifier))
+    if (auto process = WebProcessProxy::processForIdentifier(webProcessIdentifier)) {
+#if USE(SUMMIT)
+        // Nothing else shows why the process ended (release logging is off):
+        // a message the process's shared preferences do not allow, as a page
+        // with other preferences than the first one in it sends (#305).
+        WTFLogAlways("Summit: the network process refused a message of web process %d (%s); it is ended", process->processID(), description(invalidMessageName).characters());
+#endif
         process->requestTermination(ProcessTerminationReason::RequestedByNetworkProcess, invalidMessageName);
+    }
 }
 
 void NetworkProcessProxy::processHasUnresponseServiceWorker(WebCore::ProcessIdentifier processIdentifier)
@@ -1560,6 +1615,12 @@ void NetworkProcessProxy::addSession(WebsiteDataStore& store, SendParametersToNe
     // DispatchMessageEvenWhenWaitingForSyncReply flag.
     if (canSendMessage() && sendParametersToNetworkProcess == SendParametersToNetworkProcess::Yes)
         send(Messages::NetworkProcess::AddWebsiteDataStore { store.parameters() }, 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);
+#if PLATFORM(HAIKU) && USE(CURL)
+    // The UI observer set survives a NetworkProcess restart. Reinstall the
+    // backend observer after the session is recreated on this connection.
+    if (canSendMessage() && store.cookieStore().hasObservers())
+        send(Messages::WebCookieManager::StartObservingCookieChanges(store.sessionID()), 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);
+#endif
 }
 
 void NetworkProcessProxy::removeSession(WebsiteDataStore& websiteDataStore, CompletionHandler<void(String&&)>&& completionHandler)
@@ -2123,6 +2184,88 @@ void NetworkProcessProxy::cookiesDidChange(PAL::SessionID sessionID)
     if (RefPtr websiteDataStore = websiteDataStoreFromSessionID(sessionID))
         protect(websiteDataStore->cookieStore())->cookiesDidChange();
 }
+
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+static Vector<String>& cloakedTrackerHostsHaiku()
+{
+    static NeverDestroyed<Vector<String>> hosts;
+    return hosts;
+}
+
+static HashSet<WebPageProxyIdentifier>& cloakCheckOffPagesHaiku()
+{
+    static NeverDestroyed<HashSet<WebPageProxyIdentifier>> pages;
+    return pages;
+}
+
+static HashMap<PAL::SessionID, String>& networkSettingsHaiku()
+{
+    static NeverDestroyed<HashMap<PAL::SessionID, String>> settings;
+    return settings;
+}
+
+void NetworkProcessProxy::setNetworkSettingsHaiku(PAL::SessionID sessionID, String&& json)
+{
+    if (json.isEmpty())
+        networkSettingsHaiku().remove(sessionID);
+    else
+        networkSettingsHaiku().set(sessionID, json);
+    for (Ref networkProcess : allNetworkProcesses())
+        networkProcess->send(Messages::NetworkProcess::SetNetworkSettingsHaiku(sessionID, json), 0);
+    // The session's web processes fetch media themselves.
+    for (Ref webProcess : WebProcessProxy::allProcesses()) {
+        if (webProcess->websiteDataStore() && webProcess->sessionID() == sessionID)
+            webProcess->send(Messages::WebProcess::SetNetworkSettingsHaiku(json), 0);
+    }
+    // And this process's own requests (WebAuthn's well-known files) follow
+    // the profile's (the application marks its session's settings).
+    if (!json.isEmpty()) {
+        if (auto settings = WebCore::CurlNetworkSettingsHaiku::create(sessionID.toUInt64(), !sessionID.isEphemeral(), json); settings && settings->isProcessDefaultHaiku())
+            WebCore::CurlNetworkSettingsHaiku::setProcessDefaultHaiku(WTF::move(settings));
+    }
+}
+
+String NetworkProcessProxy::networkSettingsJSONHaiku(PAL::SessionID sessionID)
+{
+    return networkSettingsHaiku().get(sessionID);
+}
+
+void NetworkProcessProxy::setCloakedTrackerHostsHaiku(Vector<String>&& hosts)
+{
+    cloakedTrackerHostsHaiku() = WTF::move(hosts);
+    for (Ref networkProcess : allNetworkProcesses())
+        networkProcess->send(Messages::NetworkProcess::SetCloakedTrackerHostsHaiku(cloakedTrackerHostsHaiku()), 0);
+}
+
+void NetworkProcessProxy::setCloakedTrackerCheckHaiku(WebPageProxyIdentifier page, bool checks)
+{
+    bool changed = checks ? cloakCheckOffPagesHaiku().remove(page) : cloakCheckOffPagesHaiku().add(page).isNewEntry;
+    if (!changed)
+        return;
+    for (Ref networkProcess : allNetworkProcesses())
+        networkProcess->send(Messages::NetworkProcess::SetCloakedTrackerCheckHaiku(page, checks), 0);
+}
+
+void NetworkProcessProxy::protectionEventHaiku(WebPageProxyIdentifier pageIdentifier, String&& kind, URL&& url, String&& canonicalName, String&& type)
+{
+    if (RefPtr page = WebProcessProxy::webPage(pageIdentifier))
+        page->summitProtectionEventHaiku(kind, WTF::move(url), canonicalName, type);
+}
+#endif
+
+#if USE(SUMMIT_COOKIE_CHANGES)
+void NetworkProcessProxy::cookiesDidChangeWithDetails(PAL::SessionID sessionID, const Vector<WebCore::CookieChange>& changes)
+{
+    if (changes.isEmpty())
+        return;
+    if (RefPtr websiteDataStore = websiteDataStoreFromSessionID(sessionID)) {
+        // The session lookup is global. Accept details only from the process
+        // currently owning this registered store, including after a restart.
+        if (websiteDataStore->networkProcessIfExists() == this && m_websiteDataStores.contains(*websiteDataStore))
+            protect(websiteDataStore->cookieStore())->cookiesDidChange(changes);
+    }
+}
+#endif
 
 void NetworkProcessProxy::notifyMediaStreamingActivity(bool activity)
 {

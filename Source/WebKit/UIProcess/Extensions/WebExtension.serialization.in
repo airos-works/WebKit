@@ -31,7 +31,7 @@ header: "WebExtension.h"
 };
 
 header: "WebExtensionTab.h"
-[Nested] enum class WebKit::WebExtensionTab::ChangedProperties : uint16_t {
+[Nested] enum class WebKit::WebExtensionTab::ChangedProperties : uint32_t {
     Loading,
     Muted,
     Pinned,
@@ -40,7 +40,17 @@ header: "WebExtensionTab.h"
     Size,
     Title,
     URL,
-    ZoomFactor
+    ZoomFactor,
+#if USE(SUMMIT_EXTENSIONS)
+    GroupIdentifier,
+    Icon,
+    Discarded,
+    AutoDiscardable,
+    Hidden,
+    Attention,
+    SharingState,
+    SplitView,
+#endif
 };
 
 header: "WebExtensionWindow.h"

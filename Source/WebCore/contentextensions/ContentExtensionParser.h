@@ -30,6 +30,11 @@
 #include <system_error>
 #include <wtf/Forward.h>
 #include <wtf/Vector.h>
+#if USE(SUMMIT)
+#include <wtf/HashSet.h>
+#include <wtf/JSONValues.h>
+#include <wtf/text/StringHash.h>
+#endif
 
 namespace WebCore {
 
@@ -46,6 +51,15 @@ enum class CSSSelectorsAllowed : bool {
 
 WEBCORE_EXPORT std::expected<Vector<ContentExtensionRule>, std::error_code> parseRuleList(const String&, CSSSelectorsAllowed);
 WEBCORE_EXPORT bool isValidCSSSelector(const String&);
+
+#if USE(SUMMIT)
+// A list with hiding rules parsed off the main thread, in three steps: the JSON and the hiding rules' selectors
+// on any thread, the selectors checked with isValidCSSSelector() on the main thread (the CSS parser needs it), then
+// the rules, those with the selectors found invalid left out as parseRuleList(const String&, Yes) leaves them out.
+WEBCORE_EXPORT std::expected<Ref<JSON::Array>, std::error_code> parseRuleListJSON(const String&);
+WEBCORE_EXPORT Vector<String> cssDisplayNoneSelectors(const JSON::Array&);
+WEBCORE_EXPORT std::expected<Vector<ContentExtensionRule>, std::error_code> parseRuleList(const JSON::Array&, const HashSet<String>& invalidSelectors);
+#endif
 
 CSSParserContext contentExtensionCSSParserContext();
 

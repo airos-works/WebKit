@@ -29,12 +29,15 @@
 
 #include "LibWebRTCProvider.h"
 #include "LibWebRTCUtils.h"
-#include "RTCIceCandidate.h"
+#include "RTCIceCandidatePair.h"
 #include <wtf/TZoneMallocInlines.h>
 
 ALLOW_UNUSED_PARAMETERS_BEGIN
 
+#include <webrtc/api/jsep.h>
 #include <webrtc/p2p/base/ice_transport_internal.h>
+#include <webrtc/pc/session_description.h>
+#include <webrtc/rtc_base/thread.h>
 
 ALLOW_UNUSED_PARAMETERS_END
 
@@ -84,6 +87,9 @@ public:
     static Ref<LibWebRTCIceTransportBackendObserver> create(RTCIceTransportBackendClient& client, Ref<webrtc::IceTransportInterface> backend) { return adoptRef(*new LibWebRTCIceTransportBackendObserver(client, WTF::move(backend))); }
 
     void start();
+    RTCIceRole startObservingRole();
+    void checkForClosure();
+    String transportName();
     void stop();
 
 private:
@@ -95,6 +101,8 @@ private:
 
     void processSelectedCandidatePairChanged(const webrtc::Candidate&, const webrtc::Candidate&);
 
+    // Accessed on the network thread, including after the transport is retired.
+    std::string m_transportName;
     const Ref<webrtc::IceTransportInterface> m_backend;
     WeakPtr<RTCIceTransportBackendClient> m_client;
 };
@@ -111,6 +119,7 @@ void LibWebRTCIceTransportBackendObserver::start()
         auto* internal = m_backend->internal();
         if (!internal)
             return;
+        m_transportName = internal->transport_name();
         internal->SubscribeIceTransportStateChanged(this, [weakThis = ThreadSafeWeakPtr { * this }](auto* transport) {
             if (RefPtr protectedThis = weakThis.get())
                 protectedThis->onIceTransportStateChanged(transport);
@@ -147,6 +156,64 @@ void LibWebRTCIceTransportBackendObserver::start()
     });
 }
 
+static RTCIceRole toRTCIceRole(webrtc::IceRole role)
+{
+    switch (role) {
+    case webrtc::ICEROLE_CONTROLLING:
+        return RTCIceRole::Controlling;
+    case webrtc::ICEROLE_CONTROLLED:
+        return RTCIceRole::Controlled;
+    case webrtc::ICEROLE_UNKNOWN:
+        return RTCIceRole::Unknown;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+RTCIceRole LibWebRTCIceTransportBackendObserver::startObservingRole()
+{
+    // Snapshot and subscribe on the owning thread before the answer becomes visible to script.
+    return LibWebRTCProvider::networkThread().BlockingCall([this] {
+        auto* internal = m_backend->internal();
+        if (!internal)
+            return RTCIceRole::Unknown;
+        internal->AddRoleChangedCallback(this, [weakThis = ThreadSafeWeakPtr { *this }](webrtc::IceRole role) {
+            callOnMainThread([weakThis, role] {
+                RefPtr observer = weakThis.get();
+                if (observer) {
+                    if (RefPtr client = observer->m_client.get())
+                        client->onRoleChanged(toRTCIceRole(role));
+                }
+            });
+        });
+        return toRTCIceRole(internal->GetIceRole());
+    });
+}
+
+String LibWebRTCIceTransportBackendObserver::transportName()
+{
+    return LibWebRTCProvider::networkThread().BlockingCall([this] {
+        if (m_transportName.empty()) {
+            if (auto* internal = m_backend->internal())
+                m_transportName = internal->transport_name();
+        }
+        return fromStdString(m_transportName).isolatedCopy();
+    });
+}
+
+void LibWebRTCIceTransportBackendObserver::checkForClosure()
+{
+    LibWebRTCProvider::callOnWebRTCNetworkThread([protectedThis = Ref { *this }] {
+        // libwebrtc retains transports needed for rollback. Clear() detaches
+        // the public handle only when the native transport is actually retired.
+        if (protectedThis->m_backend->internal())
+            return;
+        callOnMainThread([protectedThis] {
+            if (RefPtr client = protectedThis->m_client.get())
+                client->onStateChanged(RTCIceTransportState::Closed);
+        });
+    });
+}
+
 void LibWebRTCIceTransportBackendObserver::stop()
 {
     m_client = nullptr;
@@ -154,6 +221,7 @@ void LibWebRTCIceTransportBackendObserver::stop()
         auto* internal = m_backend->internal();
         if (!internal)
             return;
+        internal->RemoveRoleChangedCallback(this);
         internal->RemoveGatheringStateCallback(this);
         internal->UnsubscribeNetworkRouteChanged(this);
     });
@@ -177,20 +245,26 @@ void LibWebRTCIceTransportBackendObserver::onGatheringStateChanged(webrtc::IceTr
 
 void LibWebRTCIceTransportBackendObserver::onNetworkRouteChanged(std::optional<webrtc::NetworkRoute>)
 {
-    if (auto selectedPair = m_backend->internal()->GetSelectedCandidatePair())
+    if (auto selectedPair = m_backend->internal()->GetSelectedCandidatePair()) {
         processSelectedCandidatePairChanged(selectedPair->local_candidate(), selectedPair->remote_candidate());
+        return;
+    }
+    callOnMainThread([protectedThis = Ref { *this }] {
+        if (RefPtr client = protectedThis->m_client.get())
+            client->onSelectedCandidatePairChanged(nullptr);
+    });
 }
 
 void LibWebRTCIceTransportBackendObserver::processSelectedCandidatePairChanged(const webrtc::Candidate& local, const webrtc::Candidate& remote)
 {
-    callOnMainThread([protectedThis = Ref { *this }, localSdp = fromStdString(local.ToString()).isolatedCopy(), remoteSdp = fromStdString(remote.ToString()).isolatedCopy(), localFields = convertIceCandidate(local).isolatedCopy(), remoteFields = convertIceCandidate(remote).isolatedCopy()]() mutable {
+    callOnMainThread([protectedThis = Ref { *this }, localSdp = fromStdString(local.ToCandidateAttribute(true)).isolatedCopy(), remoteSdp = fromStdString(remote.ToCandidateAttribute(true)).isolatedCopy(), localFields = convertIceCandidate(local).isolatedCopy(), remoteFields = convertIceCandidate(remote).isolatedCopy()]() mutable {
         RefPtr client = protectedThis->m_client.get();
         if (!client)
             return;
 
         auto local = RTCIceCandidate::create(localSdp, emptyString(), WTF::move(localFields));
         auto remote = RTCIceCandidate::create(remoteSdp, emptyString(), WTF::move(remoteFields));
-        client->onSelectedCandidatePairChanged(WTF::move(local), WTF::move(remote));
+        client->onSelectedCandidatePairChanged(RTCIceCandidatePair::create(WTF::move(local), WTF::move(remote)));
     });
 }
 
@@ -208,6 +282,50 @@ void LibWebRTCIceTransportBackend::registerClient(RTCIceTransportBackendClient& 
     ASSERT(!m_observer);
     lazyInitialize(m_observer, LibWebRTCIceTransportBackendObserver::create(client, m_backend.get()));
     m_observer->start();
+}
+
+RTCIceRole LibWebRTCIceTransportBackend::startObservingRole()
+{
+    return m_observer->startObservingRole();
+}
+
+RTCIceTransportDescription LibWebRTCIceTransportBackend::description(const RTCSessionDescription& description, RTCIceComponent component)
+{
+    if (m_transportName.isNull())
+        m_transportName = m_observer->transportName();
+    if (m_transportName.isEmpty())
+        return { };
+
+    auto parsed = parseSessionDescription(description, nullptr);
+    if (!parsed)
+        return { };
+    const auto& contents = parsed->description()->contents();
+    auto section = std::ranges::find(contents, makeUTF8CString(m_transportName).toStdString(), &webrtc::ContentInfo::mid);
+    if (section == contents.end() || section->rejected)
+        return { };
+    const auto* transport = parsed->description()->GetTransportDescriptionByName(section->mid());
+    if (!transport)
+        return { };
+
+    RTCIceTransportDescription result;
+    result.parameters = RTCIceParameters { fromStdString(transport->ice_ufrag), fromStdString(transport->ice_pwd) };
+    size_t index = section - contents.begin();
+    std::optional<unsigned short> mLineIndex;
+    if (index <= std::numeric_limits<unsigned short>::max())
+        mLineIndex = static_cast<unsigned short>(index);
+    if (auto* candidates = parsed->candidates(index)) {
+        for (auto& candidate : candidates->candidates()) {
+            auto fields = convertIceCandidate(candidate->candidate());
+            if (fields.component == component)
+                result.candidates.append(RTCIceCandidate::create(fromStdString(candidate->ToString()), m_transportName, WTF::move(fields), mLineIndex));
+        }
+    }
+    return result;
+}
+
+void LibWebRTCIceTransportBackend::checkForClosure()
+{
+    m_observer->checkForClosure();
 }
 
 void LibWebRTCIceTransportBackend::unregisterClient()

@@ -40,6 +40,13 @@ enum class WebExtensionMenuItemContextType : uint16_t {
     Selection =  1 << 7,
     Tab       =  1 << 8,
     Video     =  1 << 9,
+#if USE(SUMMIT_EXTENSIONS)
+    // Firefox's bookmark and Tools menu contexts, and its page action's
+    // button menu apart from the browser action's (Action).
+    Bookmark   = 1 << 10,
+    ToolsMenu  = 1 << 11,
+    PageAction = 1 << 12,
+#endif
 };
 
 static constexpr OptionSet<WebExtensionMenuItemContextType> allWebExtensionMenuItemContextTypes()
@@ -54,9 +61,34 @@ static constexpr OptionSet<WebExtensionMenuItemContextType> allWebExtensionMenuI
         WebExtensionMenuItemContextType::Page,
         WebExtensionMenuItemContextType::Selection,
         WebExtensionMenuItemContextType::Tab,
-        WebExtensionMenuItemContextType::Video
+        WebExtensionMenuItemContextType::Video,
+#if USE(SUMMIT_EXTENSIONS)
+        WebExtensionMenuItemContextType::Bookmark,
+        WebExtensionMenuItemContextType::ToolsMenu,
+        WebExtensionMenuItemContextType::PageAction,
+#endif
     };
 }
+
+#if USE(SUMMIT_EXTENSIONS)
+// What "all" names: every context but Firefox's tab, bookmark and Tools menu
+// ones (Chrome has none of those three).
+static constexpr OptionSet<WebExtensionMenuItemContextType> allContextsOfAllHaiku()
+{
+    return {
+        WebExtensionMenuItemContextType::Action,
+        WebExtensionMenuItemContextType::Audio,
+        WebExtensionMenuItemContextType::Editable,
+        WebExtensionMenuItemContextType::Frame,
+        WebExtensionMenuItemContextType::Image,
+        WebExtensionMenuItemContextType::Link,
+        WebExtensionMenuItemContextType::Page,
+        WebExtensionMenuItemContextType::Selection,
+        WebExtensionMenuItemContextType::Video,
+        WebExtensionMenuItemContextType::PageAction,
+    };
+}
+#endif
 
 } // namespace WebKit
 

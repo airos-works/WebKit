@@ -103,8 +103,10 @@ auto CSSValueConversion<AlignContent>::operator()(BuilderState& state, const CSS
             return CSS::Keyword::End { };
         case CSSValueID::Center:
             return CSS::Keyword::Center { };
+        case CSSValueID::FlowStart:
         case CSSValueID::FlexStart:
             return CSS::Keyword::FlexStart { };
+        case CSSValueID::FlowEnd:
         case CSSValueID::FlexEnd:
             return CSS::Keyword::FlexEnd { };
         default:
@@ -135,8 +137,10 @@ auto CSSValueConversion<AlignContent>::operator()(BuilderState& state, const CSS
             return { CSS::Keyword::End { }, overflowPosition };
         case CSSValueID::Center:
             return { CSS::Keyword::Center { }, overflowPosition };
+        case CSSValueID::FlowStart:
         case CSSValueID::FlexStart:
             return { CSS::Keyword::FlexStart { }, overflowPosition };
+        case CSSValueID::FlowEnd:
         case CSSValueID::FlexEnd:
             return { CSS::Keyword::FlexEnd { }, overflowPosition };
         default:

@@ -34,9 +34,13 @@
 #include <WebCore/GraphicsContextGLState.h>
 #include <memory>
 #include <wtf/Function.h>
+#if USE(SUMMIT)
+#include <wtf/MonotonicTime.h>
+#endif
 #include <wtf/TZoneMalloc.h>
 
 namespace WebCore {
+class GLContext;
 
 // Base class for GraphicsContextGL contexts that use ANGLE.
 class WEBCORE_EXPORT GraphicsContextGLANGLE : public GraphicsContextGL {
@@ -437,6 +441,18 @@ protected:
     bool m_failNextRenderbufferAllocation { false };
     GraphicsContextGLState m_state;
 
+#if USE(SUMMIT)
+    // ANGLE's external sharing context wraps this native context. Keep its
+    // handle alive until the ANGLE contexts have been destroyed.
+    std::shared_ptr<GLContext> m_nativeSharingContextHaiku;
+    bool m_destroyingContextHaiku { false };
+    // checkGPUStatus() runs on every draw: which robustness extension the
+    // context has is looked up once (0 unknown, 1 KHR, 2 EXT, 3 none), and
+    // the reset status is asked at most every few milliseconds.
+    uint8_t m_robustnessHaiku { 0 };
+    MonotonicTime m_lastResetStatusCheckHaiku;
+    unsigned m_statusChecksBeforeClockHaiku { 0 };
+#endif
     GCGLDisplay m_displayObj { nullptr };
 #if PLATFORM(COCOA)
     // The EGL_PLATFORM_ANGLE_DISPLAY_KEY_ANGLE of m_displayObj.

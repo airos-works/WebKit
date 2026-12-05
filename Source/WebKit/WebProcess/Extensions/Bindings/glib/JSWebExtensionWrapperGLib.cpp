@@ -20,7 +20,8 @@
 #include "config.h"
 #include "JSWebExtensionWrapper.h"
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+// Summit WebExtensions (WPE) has its own, in the generated bindings.
+#if ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)
 
 #include "JSWebExtensionAPIEvent.h"
 #include "JSWebExtensionAPIPort.h"
@@ -48,4 +49,4 @@ JSClassRef JSWebExtensionAPIPort::portClassSingleton()
 
 } // namespace WebKit
 
-#endif // ENABLE(WK_WEB_EXTENSIONS)
+#endif // ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)

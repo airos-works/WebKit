@@ -1,0 +1,17 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// An ExtensionSidebarPane: an object (setObject, setExpression) or a page of
+// the extension's (setPage) in a tab of the panel's side.
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPIDevToolsExtensionSidebarPaneHaiku {
+    [RaisesStringException, NeedsPageIdentifier] void setObject([Serialization=JSON, ValuesAllowed] any jsonObject, [Optional] DOMString rootTitle, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier] void setExpression(DOMString expression, [Optional] DOMString rootTitle, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier] void setPage(DOMString path);
+    [RaisesStringException, NeedsPageIdentifier] void setHeight(DOMString height);
+    readonly attribute WebExtensionAPIEvent onShown;
+    readonly attribute WebExtensionAPIEvent onHidden;
+};

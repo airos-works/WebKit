@@ -33,7 +33,7 @@
 #include <mach/thread_switch.h>
 #endif
 
-#if PAS_OS(LINUX) || PAS_OS(WINDOWS) || PAS_OS(FREEBSD)
+#if PAS_OS(LINUX) || PAS_OS(WINDOWS) || PAS_OS(FREEBSD) || PAS_OS(HAIKU)
 
 #if PAS_OS(LINUX)
 #include <linux/futex.h>
@@ -43,6 +43,8 @@
 #include <synchapi.h>
 #elif PAS_OS(FREEBSD)
 #include <sys/umtx.h>
+#elif PAS_OS(HAIKU)
+#include <pthread.h>
 #endif
 
 #if PAS_OS(LINUX)
@@ -85,6 +87,45 @@ static inline long pas_lock_futex_wake(unsigned* addr)
 {
     return _umtx_op(addr, UMTX_OP_WAKE_PRIVATE, 1, NULL, NULL);
 }
+#elif PAS_OS(HAIKU)
+/* Haiku has no futex: waiters sleep on a condition variable picked by the lock's address. A waiter
+   checks the value under the bucket's mutex, and the unlocker stores 0 before it takes that mutex to
+   wake, so a wake-up cannot be lost. Locks share buckets, so every waiter of the bucket is woken. */
+#define PAS_LOCK_HAIKU_BUCKETS 64
+
+struct pas_lock_haiku_bucket {
+    pthread_mutex_t mutex;
+    pthread_cond_t condition;
+};
+
+static struct pas_lock_haiku_bucket pas_lock_haiku_buckets[PAS_LOCK_HAIKU_BUCKETS] = {
+    [0 ... PAS_LOCK_HAIKU_BUCKETS - 1] = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER }
+};
+
+static inline struct pas_lock_haiku_bucket* pas_lock_haiku_bucket_for(unsigned* addr)
+{
+    uintptr_t key = (uintptr_t)addr;
+    key ^= key >> 6;
+    key ^= key >> 12;
+    return pas_lock_haiku_buckets + (key % PAS_LOCK_HAIKU_BUCKETS);
+}
+
+static inline void pas_lock_futex_wait(unsigned* addr, unsigned val)
+{
+    struct pas_lock_haiku_bucket* bucket = pas_lock_haiku_bucket_for(addr);
+    pthread_mutex_lock(&bucket->mutex);
+    if (__atomic_load_n(addr, __ATOMIC_ACQUIRE) == val)
+        pthread_cond_wait(&bucket->condition, &bucket->mutex);
+    pthread_mutex_unlock(&bucket->mutex);
+}
+
+static inline void pas_lock_futex_wake(unsigned* addr)
+{
+    struct pas_lock_haiku_bucket* bucket = pas_lock_haiku_bucket_for(addr);
+    pthread_mutex_lock(&bucket->mutex);
+    pthread_cond_broadcast(&bucket->condition);
+    pthread_mutex_unlock(&bucket->mutex);
+}
 #endif
 
 void pas_lock_lock_slow(pas_lock* lock, unsigned expected)
@@ -115,6 +156,6 @@ void pas_lock_unlock_slow(pas_lock* lock)
     pas_lock_futex_wake(&lock->futex);
 }
 
-#endif /* PAS_OS(LINUX) || PAS_OS(WINDOWS) || PAS_OS(FREEBSD) */
+#endif /* PAS_OS(LINUX) || PAS_OS(WINDOWS) || PAS_OS(FREEBSD) || PAS_OS(HAIKU) */
 
 #endif /* LIBPAS_ENABLED */

@@ -37,6 +37,12 @@
 #include "WebAudioBufferList.h"
 #endif
 
+#if PLATFORM(HAIKU)
+#include "HaikuAudioData.h"
+#include <wtf/MainThread.h>
+#include <wtf/MediaTime.h>
+#endif
+
 namespace WebCore {
 
 #if !RELEASE_LOG_DISABLED
@@ -146,6 +152,21 @@ void SpeechRecognitionCaptureSourceImpl::audioSamplesAvailable(const WTF::MediaT
     callOnMainThread([weakThis = WeakPtr { *this }, dataSource = WTF::move(dataSource), time, audioDescription, sampleCount] {
         if (CheckedPtr checkedThis = weakThis.get())
             checkedThis->pullSamplesAndCallDataCallback(dataSource.get(), time, audioDescription, sampleCount);
+    });
+#elif PLATFORM(HAIKU)
+    // The capture node's thread (Summit #159). The samples are the caller's
+    // for the time of this call only, so a copy goes to the main thread,
+    // where the recogniser's task takes them.
+    auto* audio = dynamicDowncast<HaikuAudioData>(data);
+    if (!audio)
+        return;
+    callOnMainThread([weakThis = WeakPtr { *this }, samples = Vector<float>(audio->samples()), channels = audio->channelCount(), rate = description.sampleRate(), time, sampleCount] {
+        CheckedPtr checkedThis = weakThis.get();
+        if (!checkedThis)
+            return;
+        HaikuAudioData data(samples.span(), channels);
+        HaikuAudioStreamDescription description(rate, channels);
+        checkedThis->m_dataCallback(time, data, description, sampleCount);
     });
 #endif
 }

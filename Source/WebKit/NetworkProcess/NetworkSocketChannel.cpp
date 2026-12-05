@@ -30,6 +30,11 @@
 #include "NetworkConnectionToWebProcess.h"
 #include "NetworkProcess.h"
 #include "NetworkSession.h"
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+#include "NetworkProcessProxyMessages.h"
+#include "ResourceLoadInfo.h"
+#include <WebCore/ResourceError.h>
+#endif
 #include "WebSocketChannelMessages.h"
 #include "WebSocketTask.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -113,7 +118,35 @@ void NetworkSocketChannel::close(int32_t code, const String& reason)
 void NetworkSocketChannel::didConnect(const String& subprotocol, const String& extensions)
 {
     send(Messages::WebSocketChannel::DidConnect { subprotocol, extensions });
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // onCompleted comes after onHeadersReceived: the curl backend reports
+    // the connection before the handshake response.
+    if (m_webRequestResponseHaiku || !m_webRequestLoadInfoHaiku)
+        sendWebRequestCompletionHaiku({ });
+    else
+        m_webRequestConnectedHaiku = true;
+#endif
 }
+
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+void NetworkSocketChannel::setWebRequestLoadInfoHaiku(ResourceLoadInfo&& loadInfo)
+{
+    m_webRequestLoadInfoHaiku = std::make_unique<ResourceLoadInfo>(WTF::move(loadInfo));
+}
+
+void NetworkSocketChannel::sendWebRequestCompletionHaiku(const ResourceError& error)
+{
+    // onCompleted once the connection is open, onErrorOccurred when the
+    // handshake fails (as in Chrome); nothing after that.
+    if (!m_webRequestLoadInfoHaiku || m_webRequestCompletedHaiku)
+        return;
+    m_webRequestCompletedHaiku = true;
+    auto loadInfo = *m_webRequestLoadInfoHaiku;
+    loadInfo.eventTimestamp = WallTime::now();
+    if (RefPtr parent = NetworkProcess::singleton().parentProcessConnection())
+        parent->send(Messages::NetworkProcessProxy::ResourceLoadDidCompleteWithError(m_webPageProxyID, loadInfo, error.isNull() && m_webRequestResponseHaiku ? *m_webRequestResponseHaiku : ResourceResponse { }, error), 0);
+}
+#endif
 
 void NetworkSocketChannel::didReceiveText(const String& text)
 {
@@ -127,6 +160,14 @@ void NetworkSocketChannel::didReceiveBinaryData(std::span<const uint8_t> data)
 
 void NetworkSocketChannel::didClose(unsigned short code, const String& reason)
 {
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    if (m_webRequestLoadInfoHaiku && !m_webRequestCompletedHaiku) {
+        if (m_webRequestConnectedHaiku)
+            sendWebRequestCompletionHaiku({ });
+        else
+            sendWebRequestCompletionHaiku(ResourceError { String { }, 0, m_webRequestLoadInfoHaiku->originalURL, "net::ERR_CONNECTION_CLOSED"_s, ResourceError::Type::General });
+    }
+#endif
     if (m_errorTimer.isActive()) {
         m_closeInfo = std::make_pair(code, reason);
         return;
@@ -152,11 +193,32 @@ void NetworkSocketChannel::sendDelayedError()
 
 void NetworkSocketChannel::didSendHandshakeRequest(ResourceRequest&& request)
 {
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // onBeforeRequest, onBeforeSendHeaders and onSendHeaders observers get
+    // the handshake as sent (blocking listeners were asked before).
+    if (m_webRequestLoadInfoHaiku) {
+        auto loadInfo = *m_webRequestLoadInfoHaiku;
+        loadInfo.eventTimestamp = WallTime::now();
+        if (RefPtr parent = NetworkProcess::singleton().parentProcessConnection())
+            parent->send(Messages::NetworkProcessProxy::ResourceLoadDidSendRequest(m_webPageProxyID, loadInfo, request, std::nullopt), 0);
+    }
+#endif
     send(Messages::WebSocketChannel::DidSendHandshakeRequest { request });
 }
 
 void NetworkSocketChannel::didReceiveHandshakeResponse(ResourceResponse&& response)
 {
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    if (m_webRequestLoadInfoHaiku && !m_webRequestResponseHaiku) {
+        m_webRequestResponseHaiku = makeUnique<ResourceResponse>(response);
+        auto loadInfo = *m_webRequestLoadInfoHaiku;
+        loadInfo.eventTimestamp = WallTime::now();
+        if (RefPtr parent = NetworkProcess::singleton().parentProcessConnection())
+            parent->send(Messages::NetworkProcessProxy::ResourceLoadDidReceiveResponse(m_webPageProxyID, loadInfo, response), 0);
+        if (m_webRequestConnectedHaiku)
+            sendWebRequestCompletionHaiku({ });
+    }
+#endif
     response.sanitizeHTTPHeaderFields(ResourceResponse::SanitizationType::CrossOriginSafe);
     send(Messages::WebSocketChannel::DidReceiveHandshakeResponse { response });
 }

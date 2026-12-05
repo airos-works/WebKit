@@ -51,6 +51,16 @@ struct WebExtensionScriptInjectionParameters {
 
     WebExtensionContentWorldType world { WebExtensionContentWorldType::ContentScript };
     WebCore::UserStyleLevel styleLevel { WebCore::UserStyleLevel::Author };
+#if USE(SUMMIT_EXTENSIONS)
+    // tabs.insertCSS(): matchAboutBlank, and runAt when given (0 start,
+    // 1 end, 2 idle, as WebExtensionTabScriptRunAt).
+    bool matchAboutBlank { false };
+    std::optional<uint8_t> runAt;
+    // userScripts.execute(): its sources ((file, code) pairs, one set) and
+    // the USER_SCRIPT world (worldId, empty for the default one).
+    std::optional<Vector<std::pair<String, String>>> userScriptSources;
+    std::optional<String> userScriptWorldIdentifier;
+#endif
 };
 
 } // namespace WebKit

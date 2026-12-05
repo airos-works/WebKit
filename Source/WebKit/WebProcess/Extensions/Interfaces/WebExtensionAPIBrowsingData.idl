@@ -1,0 +1,33 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.browsingData, cleared by the host browser as it clears its own data:
+// https://developer.chrome.com/docs/extensions/reference/api/browsingData
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIBrowsingData {
+
+    [RaisesStringException] void remove([JSONValue] any options, [JSONValue] any dataToRemove, [Optional, CallbackHandler] function callback);
+    void settings([Optional, CallbackHandler] function callback);
+
+    [RaisesStringException] void removeAppcache([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeCache([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeCacheStorage([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeCookies([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeDownloads([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeFileSystems([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeFormData([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeHistory([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeIndexedDB([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeLocalStorage([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removePasswords([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removePluginData([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeServiceWorkers([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeWebSQL([JSONValue] any options, [Optional, CallbackHandler] function callback);
+
+};

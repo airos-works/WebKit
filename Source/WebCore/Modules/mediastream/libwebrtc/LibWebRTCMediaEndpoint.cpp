@@ -187,22 +187,6 @@ bool LibWebRTCMediaEndpoint::isNegotiationNeeded(uint32_t eventId) const
     return !m_isStopped ? m_backend->ShouldFireNegotiationNeededEvent(eventId) : false;
 }
 
-NODELETE static inline webrtc::SdpType sessionDescriptionType(RTCSdpType sdpType)
-{
-    switch (sdpType) {
-    case RTCSdpType::Offer:
-        return webrtc::SdpType::kOffer;
-    case RTCSdpType::Pranswer:
-        return webrtc::SdpType::kPrAnswer;
-    case RTCSdpType::Answer:
-        return webrtc::SdpType::kAnswer;
-    case RTCSdpType::Rollback:
-        return webrtc::SdpType::kRollback;
-    }
-    ASSERT_NOT_REACHED();
-    return webrtc::SdpType::kOffer;
-}
-
 void LibWebRTCMediaEndpoint::doSetLocalDescription(const RTCSessionDescription* description)
 {
     ASSERT(m_backend);
@@ -213,7 +197,7 @@ void LibWebRTCMediaEndpoint::doSetLocalDescription(const RTCSessionDescription* 
     }
 
     webrtc::SdpParseError error;
-    auto sessionDescription = webrtc::CreateSessionDescription(sessionDescriptionType(description->type()), std::string_view { byteCast<char>(makeUTF8CString(description->sdp()).span()) }, &error);
+    auto sessionDescription = parseSessionDescription(*description, &error);
 
     if (!sessionDescription) {
         protect(m_peerConnectionBackend)->setLocalDescriptionFailed(Exception { ExceptionCode::OperationError, fromStdString(error.description) });
@@ -234,7 +218,7 @@ void LibWebRTCMediaEndpoint::doSetRemoteDescription(const RTCSessionDescription&
     ASSERT(!m_isStopped);
 
     webrtc::SdpParseError error;
-    auto sessionDescription = webrtc::CreateSessionDescription(sessionDescriptionType(description.type()), std::string_view { byteCast<char>(makeUTF8CString(description.sdp()).span()) }, &error);
+    auto sessionDescription = parseSessionDescription(description, &error);
     if (!sessionDescription) {
         protect(m_peerConnectionBackend)->setRemoteDescriptionFailed(Exception { ExceptionCode::SyntaxError, fromStdString(error.description) });
         return;

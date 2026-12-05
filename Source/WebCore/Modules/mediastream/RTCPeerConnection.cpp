@@ -475,7 +475,7 @@ void RTCPeerConnection::setLocalDescription(RTCLocalSessionDescriptionInit&& loc
         RefPtr<RTCSessionDescription> description;
         if (!sdp.isEmpty() || (type != RTCSdpType::Offer && type != RTCSdpType::Answer))
             description = RTCSessionDescription::create(type, WTF::move(sdp));
-        protect(*protectedThis->m_backend)->setLocalDescription(description.get(), [protectedThis = protectedThis.releaseNonNull(), promise = DOMPromiseDeferred<void>(WTF::move(promise))](ExceptionOr<void>&& result) mutable {
+        protect(*protectedThis->m_backend)->setLocalDescription(type, description.get(), [protectedThis = protectedThis.releaseNonNull(), promise = DOMPromiseDeferred<void>(WTF::move(promise))](ExceptionOr<void>&& result) mutable {
             if (protectedThis->isClosed())
                 return;
             promise.settle(WTF::move(result));
@@ -502,7 +502,7 @@ void RTCPeerConnection::setRemoteDescription(RTCSessionDescriptionInit&& remoteD
         auto description = RTCSessionDescription::create(WTF::move(remoteDescription));
         if (description->type() == RTCSdpType::Offer && protectedThis->m_signalingState != RTCSignalingState::Stable && protectedThis->m_signalingState != RTCSignalingState::HaveRemoteOffer) {
             auto rollbackDescription = RTCSessionDescription::create(RTCSdpType::Rollback, String { emptyString() });
-            protect(*protectedThis->m_backend)->setLocalDescription(rollbackDescription.ptr(), [protectedThis = protectedThis.releaseNonNull(), description = WTF::move(description), promise = WTF::move(promise)](auto&&) mutable {
+            protect(*protectedThis->m_backend)->setLocalDescription(RTCSdpType::Rollback, rollbackDescription.ptr(), [protectedThis = protectedThis.releaseNonNull(), description = WTF::move(description), promise = WTF::move(promise)](auto&&) mutable {
                 if (protectedThis->isClosed())
                     return;
                 protect(*protectedThis->m_backend)->setRemoteDescription(description.get(), [protectedThis = protectedThis.copyRef(), promise = DOMPromiseDeferred<void>(WTF::move(promise))](ExceptionOr<void>&& result) mutable {
@@ -820,6 +820,8 @@ bool RTCPeerConnection::doClose()
 
     for (auto& transport : m_dtlsTransports)
         transport->close();
+    for (auto& transport : m_iceTransports)
+        transport->close();
 
     return true;
 }
@@ -944,10 +946,14 @@ void RTCPeerConnection::updateIceConnectionState(RTCIceConnectionState)
     });
 }
 
-NODELETE static bool isIceTransportUsedByTransceiver(const RTCIceTransport& iceTransport, RTCRtpTransceiver& transceiver)
+bool RTCPeerConnection::isIceTransportInUse(const RTCIceTransport& iceTransport) const
 {
-    auto* dtlsTransport = transceiver.sender().transport();
-    return dtlsTransport && &dtlsTransport->iceTransport() == &iceTransport;
+    if (m_sctpTransport && &m_sctpTransport->transport().iceTransport() == &iceTransport)
+        return true;
+    return std::ranges::any_of(m_transceiverSet.list(), [&](auto& transceiver) {
+        auto* dtlsTransport = transceiver->sender().transport();
+        return dtlsTransport && &dtlsTransport->iceTransport() == &iceTransport;
+    });
 }
 
 // https://w3c.github.io/webrtc-pc/#rtcpeerconnectionstate-enum
@@ -957,13 +963,7 @@ RTCPeerConnectionState RTCPeerConnection::computeConnectionState()
         return RTCPeerConnectionState::Closed;
 
     auto iceTransports = m_iceTransports;
-    iceTransports.removeAllMatching([&](auto& iceTransport) {
-        if (m_sctpTransport && &m_sctpTransport->transport().iceTransport() == iceTransport.ptr())
-            return false;
-        return std::ranges::all_of(m_transceiverSet.list(), [&iceTransport](auto& transceiver) {
-            return !isIceTransportUsedByTransceiver(iceTransport.get(), transceiver);
-        });
-    });
+    iceTransports.removeAllMatching([&](auto& iceTransport) { return !isIceTransportInUse(iceTransport); });
 
     auto dtlsTransports = m_dtlsTransports;
     dtlsTransports.removeAllMatching([&](auto& dtlsTransport) {
@@ -1011,13 +1011,7 @@ RTCIceConnectionState RTCPeerConnection::computeIceConnectionStateFromIceTranspo
 
     auto iceTransports = m_iceTransports;
 
-    iceTransports.removeAllMatching([&](auto& iceTransport) {
-        if (m_sctpTransport && &m_sctpTransport->transport().iceTransport() == iceTransport.ptr())
-            return false;
-        return std::ranges::all_of(m_transceiverSet.list(), [&iceTransport](auto& transceiver) {
-            return !isIceTransportUsedByTransceiver(iceTransport.get(), transceiver);
-        });
-    });
+    iceTransports.removeAllMatching([&](auto& iceTransport) { return !isIceTransportInUse(iceTransport); });
 
     if (std::ranges::any_of(iceTransports, [](auto& transport) { return transport->state() == RTCIceTransportState::Failed; }))
         return RTCIceConnectionState::Failed;
@@ -1053,6 +1047,13 @@ void RTCPeerConnection::processIceTransportStateChange(RTCIceTransport& iceTrans
 
 void RTCPeerConnection::processIceTransportChanges()
 {
+    // An answer may bundle media onto one transport, or rollback may discard
+    // a newly offered transport. Let the backend confirm which ones closed.
+    for (auto& transport : m_iceTransports) {
+        if (transport->state() != RTCIceTransportState::Closed && !isIceTransportInUse(transport))
+            transport->checkForClosure();
+    }
+
     auto newIceConnectionState = computeIceConnectionStateFromIceTransports();
     bool iceConnectionStateChanged = m_iceConnectionState != newIceConnectionState;
     m_iceConnectionState = newIceConnectionState;
@@ -1242,19 +1243,19 @@ Document* RTCPeerConnection::document()
     return downcast<Document>(scriptExecutionContext());
 }
 
-Ref<RTCIceTransport> RTCPeerConnection::getOrCreateIceTransport(UniqueRef<RTCIceTransportBackend>&& backend)
+Ref<RTCIceTransport> RTCPeerConnection::getOrCreateIceTransport(UniqueRef<RTCIceTransportBackend>&& backend, RTCIceComponent component)
 {
     auto index = m_iceTransports.findIf([&backend](auto& transport) { return backend.get() == transport->backend(); });
     if (index == notFound) {
         index = m_iceTransports.size();
-        m_iceTransports.append(RTCIceTransport::create(*protect(scriptExecutionContext()), WTF::move(backend), *this));
+        m_iceTransports.append(RTCIceTransport::create(*protect(scriptExecutionContext()), WTF::move(backend), *this, component));
     }
 
     return m_iceTransports[index].copyRef();
 }
 
 
-RefPtr<RTCDtlsTransport> RTCPeerConnection::getOrCreateDtlsTransport(std::unique_ptr<RTCDtlsTransportBackend>&& backend)
+RefPtr<RTCDtlsTransport> RTCPeerConnection::getOrCreateDtlsTransport(std::unique_ptr<RTCDtlsTransportBackend>&& backend, RTCIceComponent component)
 {
     if (!backend)
         return nullptr;
@@ -1267,7 +1268,7 @@ RefPtr<RTCDtlsTransport> RTCPeerConnection::getOrCreateDtlsTransport(std::unique
     if (index == notFound) {
         index = m_dtlsTransports.size();
         auto iceTransportBackend = backend->iceTransportBackend();
-        m_dtlsTransports.append(RTCDtlsTransport::create(*context, makeUniqueRefFromNonNullUniquePtr(WTF::move(backend)), getOrCreateIceTransport(WTF::move(iceTransportBackend))));
+        m_dtlsTransports.append(RTCDtlsTransport::create(*context, makeUniqueRefFromNonNullUniquePtr(WTF::move(backend)), getOrCreateIceTransport(WTF::move(iceTransportBackend), component)));
     }
 
     return m_dtlsTransports[index].copyRef();
@@ -1291,6 +1292,9 @@ void RTCPeerConnection::updateDescriptions(PeerConnectionBackend::DescriptionSta
     updateDescription(m_currentRemoteDescription, states.currentRemoteDescriptionSdpType, WTF::move(states.currentRemoteDescriptionSdp));
     updateDescription(m_pendingRemoteDescription, states.pendingRemoteDescriptionSdpType, WTF::move(states.pendingRemoteDescriptionSdp));
 
+    for (auto& transport : m_iceTransports)
+        transport->updateDescriptions(localDescription().get(), remoteDescription());
+
     if (states.signalingState) {
         setSignalingState(*states.signalingState);
 
@@ -1300,14 +1304,28 @@ void RTCPeerConnection::updateDescriptions(PeerConnectionBackend::DescriptionSta
     }
 }
 
+void RTCPeerConnection::updateNegotiatedIceRoles()
+{
+    for (auto& transceiver : m_transceiverSet.list()) {
+        if (transceiver->stopped())
+            continue;
+        if (RefPtr transport = transceiver->sender().transport())
+            transport->iceTransport().didApplyAnswer();
+        if (RefPtr transport = transceiver->receiver().transport())
+            transport->iceTransport().didApplyAnswer();
+    }
+    if (m_sctpTransport)
+        m_sctpTransport->transport().iceTransport().didApplyAnswer();
+}
+
 void RTCPeerConnection::updateTransceiverTransports()
 {
     for (auto& transceiver : m_transceiverSet.list()) {
         Ref sender = transceiver->sender();
-        sender->setTransport(getOrCreateDtlsTransport(sender->dtlsTransportBackend()));
+        sender->setTransport(getOrCreateDtlsTransport(sender->dtlsTransportBackend(), RTCIceComponent::Rtp));
 
         Ref receiver = transceiver->receiver();
-        receiver->setTransport(getOrCreateDtlsTransport(receiver->dtlsTransportBackend()));
+        receiver->setTransport(getOrCreateDtlsTransport(receiver->dtlsTransportBackend(), RTCIceComponent::Rtp));
     }
 }
 
@@ -1338,7 +1356,8 @@ void RTCPeerConnection::updateSctpBackend(std::unique_ptr<RTCSctpTransportBacken
         if (!context)
             return;
 
-        RefPtr dtlsTransport = getOrCreateDtlsTransport(sctpBackend->dtlsTransportBackend().moveToUniquePtr());
+        // Data channels use ICE component 1, including when bundled with RTP.
+        RefPtr dtlsTransport = getOrCreateDtlsTransport(sctpBackend->dtlsTransportBackend().moveToUniquePtr(), RTCIceComponent::Rtp);
         if (!dtlsTransport)
             return;
         sctpTransport = RTCSctpTransport::create(*context, makeUniqueRefFromNonNullUniquePtr(WTF::move(sctpBackend)), dtlsTransport.releaseNonNull());

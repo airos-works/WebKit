@@ -1,0 +1,17 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.pageCapture (Summit #393): a tab as MHTML, as File > Save Page As
+// writes it (#161).
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIPageCapture {
+
+    [RaisesStringException] void saveAsMHTML([JSONValue] any details, [Optional, CallbackHandler] function callback);
+
+};

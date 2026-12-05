@@ -65,7 +65,9 @@
 #include "AuthenticationChallengeProxy.h"
 #include "AuthenticationDecisionListener.h"
 #include "AuthenticationManager.h"
+#if !PLATFORM(HAIKU)
 #include "AuthenticatorManager.h"
+#endif
 #include "BrowsingContextGroup.h"
 #include "BrowsingWarning.h"
 #include "CallbackID.h"
@@ -206,6 +208,7 @@
 #include "WebPopupItem.h"
 #include "WebPreferences.h"
 #include "WebPreferencesKeys.h"
+#include <wtf/SetForScope.h>
 #include "WebProcess.h"
 #include "WebProcessActivityState.h"
 #include "WebProcessMessages.h"
@@ -214,6 +217,7 @@
 #include "WebProtectionSpace.h"
 #include "WebResourceLoadStatisticsStore.h"
 #include "WebScreenOrientationManagerProxy.h"
+#include "WebSensorProviderProxy.h"
 #include "WebSpeechSynthesisVoice.h"
 #include "WebURLSchemeHandler.h"
 #include "WebUserContentControllerProxy.h"
@@ -505,6 +509,14 @@
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 #include "WebExtensionController.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include "WebExtensionFrameParameters.h"
+#include "haiku/WebExtensionPrivacyControllerHaiku.h"
+#endif
+#endif
+
+#if PLATFORM(HAIKU)
+#include "StartupTraceHaiku.h"
 #endif
 
 #if ENABLE(WK_WEB_EXTENSIONS) && ENABLE(CONTENT_EXTENSIONS)
@@ -569,11 +581,26 @@
 
 namespace WebKit {
 
+#if OS(HAIKU)
+// A web process left for its size (WebProcessPool.cpp, #168).
+bool isBloatedProcessHaiku(const WebProcessProxy&);
+#endif
+
 using namespace WebCore;
 
 static constexpr Seconds resetRecentCrashCountDelay = 30_s;
 static constexpr unsigned maximumWebProcessRelaunchAttempts = 1;
+#if PLATFORM(HAIKU)
+// A page answers TryClose when its main thread gets to it. One busy with a
+// long task (a YouTube page loading on a Raspberry Pi runs scripts for
+// seconds) could not run a before-unload handler in time either, and waiting
+// for it kept tabs, windows and quitting for 10 to 60 seconds. As Firefox does
+// after dom.beforeunload_timeout_ms, the page is closed after a second; a
+// prompt the page shows stops the clock (runBeforeUnloadConfirmPanel()).
+static constexpr Seconds tryCloseTimeoutDelay = 1_s;
+#else
 static constexpr Seconds tryCloseTimeoutDelay = 50_ms;
+#endif
 
 NODELETE static WeakListHashSet<WebPageProxy>& leastRecentlyVisiblePages()
 {
@@ -992,7 +1019,7 @@ WebPageProxy::WebPageProxy(PageClient& pageClient, WebProcessProxy& process, Ref
     , m_pageGroup(*configuration->pageGroup())
     , m_preferences(configuration->preferences())
     , m_userContentController(configuration->userContentController())
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
     , m_webExtensionController(configuration->webExtensionController())
     , m_weakWebExtensionController(configuration->weakWebExtensionController())
 #endif
@@ -1054,7 +1081,7 @@ WebPageProxy::WebPageProxy(PageClient& pageClient, WebProcessProxy& process, Ref
 
     protect(preferences())->addPage(*this);
 
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
     if (RefPtr webExtensionController = this->webExtensionController())
         webExtensionController->addPage(*this);
 #endif
@@ -1230,7 +1257,7 @@ bool WebPageProxy::modelElementEnabled()
     return protect(preferences())->modelElementEnabled();
 }
 
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
 WebExtensionController* WebPageProxy::webExtensionController()
 {
     return m_webExtensionController.get() ?: m_weakWebExtensionController.get();
@@ -1643,7 +1670,14 @@ RefPtr<WebBackForwardListItem> WebPageProxy::backForwardItemForCachingOutgoingDo
         return nullptr;
     }
 
-    if (!fromItem || !shouldUseBackForwardCache()) {
+#if OS(HAIKU)
+    // A process left for its size (#168) is not kept for back/forward: it
+    // is to end and give its memory back.
+    bool useBackForwardCache = shouldUseBackForwardCache() && !isBloatedProcessHaiku(m_legacyMainFrameProcess.get());
+#else
+    bool useBackForwardCache = shouldUseBackForwardCache();
+#endif
+    if (!fromItem || !useBackForwardCache) {
         if (!fromItem)
             WEBPAGEPROXY_RELEASE_LOG(ProcessSwapping, "backForwardItemForCachingOutgoingDocument: Not caching the document in process pid %i there is no associated WebBackForwardListItem", m_legacyMainFrameProcess->processID());
         else
@@ -1929,6 +1963,12 @@ void WebPageProxy::didAttachToRunningProcess()
     m_webDeviceOrientationUpdateProviderProxy = WebDeviceOrientationUpdateProviderProxy::create(*this);
 #endif
 
+#if ENABLE(GENERIC_SENSORS)
+    // The old one first: it unregisters the same receiver.
+    m_sensorProviderProxy = nullptr;
+    m_sensorProviderProxy = WebSensorProviderProxy::create(*this);
+#endif
+
 #if !PLATFORM(IOS_FAMILY)
     auto currentOrientation = WebCore::naturalScreenOrientationType();
 #else
@@ -2086,6 +2126,12 @@ void WebPageProxy::initializeWebPage(const Site& site, WebCore::SandboxFlags eff
     WebPageInspectorController::pageWasAddedToProcess(browsingContextGroup, process, m_webPageID);
     // The WebProcess drops ConnectInspector for a frame it hasn't created yet.
     m_inspectorController->didCreateFrame(protect(*m_mainFrame));
+#if PLATFORM(HAIKU)
+    // After the page's web process ended: a target for the new one, which
+    // connected frontends attach to (after CreateWebPage on the connection).
+    // The first web page keeps the target the constructor made.
+    m_inspectorController->mainFrameProcessRelaunchedHaiku();
+#endif
 
     process->addVisitedLinkStoreUser(m_visitedLinkStore, identifier());
 
@@ -2142,9 +2188,9 @@ void WebPageProxy::close()
         dismissImmersiveElement([] { });
 #endif
 
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
-    if (m_webExtensionController)
-        m_webExtensionController->removePage(*this);
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
+    if (RefPtr webExtensionController = m_webExtensionController)
+        webExtensionController->removePage(*this);
     if (RefPtr webExtensionController = m_weakWebExtensionController.get())
         webExtensionController->removePage(*this);
 #endif
@@ -2276,15 +2322,35 @@ bool WebPageProxy::tryClose()
 
     // Close without delay if the process allows it. Our goal is to terminate
     // the process, so we check a per-process status bit.
+#if !PLATFORM(HAIKU)
     if (m_legacyMainFrameProcess->isSuddenTerminationEnabled())
         return true;
+#endif
 
+    // Haiku retains provisional approvals, so require a current process reply
+    // even when sudden termination was previously allowed. StopLoading sent by
+    // the native client is processed before this assessment on that connection.
+#if PLATFORM(HAIKU)
+    auto requestGeneration = ++internals().tryCloseRequestGeneration;
+    SUMMIT_QUIT_TRACE("TryClose %llu sent to the web process", static_cast<unsigned long long>(requestGeneration));
+#endif
     internals().tryCloseTimeoutTimer.startOneShot(tryCloseTimeoutDelay);
-    sendWithAsyncReply(Messages::WebPage::TryClose(), [weakThis = WeakPtr { *this }](bool shouldClose) {
+    sendWithAsyncReply(Messages::WebPage::TryClose(), [weakThis = WeakPtr { *this }
+#if PLATFORM(HAIKU)
+        , requestGeneration
+#endif
+    ](bool shouldClose) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
 
+#if PLATFORM(HAIKU)
+        SUMMIT_QUIT_TRACE("TryClose %llu answered: %s%s", static_cast<unsigned long long>(requestGeneration), shouldClose ? "close" : "stay",
+            protectedThis->internals().tryCloseRequestGeneration != requestGeneration ? " (too late)" : "");
+        // A reply to a timed-out attempt must not settle a subsequent retry.
+        if (protectedThis->internals().tryCloseRequestGeneration != requestGeneration)
+            return;
+#endif
         // If we timed out, don't ask the client to close again.
         if (!protectedThis->internals().tryCloseTimeoutTimer.isActive())
             return;
@@ -2292,12 +2358,19 @@ bool WebPageProxy::tryClose()
         protectedThis->internals().tryCloseTimeoutTimer.stop();
         if (shouldClose)
             protectedThis->askClientToClose();
+        else
+            protectedThis->m_uiClient->didCancelClose(protectedThis.get());
     });
     return false;
 }
 
 void WebPageProxy::tryCloseTimedOut()
 {
+#if PLATFORM(HAIKU)
+    // A late answer settles nothing.
+    ++internals().tryCloseRequestGeneration;
+    SUMMIT_QUIT_TRACE("TryClose timed out; closing the page");
+#endif
     WEBPAGEPROXY_RELEASE_LOG_ERROR(Process, "tryCloseTimedOut: Timed out waiting for the process to respond to the WebPage::TryClose IPC, closing the page now");
     askClientToClose();
 }
@@ -4856,6 +4929,24 @@ void WebPageProxy::performDragOperation(DragData& dragData, const String& dragSt
     if (!m_mainFrame)
         return;
 
+#if PLATFORM(HAIKU)
+    // A file dropped where the page takes nothing opens in the tab. The web
+    // process may only navigate to a file it was given read access to, as GTK
+    // grants here; wait for the grant so the navigation does not race it.
+    URL url { dragData.asURL() };
+    if (url.protocolIsFile()) {
+        protect(legacyMainFrameProcess())->assumeReadAccessToBaseURL(*this, url.string(), [weakThis = WeakPtr { *this }, dragData = WTF::move(dragData), sandboxExtensionHandle = WTF::move(sandboxExtensionHandle), sandboxExtensionsForUpload = WTF::move(sandboxExtensionsForUpload)] () mutable {
+            RefPtr protectedThis = weakThis.get();
+            if (!protectedThis || !protectedThis->m_mainFrame)
+                return;
+            protectedThis->sendWithAsyncReplyToProcessContainingFrame(protectedThis->m_mainFrame->frameID(), Messages::WebPage::PerformDragOperation(protectedThis->m_mainFrame->frameID(), WTF::move(dragData), WTF::move(sandboxExtensionHandle), WTF::move(sandboxExtensionsForUpload)), [protectedThis] (DragOperationResult dragOperationResult) mutable {
+                protect(protectedThis->pageClient())->didPerformDragOperation(std::holds_alternative<bool>(dragOperationResult) ? std::get<bool>(dragOperationResult) : false);
+            });
+        });
+        return;
+    }
+#endif
+
     sendWithAsyncReplyToProcessContainingFrame(m_mainFrame->frameID(), Messages::WebPage::PerformDragOperation(m_mainFrame->frameID(), WTF::move(dragData), WTF::move(sandboxExtensionHandle), WTF::move(sandboxExtensionsForUpload)), [protectedThis = Ref { *this }, frameID = m_mainFrame->frameID()] (DragOperationResult dragOperationResult) mutable {
         protect(protectedThis->pageClient())->didPerformDragOperation(std::holds_alternative<bool>(dragOperationResult) ? std::get<bool>(dragOperationResult) : false);
     });
@@ -5879,8 +5970,41 @@ bool WebPageProxy::handleKeyboardEvent(Ref<NativeWebKeyboardEvent>&& event)
 
 const WebPreferencesStore& WebPageProxy::preferencesStore() const
 {
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    if (m_nativePrivacyPreferencesStore)
+        return *m_nativePrivacyPreferencesStore;
+#endif
     return m_preferences->store();
 }
+
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+void WebPageProxy::setNativePrivacyPreferences(std::optional<bool> prediction, std::optional<bool> hyperlinkAuditing)
+{
+    if (m_nativePrivacyPrediction == prediction && m_nativePrivacyHyperlinkAuditing == hyperlinkAuditing)
+        return;
+    m_nativePrivacyPrediction = prediction;
+    m_nativePrivacyHyperlinkAuditing = hyperlinkAuditing;
+    SetForScope updating(m_changingNativePrivacyPreferences, true);
+    preferencesDidChange();
+}
+
+void WebPageProxy::updateNativePrivacyPreferencesStore()
+{
+    if (!m_nativePrivacyPrediction && !m_nativePrivacyHyperlinkAuditing) {
+        m_nativePrivacyPreferencesStore = nullptr;
+        return;
+    }
+    // Keep the embedder preference object intact, including shared objects and changes
+    // made while an extension override is active. Clearing exposes its current values.
+    m_nativePrivacyPreferencesStore = std::make_unique<WebPreferencesStore>(m_preferences->store());
+    if (m_nativePrivacyPrediction.has_value()) {
+        m_nativePrivacyPreferencesStore->setBoolValueForKey(WebPreferencesKey::linkPrefetchEnabledKey(), *m_nativePrivacyPrediction);
+        m_nativePrivacyPreferencesStore->setBoolValueForKey(WebPreferencesKey::speculationRulesPrefetchEnabledKey(), *m_nativePrivacyPrediction);
+    }
+    if (m_nativePrivacyHyperlinkAuditing.has_value())
+        m_nativePrivacyPreferencesStore->setBoolValueForKey(WebPreferencesKey::hyperlinkAuditingEnabledKey(), *m_nativePrivacyHyperlinkAuditing);
+}
+#endif
 
 #if ENABLE(TOUCH_EVENTS)
 
@@ -7806,8 +7930,16 @@ bool WebPageProxy::isPageOpenedByDOMShowingInitialEmptyDocument() const
 
 void WebPageProxy::setUserAgent(String&& userAgent, IsCustomUserAgent isCustomUserAgent)
 {
-    if (m_userAgent == userAgent)
+    if (m_userAgent == userAgent) {
+#if PLATFORM(HAIKU)
+        if (hasRunningProcess()) {
+            forEachWebContentProcess([&](auto& webProcess, auto pageID) {
+                webProcess.send(Messages::WebPage::SetHasCustomUserAgent(isCustomUserAgent == IsCustomUserAgent::Yes), pageID);
+            });
+        }
+#endif
         return;
+    }
     m_userAgent = WTF::move(userAgent);
     m_hasCustomUserAgent = isCustomUserAgent == IsCustomUserAgent::Yes;
 
@@ -7847,8 +7979,13 @@ void WebPageProxy::setCustomUserAgent(String&& customUserAgent)
         return;
     }
 
+#if PLATFORM(HAIKU)
+    // An explicit agent equal to the default must still disable site quirks.
+    setUserAgent(String { m_customUserAgent }, IsCustomUserAgent::Yes);
+#else
     if (m_userAgent != m_customUserAgent)
         setUserAgent(String { m_customUserAgent }, IsCustomUserAgent::Yes);
+#endif
 }
 
 void WebPageProxy::resumeActiveDOMObjectsAndAnimations()
@@ -8025,6 +8162,10 @@ void WebPageProxy::setPageZoomFactor(double zoomFactor)
 
     closeOverlayedViews();
 
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    if (RefPtr controller = webExtensionController(); controller && m_pageZoomFactor != zoomFactor)
+        controller->didChangePageZoomHaiku(identifier(), m_pageZoomFactor, zoomFactor);
+#endif
     m_pageZoomFactor = zoomFactor;
 
     if (!hasRunningProcess())
@@ -9574,6 +9715,13 @@ void WebPageProxy::tabCaptureWindowStateDidChange()
 
 void WebPageProxy::preferencesDidChange()
 {
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    updateNativePrivacyPreferencesStore();
+    if (!m_changingNativePrivacyPreferences) {
+        if (RefPtr controller = webExtensionController())
+            controller->nativePrivacy().refresh();
+    }
+#endif
 #if ENABLE(ADAPTIVE_DARK_MODE)
     // AX custom color mode is toggled through a preference.
     effectivePageAppearanceMightHaveChanged();
@@ -9643,7 +9791,7 @@ void WebPageProxy::didDestroyFrame(IPC::Connection& connection, FrameIdentifier 
 
 void WebPageProxy::frameWasRemoved(FrameIdentifier frameID, WebFrameProxy* frame, IPC::Connection* sender)
 {
-#if ENABLE(WEB_AUTHN)
+#if ENABLE(WEB_AUTHN) && !PLATFORM(HAIKU)
     protect(protect(websiteDataStore())->authenticatorManager())->cancelRequest(webPageIDInMainFrameProcess(), frameID);
 #endif
 #if ENABLE(PHONE_NUMBER_POSSESSION)
@@ -10198,7 +10346,7 @@ void WebPageProxy::didStartProvisionalLoadForFrameShared(Ref<WebProcessProxy>&& 
         m_navigationClient->didStartProvisionalLoadForFrame(*this, WTF::move(request), WTF::move(frameInfo));
     }
 
-#if ENABLE(WEB_AUTHN)
+#if ENABLE(WEB_AUTHN) && !PLATFORM(HAIKU)
     protect(protect(websiteDataStore())->authenticatorManager())->cancelRequest(m_webPageID, frameID);
 #endif
 #if ENABLE(PHONE_NUMBER_POSSESSION)
@@ -10247,6 +10395,10 @@ void WebPageProxy::didExplicitOpenForFrame(IPC::Connection& connection, FrameIde
         process->didCommitMeaningfulProvisionalLoad();
 
     pageLoadState->commitChanges();
+#if PLATFORM(HAIKU)
+    if (frame->isMainFrame())
+        m_uiClient->didExplicitOpen(this);
+#endif
 
 #if ENABLE(WEBDRIVER_BIDI)
     // https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#document-open-steps runs the URL and history
@@ -11679,6 +11831,50 @@ void WebPageProxy::didFailLoadForFrame(IPC::Connection& connection, FrameIdentif
     }
 }
 
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+static WebExtensionFrameIdentifier webExtensionFrameIdentifierHaiku(WebFrameProxy& frame)
+{
+    return frame.isMainFrame() ? WebExtensionFrameConstants::MainFrameIdentifier : toWebExtensionFrameIdentifier(std::optional { frame.frameID() });
+}
+
+// webNavigation.onReferenceFragmentUpdated and onHistoryStateUpdated, called
+// before the frame takes the new URL.
+static void didSameDocumentNavigationForExtensionsHaiku(WebPageProxy& page, WebFrameProxy& frame, SameDocumentNavigationType navigationType, const URL& url)
+{
+    RefPtr controller = page.webExtensionController();
+    if (!controller)
+        return;
+    auto eventType = WebExtensionEventListenerType::WebNavigationOnHistoryStateUpdated;
+    switch (navigationType) {
+    case SameDocumentNavigationType::AnchorNavigation:
+        eventType = WebExtensionEventListenerType::WebNavigationOnReferenceFragmentUpdated;
+        break;
+    case SameDocumentNavigationType::SessionStatePop:
+        // Every same-document load reports a pop. One that only changes the
+        // fragment is followed by an anchor navigation, reported above.
+        if (equalIgnoringFragmentIdentifier(url, frame.url()) && url.fragmentIdentifier() != frame.url().fragmentIdentifier())
+            return;
+        break;
+    case SameDocumentNavigationType::SessionStatePush:
+    case SameDocumentNavigationType::SessionStateReplace:
+        break;
+    }
+    RefPtr parent = frame.parentFrame();
+    WebExtensionFrameParameters parameters {
+        .url = url,
+        .parentFrameIdentifier = parent ? webExtensionFrameIdentifierHaiku(*parent) : WebExtensionFrameConstants::NoneIdentifier,
+        .frameIdentifier = webExtensionFrameIdentifierHaiku(frame),
+    };
+    // #375: Chrome reports same-document navigations as links; a history
+    // traversal also as forward_back.
+    parameters.processIdentifier = static_cast<int64_t>(frame.process().processID());
+    parameters.transitionType = "link"_s;
+    if (navigationType == SameDocumentNavigationType::SessionStatePop)
+        parameters.transitionQualifiers.append("forward_back"_s);
+    controller->didSameDocumentNavigationForFrameHaiku(page.identifier(), parameters, eventType, WallTime::now());
+}
+#endif
+
 void WebPageProxy::didSameDocumentNavigationForFrame(IPC::Connection& connection, FrameIdentifier frameID, std::optional<WebCore::NavigationIdentifier> navigationID, SameDocumentNavigationType navigationType, IPC::Untrusted<URL>&& untrustedURL, const UserData& userData)
 {
     auto url = WTF::move(untrustedURL).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
@@ -11713,6 +11909,9 @@ void WebPageProxy::didSameDocumentNavigationForFrame(IPC::Connection& connection
         protectedPageLoadState->didSameDocumentNavigation(transaction, url);
 
     protectedPageLoadState->clearPendingAPIRequest(transaction);
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    didSameDocumentNavigationForExtensionsHaiku(*this, *frame, navigationType, url);
+#endif
 #if ENABLE(WEBDRIVER_BIDI)
     RefPtr automationSession = activeAutomationSession();
     URL previousURL = automationSession ? frame->url() : URL { };
@@ -11780,6 +11979,9 @@ void WebPageProxy::didSameDocumentNavigationForFrameViaJS(IPC::Connection& conne
         protectedPageLoadState->didSameDocumentNavigation(transaction, url);
 
     protectedPageLoadState->clearPendingAPIRequest(transaction);
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    didSameDocumentNavigationForExtensionsHaiku(*this, *frame, navigationType, url);
+#endif
 #if ENABLE(WEBDRIVER_BIDI)
     RefPtr automationSession = activeAutomationSession();
     URL previousURL = automationSession ? frame->url() : URL { };
@@ -11942,6 +12144,10 @@ void WebPageProxy::didReceiveTitleForFrame(IPC::Connection&, FrameIdentifier fra
 
     if (frame->isMainFrame()) {
         protectedPageLoadState->setTitle(transaction, String { title });
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+        if (RefPtr controller = webExtensionController())
+            controller->didChangePageTitleHaiku(identifier());
+#endif
         // FIXME: Ideally we'd enable this on iPhone as well but this currently regresses PLT.
         bool deviceClassIsSmallScreen = false;
 #if PLATFORM(IOS_FAMILY)
@@ -12569,6 +12775,15 @@ void WebPageProxy::decidePolicyForNavigationAction(Ref<WebProcessProxy>&& proces
 
 void WebPageProxy::adjustAdvancedPrivacyProtectionsIfNeeded(API::WebsitePolicies& policies, const URL& destinationURL)
 {
+#if USE(SUMMIT)
+    // Summit (#323): script tracking privacy comes with fingerprinting
+    // protection (UIProcess/haiku/WebView.cpp), so its switch and a site's
+    // exception decide whether known fingerprinting scripts lose access, not
+    // tracking prevention in all browsing.
+    UNUSED_PARAM(policies);
+    UNUSED_PARAM(destinationURL);
+    return;
+#endif
     if (!protect(websiteDataStore())->trackingPreventionEnabled())
         return;
 
@@ -13205,11 +13420,43 @@ void WebPageProxy::contentRuleListNotification(IPC::Untrusted<URL>&& untrustedUR
 {
     auto url = WTF::move(untrustedURL).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
 
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // declarativeNetRequest's action count (#367).
+    if (RefPtr webExtensionController = this->webExtensionController())
+        webExtensionController->handleContentRuleListNotification(identifier(), url, results);
+#endif
     m_navigationClient->contentRuleListNotification(*this, WTF::move(url), WTF::move(results));
 }
 
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+void WebPageProxy::summitProtectionEventHaiku(const String& kind, URL&& url, const String& canonicalName, const String& type)
+{
+    ContentRuleListResults::Result result;
+    if (kind == "cloaked"_s) {
+        result.blockedLoad = true;
+        result.notifications.append(makeString("summit:cloaked:"_s, canonicalName));
+    } else if (kind == "cookies"_s) {
+        result.blockedCookies = true;
+        result.notifications.append("summit:cookies"_s);
+    } else
+        return;
+    if (!type.isEmpty())
+        result.notifications.append(makeString("summit:type:"_s, type));
+    ContentRuleListResults results;
+    results.summary.blockedLoad = result.blockedLoad;
+    results.summary.blockedCookies = result.blockedCookies;
+    results.summary.hasNotifications = true;
+    results.results.append({ makeString("summit-network-"_s, kind), WTF::move(result) });
+    m_navigationClient->contentRuleListNotification(*this, WTF::move(url), WTF::move(results));
+}
+#endif
+
 void WebPageProxy::contentRuleListMatchedRule(WebCore::ContentRuleListMatchedRule&& matchedRule)
 {
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    if (RefPtr webExtensionController = this->webExtensionController())
+        webExtensionController->declarativeNetRequestRuleMatchedHaiku(identifier(), matchedRule);
+#endif
     m_navigationClient->contentRuleListMatchedRule(*this, WTF::move(matchedRule));
 }
 #endif
@@ -13217,7 +13464,7 @@ void WebPageProxy::contentRuleListMatchedRule(WebCore::ContentRuleListMatchedRul
 #if ENABLE(WK_WEB_EXTENSIONS) && ENABLE(CONTENT_EXTENSIONS)
 void WebPageProxy::contentRuleListDidBlockLoad(WebExtensionContentRuleListBlockedLoadInfo&& info)
 {
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
     if (RefPtr webExtensionController = this->webExtensionController())
         webExtensionController->resourceLoadWasBlockedByContentRuleList(identifier(), WTF::move(info));
 #endif
@@ -13419,6 +13666,9 @@ void WebPageProxy::createNewPage(IPC::Connection& connection, WindowFeatures&& w
         shouldOpenExternalURLsPolicy = navigationActionData.shouldOpenExternalURLsPolicy,
         openedBlobURL,
         wantsNoOpener = windowFeatures.wantsNoOpener()
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+        , originatingFrame
+#endif
     ] (RefPtr<WebPageProxy> newPage) mutable {
 
 #if PLATFORM(MAC)
@@ -13437,6 +13687,17 @@ void WebPageProxy::createNewPage(IPC::Connection& connection, WindowFeatures&& w
             pageClient->dismissAnyOpenPicker();
 
         newPage->setOpenedByDOM();
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+        // For webNavigation.onCreatedNavigationTarget, with or without an opener.
+        if (RefPtr controller = webExtensionController()) {
+            controller->didCreateNavigationTargetHaiku(newPage->identifier(), {
+                .sourcePage = identifier(),
+                .sourceFrame = webExtensionFrameIdentifierHaiku(*originatingFrame),
+                .url = request.url(),
+                .timestamp = WallTime::now(),
+            });
+        }
+#endif
 
         if (openerAppInitiatedState)
             newPage->m_lastNavigationWasAppInitiated = *openerAppInitiatedState;
@@ -13739,8 +14000,12 @@ void WebPageProxy::askClientToClose()
         return;
 
     WEBPAGEPROXY_RELEASE_LOG(Process, "askClientToClose:");
+#if !PLATFORM(HAIKU)
     if (RefPtr pageClient = this->pageClient())
         pageClient->clearAllEditCommands();
+#endif
+    // Haiku may retain an approved tab until every tab approves a window quit.
+    // Its WebView::close() clears undo history when the tab is actually closed.
 
 #if ENABLE(DOCUMENT_PIP)
     if (isDocumentPictureInPicture()) {
@@ -14918,6 +15183,9 @@ void WebPageProxy::didChangeIntrinsicContentSize(const IntSize& intrinsicContent
 #if USE(APPKIT)
     if (RefPtr pageClient = this->pageClient())
         pageClient->intrinsicContentSizeDidChange(intrinsicContentSize);
+#elif PLATFORM(HAIKU)
+    if (RefPtr pageClient = this->pageClient())
+        pageClient->didChangeContentSize(intrinsicContentSize);
 #endif
 }
 
@@ -15092,7 +15360,7 @@ WebInspectorUIProxy* WebPageProxy::inspector() const
     return m_inspector.get();
 }
 
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
 static bool isParentFrameMainFrame(const ResourceLoadInfo& loadInfo, WebFrameProxy* mainFrame)
 {
     return loadInfo.parentFrameID && mainFrame && *loadInfo.parentFrameID == mainFrame->frameID();
@@ -15101,7 +15369,7 @@ static bool isParentFrameMainFrame(const ResourceLoadInfo& loadInfo, WebFramePro
 
 void WebPageProxy::resourceLoadDidSendRequest(ResourceLoadInfo&& loadInfo, WebCore::ResourceRequest&& request)
 {
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
     if (RefPtr webExtensionController = this->webExtensionController()) {
         loadInfo.parentFrameIsMainFrame = isParentFrameMainFrame(loadInfo, mainFrame());
         webExtensionController->resourceLoadDidSendRequest(identifier(), loadInfo, request);
@@ -15114,7 +15382,7 @@ void WebPageProxy::resourceLoadDidSendRequest(ResourceLoadInfo&& loadInfo, WebCo
 
 void WebPageProxy::resourceLoadDidPerformHTTPRedirection(ResourceLoadInfo&& loadInfo, WebCore::ResourceResponse&& response, WebCore::ResourceRequest&& request)
 {
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
     if (RefPtr webExtensionController = this->webExtensionController()) {
         loadInfo.parentFrameIsMainFrame = isParentFrameMainFrame(loadInfo, mainFrame());
         webExtensionController->resourceLoadDidPerformHTTPRedirection(identifier(), loadInfo, response, request);
@@ -15127,7 +15395,7 @@ void WebPageProxy::resourceLoadDidPerformHTTPRedirection(ResourceLoadInfo&& load
 
 void WebPageProxy::resourceLoadDidReceiveChallenge(ResourceLoadInfo&& loadInfo, WebCore::AuthenticationChallenge&& challenge)
 {
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
     if (RefPtr webExtensionController = this->webExtensionController()) {
         loadInfo.parentFrameIsMainFrame = isParentFrameMainFrame(loadInfo, mainFrame());
         webExtensionController->resourceLoadDidReceiveChallenge(identifier(), loadInfo, challenge);
@@ -15140,7 +15408,7 @@ void WebPageProxy::resourceLoadDidReceiveChallenge(ResourceLoadInfo&& loadInfo, 
 
 void WebPageProxy::resourceLoadDidReceiveResponse(ResourceLoadInfo&& loadInfo, WebCore::ResourceResponse&& response)
 {
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
     if (RefPtr webExtensionController = this->webExtensionController()) {
         loadInfo.parentFrameIsMainFrame = isParentFrameMainFrame(loadInfo, mainFrame());
         webExtensionController->resourceLoadDidReceiveResponse(identifier(), loadInfo, response);
@@ -15153,7 +15421,7 @@ void WebPageProxy::resourceLoadDidReceiveResponse(ResourceLoadInfo&& loadInfo, W
 
 void WebPageProxy::resourceLoadDidCompleteWithError(ResourceLoadInfo&& loadInfo, WebCore::ResourceResponse&& response, WebCore::ResourceError&& error)
 {
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
     if (RefPtr webExtensionController = this->webExtensionController()) {
         loadInfo.parentFrameIsMainFrame = isParentFrameMainFrame(loadInfo, mainFrame());
         webExtensionController->resourceLoadDidCompleteWithError(identifier(), loadInfo, response, error);
@@ -16171,6 +16439,20 @@ void WebPageProxy::checkSpellingOfString(const String& text, CompletionHandler<v
     TextChecker::checkSpellingOfString(spellDocumentTag(), text, misspellingLocation, misspellingLength);
     completionHandler(misspellingLocation, misspellingLength);
 }
+
+#if PLATFORM(HAIKU)
+void WebPageProxy::checkSpellingForLanguageHaiku(const String& text, const String& language, CompletionHandler<void(int32_t, int32_t)>&& completion)
+{
+    int32_t location = -1, length = 0;
+    TextChecker::checkSpellingForLanguageHaiku(text, language, location, length);
+    completion(location, length);
+}
+
+void WebPageProxy::getSpellingGuessesForLanguageHaiku(const String& word, const String& language, CompletionHandler<void(Vector<String>&&)>&& completion)
+{
+    completion(TextChecker::spellingGuessesForLanguageHaiku(word, language));
+}
+#endif
 
 void WebPageProxy::checkGrammarOfString(const String& text, CompletionHandler<void(Vector<WebCore::GrammarDetail>&&, int32_t badGrammarLocation, int32_t badGrammarLength)>&& completionHandler)
 {
@@ -17260,6 +17542,10 @@ void WebPageProxy::resetState(ResetStateReason resetStateReason)
     m_webDeviceOrientationUpdateProviderProxy = nullptr;
 #endif
 
+#if ENABLE(GENERIC_SENSORS)
+    m_sensorProviderProxy = nullptr;
+#endif
+
     for (Ref editCommand : std::exchange(m_editCommandSet, { }))
         editCommand->invalidate();
 
@@ -17286,7 +17572,7 @@ void WebPageProxy::resetState(ResetStateReason resetStateReason)
     resetSpeechSynthesizer();
 #endif
 
-#if ENABLE(WEB_AUTHN)
+#if ENABLE(WEB_AUTHN) && !PLATFORM(HAIKU)
     protect(protect(websiteDataStore())->authenticatorManager())->cancelRequest(m_webPageID, std::nullopt);
 #endif
 
@@ -17338,6 +17624,13 @@ void WebPageProxy::resetState(ResetStateReason resetStateReason)
 void WebPageProxy::resetStateAfterProcessExited(ProcessTerminationReason terminationReason)
 {
     RefPtr protectedPageClient { pageClient() };
+
+#if PLATFORM(HAIKU)
+    // Not while the next process launches (see the FIXME below): the target
+    // is already that process's.
+    if (terminationReason != ProcessTerminationReason::NavigationSwap && m_legacyMainFrameProcess->state() != WebProcessProxy::State::Launching)
+        m_inspectorController->mainFrameProcessExitedHaiku();
+#endif
 
 #if ASSERT_ENABLED
     // FIXME: It's weird that resetStateAfterProcessExited() is called even though the process is launching.
@@ -17740,9 +18033,9 @@ WebPageCreationParameters WebPageProxy::creationParameters(WebProcessProxy& proc
     parameters.hasResourceLoadClient = !!m_resourceLoadClient;
     parameters.portsForUpgradingInsecureSchemeForTesting = m_configuration->portsForUpgradingInsecureSchemeForTesting();
 
-#if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
-    if (m_webExtensionController)
-        parameters.webExtensionControllerParameters = m_webExtensionController->parameters(m_configuration, process);
+#if ENABLE(WK_WEB_EXTENSIONS) && (PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS))
+    if (RefPtr webExtensionController = m_webExtensionController)
+        parameters.webExtensionControllerParameters = webExtensionController->parameters(m_configuration, process);
 
     if (RefPtr weakWebExtensionController = m_weakWebExtensionController.get())
         parameters.webExtensionControllerParameters = weakWebExtensionController->parameters(m_configuration, process);
@@ -18220,6 +18513,16 @@ void WebPageProxy::queryPermission(const ClientOrigin& clientOrigin, const Permi
         name = "screen-wake-lock"_s;
         shouldChangeDeniedToPrompt = false;
     }
+#if ENABLE(GENERIC_SENSORS)
+    // Motion sensors are granted as in Chromium; permissions policy (checked
+    // in the web process) keeps them from third-party frames.
+    else if (descriptor.name == PermissionName::Accelerometer || descriptor.name == PermissionName::Gyroscope || descriptor.name == PermissionName::Magnetometer) {
+        if (protect(preferences())->genericSensorAPIEnabled()) {
+            completionHandler(PermissionState::Granted);
+            return;
+        }
+    }
+#endif
 
     if (name.isNull()) {
         completionHandler({ });
@@ -21732,7 +22035,13 @@ void WebPageProxy::decidePolicyForSOAuthorizationLoad(const String& extension, C
 #if ENABLE(WEB_AUTHN)
 void WebPageProxy::setMockWebAuthenticationConfiguration(MockWebAuthenticationConfiguration&& configuration)
 {
+#if PLATFORM(HAIKU)
+    // Test-only message. The mock authenticator belongs to the authenticator
+    // manager, which this port does not build, so the configuration is ignored.
+    UNUSED_PARAM(configuration);
+#else
     protect(websiteDataStore())->setMockWebAuthenticationConfiguration(WTF::move(configuration));
+#endif
 }
 #endif
 

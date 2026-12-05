@@ -1,0 +1,4 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+dictionary BluetoothManufacturerDataFilterInit : BluetoothDataFilterInit {
+    required unsigned short companyIdentifier;
+};

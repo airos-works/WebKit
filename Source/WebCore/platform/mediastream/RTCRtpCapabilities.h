@@ -27,18 +27,15 @@
 #if ENABLE(WEB_RTC)
 
 #include <WebCore/RTCRtpCodec.h>
+#include <WebCore/RTCRtpHeaderExtensionCapability.h>
 #include <wtf/Vector.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
 
 struct RTCRtpCapabilities {
-    struct HeaderExtensionCapability {
-        String uri;
-    };
-
     Vector<RTCRtpCodec> codecs;
-    Vector<HeaderExtensionCapability> headerExtensions;
+    Vector<RTCRtpHeaderExtensionCapability> headerExtensions;
 };
 
 }; // namespace WebCore

@@ -1,0 +1,10 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+[Conditional=WEB_BLUETOOTH, Exposed=Window, SecureContext]
+interface BluetoothRemoteGATTServer {
+    [SameObject] readonly attribute BluetoothDevice device;
+    readonly attribute boolean connected;
+    Promise<BluetoothRemoteGATTServer> connect();
+    undefined disconnect();
+    Promise<BluetoothRemoteGATTService> getPrimaryService((DOMString or unsigned long) service);
+    Promise<sequence<BluetoothRemoteGATTService>> getPrimaryServices(optional (DOMString or unsigned long) service);
+};

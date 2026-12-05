@@ -44,6 +44,10 @@
 #include <wtf/HexNumber.h>
 #include <wtf/SHA1.h>
 
+#if PLATFORM(HAIKU)
+#include "HaikuSystemAudioCapture.h"
+#endif
+
 namespace WebCore {
 
 #if !USE(GSTREAMER)
@@ -73,12 +77,23 @@ void RealtimeMediaSourceCenter::createMediaStream(Ref<const Logger>&& logger, Ne
 
     RefPtr<RealtimeMediaSource> audioSource;
     if (audioDevice && !audioDevice.isSpeakerDevice()) {
+#if PLATFORM(HAIKU)
+        bool isSystemAudio = audioDevice.type() == CaptureDevice::DeviceType::SystemAudio;
+#endif
         auto source = audioCaptureFactory().createAudioCaptureSource(WTF::move(audioDevice), MediaDeviceHashSalts { hashSalts }, &request.audioConstraints, request.pageIdentifier);
+#if PLATFORM(HAIKU)
+        // The computer's sound comes with a shared screen when it can: when
+        // it cannot be recorded (no sound card any more, another program
+        // records it), the screen is shared without it, as in Chrome.
+        if (!source && isSystemAudio)
+            WTFLogAlways("getDisplayMedia: the screen is shared without its sound: %s", makeUTF8CString(source.error.errorMessage).data());
+        else
+#endif
         if (!source) {
             completionHandler(makeUnexpected(WTF::move(source.error)));
             return;
-        }
-        audioSource = source.source();
+        } else
+            audioSource = source.source();
     }
 
     RefPtr<RealtimeMediaSource> videoSource;
@@ -341,12 +356,25 @@ std::expected<RealtimeMediaSourceCenter::ValidDevices, MediaConstraintType> Real
     MediaConstraintType firstInvalidConstraint = MediaConstraintType::Unknown;
 
     auto& displayCaptureManager = displayCaptureFactory().displayCaptureDeviceManager();
-    if (displayCaptureManager.requiresCaptureDevicesEnumeration() && (request.type == MediaStreamRequest::Type::DisplayMedia || request.type == MediaStreamRequest::Type::DisplayMediaWithAudio))
+    bool isDisplayRequest = request.type == MediaStreamRequest::Type::DisplayMedia || request.type == MediaStreamRequest::Type::DisplayMediaWithAudio;
+    if (displayCaptureManager.requiresCaptureDevicesEnumeration() && isDisplayRequest)
         getDisplayMediaDevices(request, MediaDeviceHashSalts { deviceIdentifierHashSalts }, videoDeviceInfo, firstInvalidConstraint);
     else
         getUserMediaDevices(request, MediaDeviceHashSalts { deviceIdentifierHashSalts }, audioDeviceInfo, videoDeviceInfo, firstInvalidConstraint);
 
+#if PLATFORM(HAIKU)
+    // getDisplayMedia({ audio: true }): the computer's sound, which the
+    // person may share with the screen. A request for sound that cannot be
+    // had still shares the screen, without it.
+    if (isDisplayRequest && request.audioConstraints.isValid) {
+        if (auto device = haikuSystemAudioCaptureDevice())
+            audioDeviceInfo.append({ 0, WTF::move(*device) });
+    }
+    if (request.audioConstraints.isValid && audioDeviceInfo.isEmpty() && !isDisplayRequest) {
+#else
+    UNUSED_VARIABLE(isDisplayRequest);
     if (request.audioConstraints.isValid && audioDeviceInfo.isEmpty()) {
+#endif
         WTFLogAlways("Audio capture was requested but no device was found amongst %zu devices", audioCaptureFactory().audioCaptureDeviceManager().captureDevices().size());
         request.audioConstraints.mandatoryConstraints.forEach([](auto constraintType, auto& constraint) { constraint.log(constraintType); });
 

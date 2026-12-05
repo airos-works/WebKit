@@ -1,0 +1,14 @@
+# Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause
+
+#if ENABLE(GENERIC_SENSORS)
+[
+    DispatchedFrom=WebContent,
+    DispatchedTo=UI,
+    SharedPreferencesNeedsConnection,
+    EnabledBy=GenericSensorAPIEnabled || DeviceOrientationEventEnabled
+]
+messages -> WebSensorProviderProxy {
+    StartSensor(uint8_t type, double frequency)
+    StopSensor(uint8_t type)
+}
+#endif

@@ -38,6 +38,7 @@
 #include "ExceptionOr.h"
 #include "Logging.h"
 #include "RTCPeerConnection.h"
+#include "RTCRtpHeaderExtensionCapability.h"
 #include "ScriptWrappableInlines.h"
 #include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
@@ -114,6 +115,21 @@ ExceptionOr<void> RTCRtpTransceiver::setCodecPreferences(const Vector<RTCRtpCode
 
     RELEASE_LOG_INFO(WebRTC, "RTCRtpTransceiver::setCodecPreferences");
     return m_backend->setCodecPreferences(codecs);
+}
+
+Vector<RTCRtpHeaderExtensionCapability> RTCRtpTransceiver::getHeaderExtensionsToNegotiate() const
+{
+    return m_backend->getHeaderExtensionsToNegotiate();
+}
+
+ExceptionOr<void> RTCRtpTransceiver::setHeaderExtensionsToNegotiate(const Vector<RTCRtpHeaderExtensionCapability>& extensions)
+{
+    return m_backend->setHeaderExtensionsToNegotiate(extensions);
+}
+
+Vector<RTCRtpHeaderExtensionCapability> RTCRtpTransceiver::getNegotiatedHeaderExtensions() const
+{
+    return m_backend->getNegotiatedHeaderExtensions();
 }
 
 bool RTCRtpTransceiver::stopped() const

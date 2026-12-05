@@ -101,6 +101,12 @@ void FontCascadeCache::pruneSystemFallbackFonts()
         Ref { entry->fonts }->pruneSystemFallbacks();
 }
 
+#if USE(SUMMIT)
+// In CSSFontSelector.cpp: the selector's version, but for loads of web fonts
+// that the description's families cannot reach.
+unsigned summitFontSelectorVersionForDescriptionHaiku(FontSelector&, const FontCascadeDescription&);
+#endif
+
 FontCascadeCacheKey makeFontCascadeCacheKey(const FontCascadeDescription& description, FontSelector* fontSelector)
 {
     unsigned familyCount = description.familyCount();
@@ -109,7 +115,11 @@ FontCascadeCacheKey makeFontCascadeCacheKey(const FontCascadeDescription& descri
         FontDescriptionKey(description),
         Vector<FontFamilyName, 3>(familyCount, [&](size_t familyIndex) { return description.familyAt(familyIndex).name; }),
         hasComplexFontSelector ? fontSelector->uniqueId() : 0,
+#if USE(SUMMIT)
+        hasComplexFontSelector ? summitFontSelectorVersionForDescriptionHaiku(*fontSelector, description) : 0,
+#else
         hasComplexFontSelector ? fontSelector->version() : 0,
+#endif
         hasComplexFontSelector,
         description.kerning(),
         description.textSpacingTrim(),

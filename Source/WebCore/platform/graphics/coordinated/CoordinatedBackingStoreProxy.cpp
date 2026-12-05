@@ -35,6 +35,10 @@
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/StringToIntegerConversion.h>
+#if USE(SUMMIT)
+#include <cstdio>
+#include <cstdlib>
+#endif
 
 namespace WebCore {
 
@@ -162,13 +166,33 @@ std::optional<CoordinatedBackingStoreProxy::Update> CoordinatedBackingStoreProxy
     Vector<uint32_t> tilesToCreate;
     Vector<uint32_t> tilesToRemove;
     if (shouldCreateAndDestroyTiles)
+#if USE(SUMMIT)
+        // Rounded up: a layer 65.5 CSS pixels tall is 131 device pixels at 2x,
+        // and truncating left its last row without tiles, so never painted
+        // (a box shadow's last row in the view transition tests, #195).
+        createOrDestroyTiles(layer, unscaledVisibleRect, unscaledCoverageRect, IntRect { { }, expandedIntSize(unscaledSize) }, enclosingIntRect(unscaledViewportRect).size(), contentsScale, scrollDirection, layer.maxTextureSize(), tilesToCreate, tilesToRemove);
+#else
         createOrDestroyTiles(layer, unscaledVisibleRect, unscaledCoverageRect, IntRect { { }, IntSize(unscaledSize) }, enclosingIntRect(unscaledViewportRect).size(), contentsScale, scrollDirection, layer.maxTextureSize(), tilesToCreate, tilesToRemove);
+#endif
 
     if (m_animatedBackingStoreClient)
         m_animatedBackingStoreClient->update(layer.owner(), unscaledViewportRect, m_coverRect, unscaledSize, contentsScale);
 
     if (!m_tiles.isEmpty())
         invalidateRegion(dirtyRegion);
+
+#if USE(SUMMIT)
+    static bool traceTileCoverage = [] {
+        const char* value = std::getenv("SUMMIT_TILE_COVERAGE_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    if (traceTileCoverage && unscaledSize.height() > 1000)
+        std::fprintf(stderr, "Summit tile coverage: layer=%p size=%.0fx%.0f visible=%d,%d,%d,%d cover=%d,%d,%d,%d tiles=%u create=%u remove=%u refresh=%d\n",
+            &layer, unscaledSize.width(), unscaledSize.height(), unscaledVisibleRect.x(), unscaledVisibleRect.y(),
+            unscaledVisibleRect.width(), unscaledVisibleRect.height(), m_coverRect.x(), m_coverRect.y(),
+            m_coverRect.width(), m_coverRect.height(), static_cast<unsigned>(m_tiles.size()),
+            static_cast<unsigned>(tilesToCreate.size()), static_cast<unsigned>(tilesToRemove.size()), shouldCreateAndDestroyTiles);
+#endif
 
     auto& tileManager = layer.tileManager();
 
@@ -441,7 +465,12 @@ IntSize CoordinatedBackingStoreProxy::computeTileSize(const IntSize& viewportSiz
         return overridenTileSize;
 
     IntSize tileSize;
-    if (ProcessCapabilities::canUseAcceleratedBuffers() && PlatformDisplay::sharedDisplay().skiaGLContext()) {
+#if USE(SUMMIT)
+    const bool canUseAcceleratedTiles = false;
+#else
+    const bool canUseAcceleratedTiles = ProcessCapabilities::canUseAcceleratedBuffers() && PlatformDisplay::sharedDisplay().skiaGLContext();
+#endif
+    if (canUseAcceleratedTiles) {
         static constexpr int minGPUTileHeight = 256;
 
         auto gpuTileSize = [&](const IntSize& baseSize) -> IntSize {
@@ -464,9 +493,25 @@ IntSize CoordinatedBackingStoreProxy::computeTileSize(const IntSize& viewportSiz
             tileSize = gpuTileSize(baseSize);
         }
     } else {
+#if USE(SUMMIT)
+        // 256 pixels are 128 of the page's at 200%: 105 tiles to a window of
+        // 3840x1756, and the graphics card takes 9 us for each tile it
+        // draws whatever its size (2.4 ms for a layer of 105 tiles, 1.9 for
+        // one of 32, 1.4 for one quad). A tile covers the same part of the
+        // page at 200% as at 100%. SUMMIT_TILE_SCALING=0 keeps 256.
+        static const bool scalesTiles = [] {
+            const char* value = getenv("SUMMIT_TILE_SCALING");
+            return !value || value[0] != '0' || value[1];
+        }();
+        const int tileScale = scalesTiles && m_contentsScale >= 1.5 ? 2 : 1;
+        tileSize = { s_defaultCPUTileSize * tileScale, s_defaultCPUTileSize * tileScale };
+
+        const int maxUntiledContentSize = 512 * tileScale;
+#else
         tileSize = { s_defaultCPUTileSize, s_defaultCPUTileSize };
 
         static constexpr int maxUntiledContentSize = 512;
+#endif
         // If the contents width is small, increase tile size vertically.
         if (m_contentsRect.width() < tileSize.width())
             tileSize.setHeight(maxUntiledContentSize);

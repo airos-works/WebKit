@@ -38,7 +38,42 @@
 
 #include <wtf/Borrow.h>
 
+#if USE(SUMMIT)
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <wtf/HashMap.h>
+#include <wtf/MainThread.h>
+#include <wtf/MonotonicTime.h>
+#include <wtf/NeverDestroyed.h>
+#endif
+
 namespace WebCore {
+
+#if USE(SUMMIT)
+// SUMMIT_IMAGE_DECODE_TRACE=1 prints every picture decoded in the paint and
+// every release of decoded frames, with how often each picture went through
+// them, to find pictures decoded again and again while a page scrolls.
+static bool imageDecodeTraceHaiku()
+{
+    static const bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_IMAGE_DECODE_TRACE");
+        return value && *value && std::strcmp(value, "0");
+    }();
+    return enabled;
+}
+
+struct ImageDecodeCountsHaiku {
+    unsigned synchronousDecodes { 0 };
+    unsigned releases { 0 };
+};
+
+static HashMap<const BitmapImageSource*, ImageDecodeCountsHaiku>& imageDecodeCountsHaiku()
+{
+    static NeverDestroyed<HashMap<const BitmapImageSource*, ImageDecodeCountsHaiku>> counts;
+    return counts;
+}
+#endif
 
 Ref<BitmapImageSource> BitmapImageSource::create(BitmapImage& bitmapImage, AlphaOption alphaOption, GammaAndColorProfileOption gammaAndColorProfileOption)
 {
@@ -53,7 +88,13 @@ BitmapImageSource::BitmapImageSource(BitmapImage& bitmapImage, AlphaOption alpha
 {
 }
 
-BitmapImageSource::~BitmapImageSource() = default;
+BitmapImageSource::~BitmapImageSource()
+{
+#if USE(SUMMIT)
+    if (imageDecodeTraceHaiku() && isMainThread())
+        imageDecodeCountsHaiku().remove(this);
+#endif
+}
 
 ImageDecoder* BitmapImageSource::decoder(FragmentedSharedBuffer* data) const
 {
@@ -136,6 +177,15 @@ void BitmapImageSource::destroyDecodedFrames(bool destroyAll)
 
         decodedSize += borrow(m_frames)[index].clearImage();
     }
+
+#if USE(SUMMIT)
+    if (decodedSize && imageDecodeTraceHaiku() && isMainThread()) {
+        auto& counts = imageDecodeCountsHaiku().add(this, ImageDecodeCountsHaiku { }).iterator->value;
+        ++counts.releases;
+        auto imageSize = size(ImageOrientation::Orientation::None);
+        fprintf(stderr, "summit-image release %dx%d %u KB all=%d releases=%u decodes=%u %.120s\n", imageSize.width(), imageSize.height(), decodedSize / 1024, destroyAll, counts.releases, counts.synchronousDecodes, sourceUTF8().data());
+    }
+#endif
 
     decodedSizeReset(decodedSize);
 }
@@ -486,6 +536,17 @@ void BitmapImageSource::cacheNativeImageAtIndex(unsigned index, SubsamplingLevel
     if (index >= m_frames.size())
         return;
 
+#if USE(SUMMIT)
+    // The picture's full size, read before the frame is touched. Once data
+    // has arrived since the frame's metadata was read (dataChanged() drops
+    // the cached size), sourceSize() reads it again through
+    // frameAtIndexCacheIfNeeded(), and that destroys the native images of a
+    // frame that is not complete yet: read after the new picture was stored,
+    // it threw that picture away, and fetchFrameMetaDataAtIndex() read the
+    // size of the picture it had just been given from a null pointer (#222).
+    auto fullSize = sourceSize(ImageOrientation::Orientation::None);
+#endif
+
     destroyNativeImageAtIndex(index, options.decodingDestination());
 
     // Do not cache NativeImage if adding its sizeInBytes to MemoryCache will cause numerical overflow.
@@ -498,6 +559,27 @@ void BitmapImageSource::cacheNativeImageAtIndex(unsigned index, SubsamplingLevel
         auto& destination = frames[index].destination(options.decodingDestination());
         destination.nativeImage = nativeImage.copyRef();
         destination.decodingOptions = options;
+#if USE(SUMMIT)
+        // The image decoders here decode the whole picture whatever size the
+        // paint asked for. Such a frame is kept as full size, so that drawing
+        // the picture larger, or showing it in a layer of its own, uses it rather
+        // than decoding it again (github.com: pictures decoded for a paint were
+        // decoded again, in place on the main thread, 14-46 ms each, for the
+        // next one). SUMMIT_IMAGE_SIZE_FOR_DRAWING=1 keeps the requested size.
+        static const bool keepsSizeForDrawing = [] {
+            const char* value = std::getenv("SUMMIT_IMAGE_SIZE_FOR_DRAWING");
+            return value && !std::strcmp(value, "1");
+        }();
+        if (!keepsSizeForDrawing && options.hasSizeForDrawing() && nativeImage->size() == fullSize)
+            destination.decodingOptions = DecodingOptions { options.decodingMode(), options.decodingDestination() };
+        // A frame decoded smaller than the picture (JPEG's scaled decode, #212)
+        // serves draws up to its own size, not only up to the size it was asked
+        // for: a tile painted at a slightly larger scale decoded the picture
+        // again, in full and on the main thread. It never passes for the full
+        // picture (a canvas or WebGL wants that).
+        else if (nativeImage->size().width() < fullSize.width() || nativeImage->size().height() < fullSize.height())
+            destination.decodingOptions = DecodingOptions { options.decodingMode(), options.decodingDestination(), nativeImage->size() };
+#endif
         destination.headroom = nativeImage->headroom();
     }
 
@@ -625,9 +707,28 @@ std::expected<Ref<NativeImage>, DecodingStatus> BitmapImageSource::nativeImageAt
     if (auto compatibleDecodingDestination = compatibleDecodingDestinationWithOptionsAtIndex(index, subsamplingLevel, options))
         decodingDestination = *compatibleDecodingDestination;
     else {
+#if USE(SUMMIT)
+        // The size it is drawn at goes with it: a JPEG drawn small is decoded
+        // small here too (#212), and cacheNativeImageAtIndex() records what
+        // the frame can serve.
+        auto decodingOptions = DecodingOptions { DecodingMode::Synchronous, decodingDestination, options.sizeForDrawing() };
+#else
         auto decodingOptions = DecodingOptions { DecodingMode::Synchronous, decodingDestination };
+#endif
 
+#if USE(SUMMIT)
+        auto decodeStart = MonotonicTime::now();
+#endif
         auto result = protect(m_decoder)->createNativeImageAtIndex(index, subsamplingLevel, decodingOptions);
+#if USE(SUMMIT)
+        if (imageDecodeTraceHaiku() && isMainThread()) {
+            auto& counts = imageDecodeCountsHaiku().add(this, ImageDecodeCountsHaiku { }).iterator->value;
+            ++counts.synchronousDecodes;
+            auto imageSize = size(ImageOrientation::Orientation::None);
+            auto sizeForDrawing = options.sizeForDrawing().value_or(IntSize { });
+            fprintf(stderr, "summit-image decode %dx%d %.2f ms decodes=%u releases=%u image=%p for=%dx%d sub=%d %.120s\n", imageSize.width(), imageSize.height(), (MonotonicTime::now() - decodeStart).milliseconds(), counts.synchronousDecodes, counts.releases, m_bitmapImage.get(), sizeForDrawing.width(), sizeForDrawing.height(), static_cast<int>(subsamplingLevel), sourceUTF8().data());
+        }
+#endif
         if (!result)
             return makeUnexpected(DecodingStatus::Invalid);
 
@@ -673,6 +774,24 @@ std::expected<Ref<NativeImage>, DecodingStatus> BitmapImageSource::nativeImageAt
 
 std::expected<Ref<NativeImage>, DecodingStatus> BitmapImageSource::currentNativeImageForDrawing(SubsamplingLevel subsamplingLevel, const DecodingOptions& options)
 {
+#if USE(SUMMIT)
+    // startAnimation() times the current frame by its duration, and the
+    // image decoders here (GIF, APNG, WebP...) only know a frame's duration
+    // once they have decoded it: a frame that was not decoded yet reported
+    // 0 s, so the timer fired at once. Frames that are drawn synchronously
+    // (any animated picture not large enough for asynchronous decoding)
+    // became current undecoded, and every frame of the first loop lasted
+    // one paint: GIFs ran fast until each frame had been seen once.
+    // The draw below decodes this frame synchronously anyway, so decoding
+    // it first costs nothing.
+    if (m_frameAnimator && isAnimated()) {
+        auto index = currentFrameIndex();
+        if (index < m_frames.size() && !borrow(m_frames)[index].isComplete()
+            && !hasPendingDecodingRequestAtIndex(index, subsamplingLevel, ImageAnimatingState::Yes, options)
+            && !hasPendingDecodingRequestAtIndex(index, subsamplingLevel, ImageAnimatingState::No, options))
+            std::ignore = nativeImageAtIndexCacheIfNeeded(index, subsamplingLevel, { DecodingMode::Synchronous, options.decodingDestination(), options.sizeForDrawing() });
+    }
+#endif
     startAnimation(subsamplingLevel, options);
 
     auto effectiveOptions = options;

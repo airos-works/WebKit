@@ -1,0 +1,14 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// devtools.recorder: Summit's tools have no Recorder panel. Plugins are
+// accepted (nothing calls them); views cannot be made.
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPIDevToolsRecorderHaiku {
+    [RaisesStringException] void registerRecorderExtensionPlugin([JSONValue=NullAllowed] any plugin, DOMString name, DOMString mediaType, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void unregisterRecorderExtensionPlugin([JSONValue=NullAllowed] any plugin, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void createView(DOMString title, DOMString pagePath, [Optional, CallbackHandler] function callback);
+};

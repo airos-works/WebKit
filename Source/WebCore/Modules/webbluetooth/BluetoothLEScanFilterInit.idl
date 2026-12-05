@@ -1,0 +1,8 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+dictionary BluetoothLEScanFilterInit {
+    sequence<(DOMString or unsigned long)> services;
+    DOMString name;
+    DOMString namePrefix;
+    sequence<BluetoothManufacturerDataFilterInit> manufacturerData;
+    sequence<BluetoothServiceDataFilterInit> serviceData;
+};

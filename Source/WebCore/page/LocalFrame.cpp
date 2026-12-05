@@ -112,6 +112,9 @@
 #include "SVGDocumentExtensions.h"
 #include "SVGElementTypeHelpers.h"
 #include "ScriptController.h"
+#if ENABLE(CONTENT_EXTENSIONS) && USE(SUMMIT)
+#include "SummitContentBlocker.h"
+#endif
 #include "ScriptSourceCode.h"
 #include "ScrollingCoordinator.h"
 #include "SecurityOrigin.h"
@@ -127,6 +130,7 @@
 #include "UserContentURLPattern.h"
 #include "UserGestureIndicator.h"
 #include "UserScript.h"
+#include <wtf/RunLoop.h>
 #include "UserTypingGestureIndicator.h"
 #include "VisibleUnits.h"
 #include "WindowProxy.h"
@@ -794,19 +798,67 @@ bool LocalFrame::hasUserContentProvider(const UserContentProvider& provider)
     return userContentProvider() == &provider;
 }
 
+#if USE(SUMMIT)
+static void injectIdleUserScripts(LocalFrame& frame, Vector<std::pair<Ref<DOMWrapperWorld>, UserScript>>&& scripts, MonotonicTime deadline)
+{
+    RefPtr document = frame.document();
+    if (!document)
+        return;
+    if (document->readyState() == Document::ReadyState::Complete || MonotonicTime::now() >= deadline) {
+        for (auto& [world, script] : scripts)
+            frame.injectUserScriptImmediately(world, script);
+        return;
+    }
+    RunLoop::mainSingleton().dispatchAfter(20_ms, [frame = Ref { frame }, documentIdentifier = document->identifier(), scripts = WTF::move(scripts), deadline]() mutable {
+        RefPtr document = frame->document();
+        if (!document || document->identifier() != documentIdentifier || !frame->page())
+            return;
+        injectIdleUserScripts(frame, WTF::move(scripts), deadline);
+    });
+}
+#endif
+
 void LocalFrame::injectUserScripts(UserScriptInjectionTime injectionTime)
 {
     if (loader().stateMachine().creatingInitialEmptyDocument() && !settings().shouldInjectUserScriptsInInitialEmptyDocument())
         return;
 
+#if ENABLE(CONTENT_EXTENSIONS) && USE(SUMMIT)
+    // Summit's content blocker (#321): scriptlets, procedural filters, styles
+    // and generic hiding its lists asked for on this document's load.
+    if (injectionTime == UserScriptInjectionTime::DocumentStart) {
+        if (RefPtr documentLoader = loader().documentLoader())
+            documentLoader->summitRequests().injectAtDocumentStart(*this);
+    }
+#endif
+
     RefPtr userContentProvider = this->userContentProvider();
     if (!userContentProvider)
         return;
 
+#if USE(SUMMIT)
+    // Web extension content scripts with run_at "document_idle" carry a marker
+    // in their blocklist. They run after DOMContentLoaded, once the window has
+    // loaded or 200 ms later at the latest, as in Chrome (Firefox waits for
+    // the load), in the order they were added.
+    Vector<std::pair<Ref<DOMWrapperWorld>, UserScript>> idleScripts;
+    userContentProvider->forEachUserScript([this, injectionTime, &idleScripts](DOMWrapperWorld& world, const UserScript& script) {
+        if (script.injectionTime() != injectionTime)
+            return;
+        if (injectionTime == UserScriptInjectionTime::DocumentEnd && script.blocklist().contains("summit-run-at:document_idle"_s)) {
+            idleScripts.append({ world, script });
+            return;
+        }
+        injectUserScriptImmediately(world, script);
+    });
+    if (!idleScripts.isEmpty())
+        injectIdleUserScripts(*this, WTF::move(idleScripts), MonotonicTime::now() + 200_ms);
+#else
     userContentProvider->forEachUserScript([this, injectionTime](DOMWrapperWorld& world, const UserScript& script) {
         if (script.injectionTime() == injectionTime)
             injectUserScriptImmediately(world, script);
     });
+#endif
 }
 
 void LocalFrame::injectUserScriptImmediately(DOMWrapperWorld& world, const UserScript& script)
@@ -859,6 +911,10 @@ void LocalFrame::injectUserScriptImmediately(DOMWrapperWorld& world, const UserS
 
     if (!UserContentURLPattern::matchesPatterns(url, script.allowlist(), script.blocklist()))
         return;
+#if USE(SUMMIT)
+    if (!UserContentURLPattern::matchesSession(script.allowlist(), page->sessionID().toUInt64(), page->sessionID().isEphemeral()))
+        return;
+#endif
 
     // We may attempt to add the same script more than once, so ensure it's only added once per document in a world.
     if (!document->recordInjectedUserScript(world, script))

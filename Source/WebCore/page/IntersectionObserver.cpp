@@ -258,6 +258,13 @@ void IntersectionObserver::resetPreviousThresholdIndexForTarget(const Element& t
     }
 }
 
+static uint64_t s_fullyActiveGeneration { 1 };
+
+void IntersectionObserver::documentsMayHaveBecomeFullyActive()
+{
+    ++s_fullyActiveGeneration;
+}
+
 Vector<Ref<Element>> IntersectionObserver::observationTargets() const
 {
     Locker locker { m_observationTargetsLock };
@@ -283,6 +290,8 @@ void IntersectionObserver::observe(Element& target)
 {
     if (!trackingDocument() || isObserving(target))
         return;
+
+    m_dormantGeneration = 0;
 
     target.ensureIntersectionObserverData().registrations.append({ *this, std::nullopt });
     bool hadObservationTargets = hasObservationTargets();
@@ -610,6 +619,14 @@ auto IntersectionObserver::updateObservations(const Frame& hostFrame) -> NeedNot
 
     auto needNotify = NeedNotify::No;
 
+    // Summit (#290): observers created by frames that were removed (an extension's field watcher in
+    // each of Speedometer's suite frames) stay registered until garbage collection, and walking
+    // their targets on every rendering update cost several percent of the main thread.
+    if (m_dormantGeneration == s_fullyActiveGeneration)
+        return NeedNotify::No;
+    bool sawTargetInFullyActiveDocument = false;
+    bool sawTarget = false;
+
     // Cache Document::isFullyActive() because it's expensive, and it's likely that observation
     // targets all belong to a handful of documents.
     auto isDocumentFullyActive = [cache = WeakHashMap<Document, bool, WeakPtrImplWithEventTargetData> { }] (const Document &document) mutable {
@@ -626,8 +643,10 @@ auto IntersectionObserver::updateObservations(const Frame& hostFrame) -> NeedNot
         // Per HTML spec, "update the rendering" step (which includes "run the update intersection
         // observations") only occurs for fully active documents. Hence skip updating the target if
         // its document is not fully active.
+        sawTarget = true;
         if (!root() && !isDocumentFullyActive(protect(target->document())))
             continue;
+        sawTargetInFullyActiveDocument = true;
 
         auto& targetRegistrations = target->intersectionObserverDataIfExists()->registrations;
         auto index = targetRegistrations.findIf([&](auto& registration) {
@@ -699,6 +718,9 @@ auto IntersectionObserver::updateObservations(const Frame& hostFrame) -> NeedNot
             registration.previousThresholdIndex = intersectionState.thresholdIndex;
         }
     }
+
+    if (!root() && sawTarget && !sawTargetInFullyActiveDocument)
+        m_dormantGeneration = s_fullyActiveGeneration;
 
     return needNotify;
 }

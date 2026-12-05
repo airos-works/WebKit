@@ -84,6 +84,7 @@ std::optional<DateComponents> WeekInputType::setMillisecondToDateComponents(doub
     return DateComponents::fromMillisecondsSinceEpochForWeek(value);
 }
 
+#if !USE(SUMMIT)
 void WeekInputType::handleDOMActivateEvent(Event&)
 {
 }
@@ -91,6 +92,7 @@ void WeekInputType::handleDOMActivateEvent(Event&)
 void WeekInputType::showPicker()
 {
 }
+#endif
 
 bool WeekInputType::isValidFormat(OptionSet<DateTimeFormatValidationResults> results) const
 {

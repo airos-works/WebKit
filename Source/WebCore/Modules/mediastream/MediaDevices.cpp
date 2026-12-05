@@ -315,7 +315,20 @@ void MediaDevices::getDisplayMedia(DisplayMediaStreamConstraints&& constraints, 
         return;
     }
 
+#if USE(SUMMIT)
+    // The computer's sound can be shared with the screen (the system mixer's
+    // monitor, HaikuSystemAudioCaptureSource): the page's audio constraints
+    // go with the request, and the browser asks whether to share it.
+    auto audioConstraints = createMediaConstraints(constraints.audio);
+    if (audioConstraints.isValid && hasInvalidGetDisplayMediaConstraint(audioConstraints)) {
+        promise.reject(Exception { ExceptionCode::TypeError, "getDisplayMedia must be called with valid constraints."_s });
+        return;
+    }
+    auto requestType = audioConstraints.isValid ? MediaStreamRequest::Type::DisplayMediaWithAudio : MediaStreamRequest::Type::DisplayMedia;
+    auto request = UserMediaRequest::create(*document, { requestType, WTF::move(audioConstraints), WTF::move(videoConstraints), isUserGesturePriviledged, *document->pageID() }, WTF::move(constraints.audio), WTF::move(constraints.video), WTF::move(promise));
+#else
     auto request = UserMediaRequest::create(*document, { MediaStreamRequest::Type::DisplayMedia, { }, WTF::move(videoConstraints), isUserGesturePriviledged, *document->pageID() }, WTF::move(constraints.audio), WTF::move(constraints.video), WTF::move(promise));
+#endif
     request->start();
 }
 

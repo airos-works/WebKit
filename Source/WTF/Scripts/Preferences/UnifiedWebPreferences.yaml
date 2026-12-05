@@ -545,6 +545,9 @@ AsyncClipboardAPIEnabled:
   humanReadableDescription: "Enable the async clipboard API"
   defaultValue:
     default: false
+    WebKitLegacy:
+      "PLATFORM(HAIKU)" : true
+      default: false
     WebKit:
       "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)" : true
       default: false
@@ -1879,6 +1882,10 @@ CursiveFontFamily:
   defaultValue:
     "PLATFORM(COCOA) && PLATFORM(IOS_FAMILY)": '"Snell Roundhand"_str'
     "PLATFORM(COCOA) && !PLATFORM(IOS_FAMILY)": '"Apple Chancery"_str'
+    # air/OS has none of the default families (Times, Helvetica, Courier
+    # New, ...): each fresh web process spent ~150 ms on failed fontconfig
+    # matches before falling back to these. The same on every family below.
+    "PLATFORM(HAIKU)": '"cursive"_str'
     default: '"Comic Sans MS"_str'
     WebKitLegacy:
       "PLATFORM(IOS_FAMILY)": '"Snell Roundhand"_str'
@@ -1956,7 +1963,7 @@ DamageRectangleThreshold:
   category: dom
   humanReadableName: "Damage Rectangle Threshold"
   humanReadableDescription: "Maximum number of damage rectangles to track before damaged regions are unified into their bounding box"
-  condition: USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
+  condition: USE(COORDINATED_GRAPHICS) && (!USE(TEXTURE_MAPPER) || ENABLE(DAMAGE_TRACKING))
   defaultValue: 4
 
 DataDetectorTypes:
@@ -2198,7 +2205,9 @@ EditableLinkBehavior:
   status: embedder
   defaultValue:
     default: WebCore::EditableLinkBehavior::NeverLive
-    WebKitLegacy: WebKitEditableLinkDefaultBehavior
+    WebKitLegacy:
+      "PLATFORM(HAIKU)": WebCore::EditableLinkBehavior::Default
+      default: WebKitEditableLinkDefaultBehavior
     WebCore: EditableLinkBehavior::Default
 
 EmbedElementEnabled:
@@ -2521,6 +2530,7 @@ FantasyFontFamily:
   webcoreImplementation: custom
   defaultValue:
     "PLATFORM(COCOA)": '"Papyrus"_str'
+    "PLATFORM(HAIKU)": '"fantasy"_str'
     default: '"Impact"_str'
     WebKitLegacy: '"Papyrus"_str'
     WebCore: '""_str'
@@ -2627,6 +2637,7 @@ FixedFontFamily:
   webcoreImplementation: custom
   defaultValue:
     "PLATFORM(COCOA)": '"Courier"_str'
+    "PLATFORM(HAIKU)": '"monospace"_str'
     default: '"Courier New"_str'
     WebKitLegacy: '"Courier"_str'
     WebCore: '""_str'
@@ -2682,6 +2693,24 @@ ForceWebGLUsesLowPower:
   defaultValue:
     default: false
     WebKitLegacy: true
+
+# Summit's View > Reduce Motion and Increase Contrast (BWebKitView::SetPageSettings);
+# WebCore-only before, for Internals and the inspector's overrides.
+ForcedPrefersContrastAccessibilityValue:
+  type: uint32_t
+  refinedType: WebCore::ForcedAccessibilityValue
+  status: embedder
+  webcoreOnChange: accessibilitySettingsChanged
+  webcoreExcludeFromInternalSettings: true
+  defaultValue: ForcedAccessibilityValue::System
+
+ForcedPrefersReducedMotionAccessibilityValue:
+  type: uint32_t
+  refinedType: WebCore::ForcedAccessibilityValue
+  status: embedder
+  webcoreOnChange: accessibilitySettingsChanged
+  webcoreExcludeFromInternalSettings: true
+  defaultValue: ForcedAccessibilityValue::System
 
 FormControlRefreshEnabled:
   type: bool
@@ -2796,6 +2825,18 @@ GenericCueAPIEnabled:
   condition: ENABLE(VIDEO)
   humanReadableName: "Generic Text Track Cue API"
   humanReadableDescription: "Enable Generic Text Track Cue API"
+  defaultValue:
+    default: false
+    WebKit: true
+
+GenericSensorAPIEnabled:
+  type: bool
+  status: stable
+  category: dom
+  condition: ENABLE(GENERIC_SENSORS)
+  sharedPreferenceForWebProcess: true
+  humanReadableName: "Generic Sensor API"
+  humanReadableDescription: "Enable Accelerometer, LinearAccelerationSensor and GravitySensor"
   defaultValue:
     default: false
     WebKit: true
@@ -2958,8 +2999,10 @@ HardwareAccelerationEnabled:
   status: internal
   humanReadableName: "Hardware acceleration"
   humanReadableDescription: "Enable hardware acceleration"
-  condition: PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
-  defaultValue: true
+  condition: PLATFORM(GTK) || ENABLE(WPE_PLATFORM) || PLATFORM(HAIKU)
+  defaultValue:
+    "PLATFORM(HAIKU)": false
+    default: true
 
 HeadingOffsetEnabled:
   type: bool
@@ -3033,6 +3076,11 @@ HostedBlurMaterialInMediaControlsEnabled:
   defaultValue:
     default: false
     WebKit: defaultHostedBlurMaterialInMediaControlsEnabled()
+
+HyperlinkAuditingEnabled:
+  type: bool
+  status: embedder
+  defaultValue: true
 
 ICECandidateFilteringEnabled:
   type: bool
@@ -3296,6 +3344,9 @@ InputTypeColorEnabled:
   humanReadableDescription: "Enable input elements of type color"
   defaultValue:
     default: false
+    WebKitLegacy:
+      "PLATFORM(HAIKU)": true
+      default: false
     WebKit:
       "PLATFORM(COCOA) && !PLATFORM(WATCHOS)": true
       "PLATFORM(GTK) || PLATFORM(WPE)": true
@@ -3311,7 +3362,7 @@ InputTypeDateEnabled:
     "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)": true
     default: false
     WebKitLegacy:
-      "PLATFORM(IOS_FAMILY)": true
+      "PLATFORM(IOS_FAMILY) || PLATFORM(HAIKU)": true
       default: false
     WebCore: false
   sharedPreferenceForWebProcess: true
@@ -3325,7 +3376,7 @@ InputTypeDateTimeLocalEnabled:
     "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)": true
     default: false
     WebKitLegacy:
-      "PLATFORM(IOS_FAMILY)": true
+      "PLATFORM(IOS_FAMILY) || PLATFORM(HAIKU)": true
       default: false
     WebCore: false
   sharedPreferenceForWebProcess: true
@@ -3673,6 +3724,9 @@ JavaScriptRuntimeFlags:
   webKitLegacyPreferenceKey: WebKitJavaScriptRuntimeFlagsPreferenceKey
   defaultValue:
     default: 0
+    WebKitLegacy:
+      "PLATFORM(HAIKU)": "{ }"
+      default: 0
     WebCore: '{ }'
 
 JointIterationEnabled:
@@ -3709,7 +3763,11 @@ LargestContentfulPaintEnabled:
   category: dom
   humanReadableName: "Largest Contentful Paint"
   humanReadableDescription: "Enable Largest Contentful Paint performance entries"
-  defaultValue: true
+  defaultValue:
+    default: true
+    WebKitLegacy:
+      "PLATFORM(HAIKU)": false
+      default: true
 
 
 LayerBasedSVGEngineEnabled:
@@ -4410,7 +4468,7 @@ MediaStreamTrackProcessingEnabled:
   humanReadableDescription: "Enable MediaStreamTrack Processing"
   condition: ENABLE(MEDIA_STREAM)
   defaultValue:
-    "PLATFORM(COCOA)": true
+    "PLATFORM(COCOA) || PLATFORM(HAIKU)": true
     default: false
     WebKitLegacy: false
 
@@ -4674,6 +4732,9 @@ NavigatorWebDriverActivePolicy:
   status: embedder
   defaultValue:
     default: static_cast<uint32_t>(WebCore::NavigatorWebDriverActivePolicy::Auto)
+    WebKitLegacy:
+      "PLATFORM(HAIKU)": WebCore::NavigatorWebDriverActivePolicy::Auto
+      default: static_cast<uint32_t>(WebCore::NavigatorWebDriverActivePolicy::Auto)
     WebCore: NavigatorWebDriverActivePolicy::Auto
 
 NeedsAdobeFrameReloadingQuirk:
@@ -5113,6 +5174,10 @@ PitchCorrectionAlgorithm:
   defaultValue:
     "PLATFORM(COCOA)": static_cast<uint32_t>(WebCore::MediaPlayerEnums::PitchCorrectionAlgorithm::BestForSpeech)
     default: static_cast<uint32_t>(WebCore::MediaPlayerEnums::PitchCorrectionAlgorithm::BestAllAround)
+    WebKitLegacy:
+      "PLATFORM(COCOA)": static_cast<uint32_t>(WebCore::MediaPlayerEnums::PitchCorrectionAlgorithm::BestForSpeech)
+      "PLATFORM(HAIKU)": WebCore::MediaPlayerEnums::PitchCorrectionAlgorithm::BestAllAround
+      default: static_cast<uint32_t>(WebCore::MediaPlayerEnums::PitchCorrectionAlgorithm::BestAllAround)
     WebCore: MediaPlayerEnums::PitchCorrectionAlgorithm::BestAllAround
 
 PointerLockEnabled:
@@ -5263,7 +5328,7 @@ PropagateDamagingInformation:
   category: dom
   humanReadableName: "Propagate Damaging Information"
   humanReadableDescription: "Propagate Damaging Information"
-  condition: USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
+  condition: USE(COORDINATED_GRAPHICS) && (!USE(TEXTURE_MAPPER) || ENABLE(DAMAGE_TRACKING))
   defaultValue:
     default: false
     WebKit:
@@ -5587,6 +5652,7 @@ SansSerifFontFamily:
   webKitLegacyPreferenceKey: WebKitSansSerifFont
   webcoreImplementation: custom
   defaultValue:
+    "PLATFORM(HAIKU)": '"sans-serif"_str'
     default: '"Helvetica"_str'
     WebCore: '""_str'
 
@@ -5684,6 +5750,7 @@ ScrollAnimatorEnabled:
   defaultValue:
     "PLATFORM(MAC)": WebKit::defaultScrollAnimatorEnabled()
     "PLATFORM(GTK) || PLATFORM(WPE)": true
+    "PLATFORM(HAIKU)": true
     default: false
     WebCore: false
 
@@ -5823,6 +5890,7 @@ SerifFontFamily:
   webKitLegacyPreferenceKey: WebKitSerifFont
   webcoreImplementation: custom
   defaultValue:
+    "PLATFORM(HAIKU)": '"serif"_str'
     default: '"Times"_str'
     WebCore: '""_str'
 
@@ -5950,7 +6018,9 @@ ShouldConvertInvalidURLsToBlank:
   status: embedder
   defaultValue:
     default: true
-    WebKitLegacy: WebKit::defaultShouldConvertInvalidURLsToBlank()
+    WebKitLegacy:
+      "PLATFORM(HAIKU)": true
+      default: WebKit::defaultShouldConvertInvalidURLsToBlank()
 
 ShouldConvertPositionStyleOnCopy:
   type: bool
@@ -6054,7 +6124,9 @@ ShouldRestrictBaseURLSchemes:
   status: embedder
   defaultValue:
     default: true
-    WebKitLegacy: WebKit::defaultShouldRestrictBaseURLSchemes()
+    WebKitLegacy:
+      "PLATFORM(HAIKU)": false
+      default: WebKit::defaultShouldRestrictBaseURLSchemes()
 
 ShouldSuppressTextInputFromEditingDuringProvisionalNavigation:
   type: bool
@@ -6133,7 +6205,9 @@ ShrinksStandaloneImagesToFit:
   status: embedder
   defaultValue:
     default: true
-    WebKitLegacy: false
+    WebKitLegacy:
+      "PLATFORM(HAIKU)": true
+      default: false
 
 SiteIsolationEnabled:
   type: bool
@@ -6319,6 +6393,7 @@ StandardFontFamily:
   webcoreImplementation: custom
   defaultValue:
     "PLATFORM(WATCHOS)": '"system-ui"_str'
+    "PLATFORM(HAIKU)": '"serif"_str'
     default: '"Times"_str'
     WebKitLegacy: '"Times"_str'
     WebCore: '""_str'
@@ -6372,7 +6447,9 @@ StorageBlockingPolicy:
   webcoreOnChange: storageBlockingPolicyChanged
   defaultValue:
     default: WebCore::StorageBlockingPolicy::BlockThirdParty
-    WebKitLegacy: WebAllowAllStorage
+    WebKitLegacy:
+      "PLATFORM(HAIKU)": WebCore::StorageBlockingPolicy::AllowAll
+      default: WebAllowAllStorage
     WebCore: StorageBlockingPolicy::AllowAll
   sharedPreferenceForWebProcess: true
 
@@ -6762,7 +6839,7 @@ UnifyDamagedRegions:
   category: dom
   humanReadableName: "Unify Damaged Regions"
   humanReadableDescription: "Unify Damaged Regions"
-  condition: USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
+  condition: USE(COORDINATED_GRAPHICS) && (!USE(TEXTURE_MAPPER) || ENABLE(DAMAGE_TRACKING))
   defaultValue:
     default: false
     WebKit:
@@ -6845,7 +6922,7 @@ UseDamagingInformationForCompositing:
   category: dom
   humanReadableName: "Use the Damaging Information to optimize compositing"
   humanReadableDescription: "Use the Damaging Information to optimize compositing"
-  condition: USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
+  condition: USE(COORDINATED_GRAPHICS) && (!USE(TEXTURE_MAPPER) || ENABLE(DAMAGE_TRACKING))
   defaultValue:
     default: false
     WebKit:
@@ -7394,7 +7471,7 @@ WebCodecsAV1Enabled:
   humanReadableDescription: "Enable WebCodecs AV1 codec"
   condition: ENABLE(WEB_CODECS)
   defaultValue:
-    "USE(GSTREAMER)": true
+    "USE(GSTREAMER) || PLATFORM(HAIKU)": true
     default: false
     WebKitLegacy: false
   disableInLockdownMode: true
@@ -7419,7 +7496,7 @@ WebCodecsHEVCEnabled:
   condition: ENABLE(WEB_CODECS)
   defaultValue:
     "USE(GSTREAMER)": true
-    "PLATFORM(COCOA)": true
+    "PLATFORM(COCOA) || PLATFORM(HAIKU)": true
     default: false
     WebKitLegacy: false
 
@@ -7453,11 +7530,13 @@ WebCodecsVideoEnabled:
   defaultValue:
     "USE(LIBWEBRTC) && PLATFORM(COCOA)": WebKit::defaultPeerConnectionEnabledAvailable()
     "USE(GSTREAMER)": true
+    "PLATFORM(HAIKU)": true
     default: false
     WebKitLegacy: false
     WebCore:
       "PLATFORM(COCOA)": true
       "USE(GSTREAMER)": true
+      "PLATFORM(HAIKU)": true
       default: false
   disableInLockdownMode: true
   sharedPreferenceForWebProcess: true

@@ -1,0 +1,27 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.identity's web sign-in flow, and Google tokens through it:
+// https://developer.chrome.com/docs/extensions/reference/api/identity
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIIdentity {
+
+    DOMString getRedirectURL([Optional] DOMString path);
+    [RaisesStringException] void launchWebAuthFlow([JSONValue] any details, [Optional, CallbackHandler] function callback);
+
+    // Chrome's Google sign-in for the manifest's oauth2 client.
+    [RaisesStringException] void getAuthToken([Optional, JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeCachedAuthToken([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    void clearAllCachedAuthTokens([Optional, CallbackHandler] function callback);
+    // No browser account: an empty email and id, no accounts, no sign-in events.
+    void getProfileUserInfo([Optional, JSONValue] any details, [Optional, CallbackHandler] function callback);
+    void getAccounts([Optional, CallbackHandler] function callback);
+    readonly attribute WebExtensionAPIEvent onSignInChanged;
+
+};

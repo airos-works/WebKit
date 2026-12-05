@@ -28,7 +28,10 @@
 
 #if ENABLE(WEB_AUTHN)
 
-#if PLATFORM(COCOA)
+#if PLATFORM(HAIKU)
+#include "HidService.h"
+#include "MockHidService.h"
+#elif PLATFORM(COCOA)
 #include "CcidService.h"
 #include "HidService.h"
 #include "LocalService.h"
@@ -47,7 +50,14 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(AuthenticatorTransportService);
 
 Ref<AuthenticatorTransportService> AuthenticatorTransportService::create(WebCore::AuthenticatorTransport transport, AuthenticatorTransportServiceObserver& observer)
 {
-#if PLATFORM(COCOA)
+#if PLATFORM(HAIKU)
+    // KunanyiOS has USB HID security keys only (HidService over the WebHID
+    // device code); its platform authenticator is the coordinator's own
+    // (WebAuthenticatorCoordinatorProxyHaiku.cpp), and there is no NFC or smart
+    // card stack.
+    ASSERT_UNUSED(transport, transport == WebCore::AuthenticatorTransport::Usb);
+    return HidService::create(observer);
+#elif PLATFORM(COCOA)
     switch (transport) {
     case WebCore::AuthenticatorTransport::Internal:
         return LocalService::create(observer);
@@ -70,7 +80,10 @@ Ref<AuthenticatorTransportService> AuthenticatorTransportService::create(WebCore
 
 Ref<AuthenticatorTransportService> AuthenticatorTransportService::createMock(WebCore::AuthenticatorTransport transport, AuthenticatorTransportServiceObserver& observer, const WebCore::MockWebAuthenticationConfiguration& configuration)
 {
-#if PLATFORM(COCOA)
+#if PLATFORM(HAIKU)
+    ASSERT_UNUSED(transport, transport == WebCore::AuthenticatorTransport::Usb);
+    return MockHidService::create(observer, configuration);
+#elif PLATFORM(COCOA)
     switch (transport) {
     case WebCore::AuthenticatorTransport::Internal:
         return MockLocalService::create(observer, configuration);

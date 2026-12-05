@@ -42,12 +42,13 @@ bool Cookie::operator==(const Cookie& other) const
     return name == other.name
         && domain == other.domain
         && path == other.path
+        && partitionKey == other.partitionKey
         && secure == other.secure;
 }
     
 unsigned Cookie::hash() const
 {
-    return StringHash::hash(name) + StringHash::hash(domain) + StringHash::hash(path) + secure;
+    return StringHash::hash(name) + StringHash::hash(domain) + StringHash::hash(path) + StringHash::hash(partitionKey.isEmpty() ? emptyString() : partitionKey) + secure;
 }
 #endif
 

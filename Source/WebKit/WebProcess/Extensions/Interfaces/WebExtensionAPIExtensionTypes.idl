@@ -33,4 +33,8 @@
     [NeedsScriptContext, ImplementedAs=imageFormat] readonly attribute any ImageFormat;
     [NeedsScriptContext, ImplementedAs=runAt] readonly attribute any RunAt;
 
+    // Chrome's and Firefox's enums upstream lacks (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumFrameType] readonly attribute any FrameType;
+    [Platform=SUMMIT, ImplementedAs=enumDocumentLifecycle] readonly attribute any DocumentLifecycle;
+
 };

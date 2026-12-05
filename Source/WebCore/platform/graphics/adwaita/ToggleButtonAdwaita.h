@@ -40,6 +40,7 @@ public:
 private:
     void drawCheckbox(GraphicsContext&, const FloatRoundedRect& borderRect, float deviceScaleFactor, const ControlStyle&);
     void drawRadio(GraphicsContext&, const FloatRoundedRect& borderRect, float deviceScaleFactor, const ControlStyle&);
+    void drawSwitch(GraphicsContext&, const FloatRoundedRect& borderRect, float deviceScaleFactor, const ControlStyle&);
 };
 
 } // namespace WebCore

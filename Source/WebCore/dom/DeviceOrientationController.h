@@ -58,6 +58,9 @@ public:
     NODELETE DeviceClient& client() final;
 
     static DeviceOrientationController* from(Page*);
+#if !PLATFORM(IOS_FAMILY)
+    WEBCORE_EXPORT static void provideTo(Page&, DeviceOrientationClient&);
+#endif
     static bool isActiveAt(Page*);
 
 private:

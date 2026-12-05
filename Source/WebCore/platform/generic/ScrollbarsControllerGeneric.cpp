@@ -161,6 +161,21 @@ void ScrollbarsControllerGeneric::showOverlayScrollbars()
     if (!m_horizontalOverlayScrollbar && !m_verticalOverlayScrollbar)
         return;
 
+#if PLATFORM(HAIKU)
+    // Overlay scroll bars show at once, as macOS's and GTK 4's do, and
+    // only fade away. Faded in over a second, the frame in which a page
+    // scrolled had none: a view transition started then pictured the
+    // scroller without them (scroller.html, #195), and the bars lagged the
+    // scrolling they report.
+    if (m_overlayScrollbarAnimationCurrent != 1) {
+        m_overlayScrollbarAnimationCurrent = 1;
+        updateOverlayScrollbarsOpacity();
+    }
+    m_overlayScrollbarAnimationSource = 1;
+    m_overlayScrollbarAnimationTarget = 1;
+    hideOverlayScrollbars();
+    return;
+#endif
     m_overlayScrollbarAnimationSource = m_overlayScrollbarAnimationCurrent;
     m_overlayScrollbarAnimationTarget = 1;
     if (m_overlayScrollbarAnimationTarget != m_overlayScrollbarAnimationCurrent) {

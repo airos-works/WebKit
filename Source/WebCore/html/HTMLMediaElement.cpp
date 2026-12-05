@@ -1597,6 +1597,24 @@ HTMLMediaElement::NetworkState HTMLMediaElement::networkState() const
 
 String HTMLMediaElement::canPlayType(const String& mimeType) const
 {
+#if USE(SUMMIT)
+    // The native HLS path plays only finite, unencrypted byte-range
+    // playlists (MediaPlayerPrivateHaiku). A page that asks before choosing
+    // a script player over Media Source (hls.js's own example, video.js)
+    // gets the script player, which plays live and encrypted streams too, as
+    // in Firefox. A typed <source> and a plain src still use the native path.
+    // SUMMIT_NATIVE_HLS_CAN_PLAY=1 answers "maybe" again.
+    static const bool nativeHLSCanPlay = [] {
+        const char* value = getenv("SUMMIT_NATIVE_HLS_CAN_PLAY");
+        return value && !strcmp(value, "1");
+    }();
+    if (!nativeHLSCanPlay && document().settings().mediaSourceEnabled()) {
+        auto containerType = ContentType(mimeType).containerType();
+        if (equalLettersIgnoringASCIICase(containerType, "application/vnd.apple.mpegurl"_s)
+            || equalLettersIgnoringASCIICase(containerType, "application/x-mpegurl"_s))
+            return emptyString();
+    }
+#endif
     MediaEngineSupportParameters parameters {
         .type = ContentType(mimeType),
         .supportsLimitedMatroska = limitedMatroskaSupportEnabled(),
@@ -3822,7 +3840,15 @@ void HTMLMediaElement::mediaPlayerInitializationDataEncountered(const String& in
     // 4. If the media data is CORS-same-origin and not mixed content, run the following steps:
     //   4.1. Let initDataType be the string representing the Initialization Data Type of the Initialization Data.
     //   4.2. Let initData be the Initialization Data.
-    // FIXME: ^
+#if USE(SUMMIT)
+    String exposedInitDataType = initDataType;
+    if (!document().isSecureContext() || taintsOrigin(document().securityOrigin())) {
+        exposedInitDataType = emptyString();
+        initData = nullptr;
+    }
+#else
+    auto& exposedInitDataType = initDataType;
+#endif
 
     // 5. Queue a task to create an event named encrypted that does not bubble and is not cancellable using the
     //    MediaEncryptedEvent interface with its type attribute set to encrypted and its isTrusted attribute
@@ -3832,7 +3858,7 @@ void HTMLMediaElement::mediaPlayerInitializationDataEncountered(const String& in
     //      initData = initData
     auto initializer = MediaEncryptedEvent::Init {
         { false, false, false },
-        initDataType,
+        exposedInitDataType,
         WTF::move(initData)
     };
     scheduleEvent(MediaEncryptedEvent::create(eventNames().encryptedEvent, WTF::move(initializer), Event::IsTrusted::Yes));
@@ -6450,7 +6476,7 @@ void HTMLMediaElement::handlePlaybackPositionChanged()
     bool canReachEnd = true;
 #if ENABLE(MEDIA_SOURCE)
     if (m_mediaSource)
-        canReachEnd = protect(m_mediaSource)->isEnded();
+        canReachEnd = protect(m_mediaSource)->isPlaybackEnded();
 #endif
 
     // When the current playback position reaches the end of the media resource then the user agent must follow these steps:
@@ -6946,8 +6972,17 @@ bool HTMLMediaElement::endedPlayback() const
     // of playback is forwards, Either the media element does not have a loop attribute specified,
     // or the media element has a current media controller.
     MediaTime now = currentMediaTime();
-    if (requestedPlaybackRate() > 0)
+    if (requestedPlaybackRate() > 0) {
+#if ENABLE(MEDIA_SOURCE)
+        // A finite duration can be known while more segments are still
+        // expected. Match handlePlaybackPositionChanged(): reaching that
+        // position ends playback only after endOfStream(), otherwise it is
+        // a stall and a later append must be able to resume playback.
+        if (RefPtr mediaSource = m_mediaSource; mediaSource && !mediaSource->isPlaybackEnded())
+            return false;
+#endif
         return dur > MediaTime::zeroTime() && now >= dur && (!loop() || m_mediaController);
+    }
 
     // or the current playback position is the earliest possible position and the direction
     // of playback is backwards
@@ -9166,7 +9201,7 @@ static inline bool isRemoteMediaStreamVideoTrack(const Ref<MediaStreamTrack>& it
 
 HTMLMediaElement::SleepType HTMLMediaElement::shouldDisableSleep() const
 {
-#if !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WPE)
+#if !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WPE) && !USE(SUMMIT)
     return SleepType::None;
 #endif
     if (m_sentEndEvent)

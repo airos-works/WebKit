@@ -30,6 +30,11 @@
 #include "GraphicsContext.h"
 #include "ImageDecoder.h"
 
+#if USE(SUMMIT)
+#include <cstdlib>
+#include <cstring>
+#endif
+
 namespace WebCore {
 
 BitmapImageDescriptor::BitmapImageDescriptor(BitmapImageSource& source)
@@ -193,6 +198,21 @@ bool BitmapImageDescriptor::hasHDRColorSpace() const
 
     if (m_source->primaryNativeImageIfExists())
         return colorSpace().usesITUR_2100TF();
+
+#if USE(SUMMIT)
+    // Nothing here shows HDR, and learning the color space decodes the
+    // whole picture in place, then drops it: HTMLImageElement.decode() and
+    // every other asynchronous decode started with a synchronous one on the
+    // main thread (github.com: 15-60 ms per large picture). A picture is
+    // taken as SDR until a decoded frame tells otherwise.
+    // SUMMIT_HDR_COLOR_SPACE_PROBE=1 decodes to find out.
+    static const bool probes = [] {
+        const char* value = std::getenv("SUMMIT_HDR_COLOR_SPACE_PROBE");
+        return value && !std::strcmp(value, "1");
+    }();
+    if (!probes)
+        return false;
+#endif
 
     bool hasHDRColorSpace = colorSpace().usesITUR_2100TF();
 

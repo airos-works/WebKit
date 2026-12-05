@@ -28,6 +28,14 @@
 #include "Logging.h"
 #include <wtf/text/StringToIntegerConversion.h>
 
+#if USE(SUMMIT)
+#include "WebPageProxy.h"
+#include "WebProcessPool.h"
+#include "WebProcessProxy.h"
+#include <wtf/MonotonicTime.h>
+#include <wtf/RunLoop.h>
+#endif
+
 namespace WebKit {
 
 using namespace WebCore;
@@ -36,7 +44,62 @@ void DisplayLink::platformInitialize()
 {
     // FIXME: We can get here with displayID == 0 (webkit.org/b/212120), in which case DisplayVBlankMonitor defaults to the main screen.
     lazyInitialize(m_vblankMonitor, DisplayVBlankMonitor::create(m_displayID));
+#if USE(SUMMIT)
+    // The screen's refresh rate is read once, but the rate the vblank monitor
+    // really ticks at changes under us: a foldable moves to its other screen
+    // (Find N2: inner 120 Hz, outer 60 Hz for this app under ColorOS), or the
+    // system lowers the app's rate. With a stale nominal rate of 120 and real
+    // ticks at 60, every page that renders "near 60 fps" took every second
+    // tick: rAF and WebGL ran at 30 fps where Chrome ran at 90. So the link
+    // measures its ticks and, when they settle at another standard rate,
+    // takes it as the nominal rate and tells the pages on this display.
+    struct Cadence {
+        MonotonicTime windowStart;
+        MonotonicTime lastTick;
+        unsigned ticks { 0 };
+        FramesPerSecond candidate { 0 };
+    };
+    m_vblankMonitor->setHandler([this, cadence = Cadence { }]() mutable {
+        auto now = MonotonicTime::now();
+        // A gap (the monitor stopped, or a long stall) starts a new window.
+        if (!cadence.ticks || now - cadence.lastTick > 50_ms) {
+            cadence.windowStart = now;
+            cadence.ticks = 0;
+        }
+        cadence.lastTick = now;
+        if (++cadence.ticks > 1 && now - cadence.windowStart >= 500_ms && !getenv("WEBKIT_DISPLAY_REFRESH_THROTTLE_FPS")) {
+            double measured = (cadence.ticks - 1) / (now - cadence.windowStart).seconds();
+            cadence.ticks = 0;
+            static constexpr FramesPerSecond standardRates[] = { 30, 48, 50, 60, 72, 90, 96, 120, 144, 165, 240 };
+            FramesPerSecond snapped = 0;
+            for (auto rate : standardRates) {
+                if (std::abs(measured - rate) <= rate * 0.06)
+                    snapped = rate;
+            }
+            // Two windows in a row agree: one window can be a few slow frames.
+            if (snapped && snapped == cadence.candidate && snapped != m_displayNominalFramesPerSecond) {
+                {
+                    Locker locker { m_clientsLock };
+                    RELEASE_LOG(DisplayLink, "[UI] DisplayLink for display %u ticks at %ufps, not %ufps", m_displayID, snapped, m_displayNominalFramesPerSecond);
+                    m_displayNominalFramesPerSecond = snapped;
+                    m_currentUpdate = { 0, snapped };
+                }
+                RunLoop::mainSingleton().dispatch([displayID = m_displayID] {
+                    for (Ref pool : WebProcessPool::allProcessPools()) {
+                        for (Ref process : pool->processes()) {
+                            for (Ref page : process->mainPages()) {
+                                if (page->displayID() == displayID)
+                                    page->windowScreenDidChange(displayID);
+                            }
+                        }
+                    }
+                });
+            }
+            cadence.candidate = snapped;
+        }
+#else
     m_vblankMonitor->setHandler([this] {
+#endif
         m_fpsThrottleCallCounter++;
         if (m_fpsThrottleCallCounter >= m_fpsThrottleRatio) {
             notifyObserversDisplayDidRefresh();

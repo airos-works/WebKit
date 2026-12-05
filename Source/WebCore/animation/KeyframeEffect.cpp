@@ -43,6 +43,7 @@
 #include "CSSValue.h"
 #include "CSSValueKeywords.h"
 #include "CSSValuePool.h"
+#include "ContainerNodeInlines.h"
 #include "DocumentQuirks.h"
 #include "DocumentView.h"
 #include "Element.h"
@@ -98,18 +99,178 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/UUID.h>
 #include <wtf/text/TextStream.h>
+#if USE(SUMMIT)
+#include <cstdlib>
+#include <cstring>
+#include <wtf/HashMap.h>
+#include <wtf/NeverDestroyed.h>
+#endif
 
 #if ENABLE(THREADED_ANIMATIONS)
 #include "AcceleratedEffect.h"
 #endif
 
 namespace WebCore {
+
+#if USE(SUMMIT)
+// The phase and active time the last tick of each effect saw. A tick that sees
+// the same ones cannot change what the effect contributes to its target's
+// style: a finished animation that fills forwards, a paused one, one waiting
+// out its delay. Invalidating the target anyway resolved its style in every
+// frame: linear.app keeps 438 finished entrance animations (fill: forwards)
+// next to 75 running ones, and resolved all 513 elements 60 times a second
+// (two fifths of the main thread with nothing moving on the page but dots).
+// SUMMIT_SKIP_STILL_ANIMATIONS=0 invalidates on every tick.
+struct TickedTimingHaiku {
+    AnimationEffectPhase phase;
+    std::optional<WebAnimationTime> activeTime;
+};
+
+static HashMap<const KeyframeEffect*, TickedTimingHaiku>& tickedTimingsHaiku()
+{
+    static NeverDestroyed<HashMap<const KeyframeEffect*, TickedTimingHaiku>> timings;
+    return timings;
+}
+
+// Off-screen animations (#117). As in Firefox, a tick of an animation whose
+// target is well out of view, and that changes only how the target is
+// painted, does not restyle it: linear.app's home page spent a tenth of its
+// main thread at rest restyling 84 animations of elements below the fold.
+// The targets are kept here and restyled as soon as they come near the view
+// (resumeThrottledAnimationsHaiku, from LocalFrameView::viewportContentsChanged)
+// or a script asks for computed style (Style::Extractor). Transforms are
+// restyled every 200 ms meanwhile; properties that can size anything or
+// reach beyond the target (layout, filters, shadows) keep ticking.
+// SUMMIT_THROTTLE_OFFSCREEN_ANIMATIONS=0 turns it off.
+static WeakHashSet<Element, WeakPtrImplWithEventTargetData>& throttledAnimationTargetsHaiku()
+{
+    static NeverDestroyed<WeakHashSet<Element, WeakPtrImplWithEventTargetData>> targets;
+    return targets;
+}
+
+// Those of them held back by a transform animation, which can move them: a
+// script asking where an element is (Document::updateLayoutIfDimensionsOutOfDate)
+// has them restyled.
+static WeakHashSet<Element, WeakPtrImplWithEventTargetData>& throttledMovingTargetsHaiku()
+{
+    static NeverDestroyed<WeakHashSet<Element, WeakPtrImplWithEventTargetData>> targets;
+    return targets;
+}
+
+// How an animation of these properties may be held back while its target
+// is out of view: not at all (std::nullopt), entirely when it changes only
+// how the target is painted (false), or restyled every 200 ms when it can
+// move the target (true: transforms), so that one moving towards the view
+// is seen coming, as Firefox does.
+static std::optional<bool> offscreenThrottlingHaiku(const BlendingKeyframes& keyframes)
+{
+    if (keyframes.properties().isEmpty())
+        return std::nullopt;
+    bool moves = false;
+    for (auto& property : keyframes.properties()) {
+        auto* propertyID = std::get_if<CSSPropertyID>(&property);
+        if (!propertyID)
+            return std::nullopt;
+        switch (*propertyID) {
+        case CSSPropertyID::Opacity:
+        case CSSPropertyID::Color:
+        case CSSPropertyID::BackgroundColor:
+        case CSSPropertyID::BackgroundPositionX:
+        case CSSPropertyID::BackgroundPositionY:
+        case CSSPropertyID::BorderTopColor:
+        case CSSPropertyID::BorderRightColor:
+        case CSSPropertyID::BorderBottomColor:
+        case CSSPropertyID::BorderLeftColor:
+        case CSSPropertyID::OutlineColor:
+        case CSSPropertyID::TextDecorationColor:
+        case CSSPropertyID::CaretColor:
+        case CSSPropertyID::Fill:
+        case CSSPropertyID::FillOpacity:
+        case CSSPropertyID::Stroke:
+        case CSSPropertyID::StrokeOpacity:
+        case CSSPropertyID::StrokeDashoffset:
+        case CSSPropertyID::StopColor:
+        case CSSPropertyID::StopOpacity:
+        case CSSPropertyID::FloodColor:
+        case CSSPropertyID::FloodOpacity:
+        case CSSPropertyID::LightingColor:
+            break;
+        case CSSPropertyID::Transform:
+        case CSSPropertyID::Translate:
+        case CSSPropertyID::Rotate:
+        case CSSPropertyID::Scale:
+            moves = true;
+            break;
+        default:
+            return std::nullopt;
+        }
+    }
+    return moves;
+}
+
+// When each off-screen animation that can move its target last restyled it.
+static HashMap<const KeyframeEffect*, MonotonicTime>& offscreenRestyledAtHaiku()
+{
+    static NeverDestroyed<HashMap<const KeyframeEffect*, MonotonicTime>> times;
+    return times;
+}
+
+// The part of the document near enough the view to keep animating: the
+// visible rect and a quarter of it around, so that a target scrolled towards
+// the view is restyled before it shows.
+static IntRect nearViewRectHaiku(const IntRect& visibleRect)
+{
+    auto rect = visibleRect;
+    rect.inflateX(std::max(200, rect.width() / 4));
+    rect.inflateY(std::max(200, rect.height() / 4));
+    return rect;
+}
+
+static bool throttlesOffscreenAnimationsHaiku()
+{
+    static const bool throttles = [] {
+        const char* value = getenv("SUMMIT_THROTTLE_OFFSCREEN_ANIMATIONS");
+        return !value || strcmp(value, "0");
+    }();
+    return throttles;
+}
+
+void resumeThrottledAnimationsHaiku(Document& document, const IntRect* visibleRect, bool onlyMoving)
+{
+    auto& targets = onlyMoving ? throttledMovingTargetsHaiku() : throttledAnimationTargetsHaiku();
+    if (targets.isEmptyIgnoringNullReferences())
+        return;
+    auto nearRect = visibleRect ? nearViewRectHaiku(*visibleRect) : IntRect { };
+    Vector<Ref<Element>> resumed;
+    for (auto& element : targets) {
+        if (&element.document() != &document)
+            continue;
+        if (visibleRect) {
+            CheckedPtr renderer = element.renderer();
+            if (renderer && !renderer->isVisibleInDocumentRect(nearRect))
+                continue;
+        }
+        resumed.append(element);
+    }
+    for (auto& element : resumed) {
+        throttledAnimationTargetsHaiku().remove(element);
+        throttledMovingTargetsHaiku().remove(element);
+        if (!document.inStyleRecalc())
+            element->invalidateStyleForAnimation();
+    }
+}
+#endif
+
 using namespace JSC;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(KeyframeEffect);
 
 KeyframeEffect::~KeyframeEffect()
 {
+#if USE(SUMMIT)
+    tickedTimingsHaiku().remove(this);
+    offscreenRestyledAtHaiku().remove(this);
+#endif
     if (m_inTargetEffectStack) {
         if (auto target = targetStyleable()) {
             if (auto* keyframeEffectStack = target->keyframeEffectStack())
@@ -2217,8 +2378,51 @@ void KeyframeEffect::animationDidTick()
             && lastApplicationTiming.currentIteration == m_currentIterationAtLastApplication;
     };
 
+#if USE(SUMMIT)
+    static const bool skipsStill = [] {
+        const char* value = getenv("SUMMIT_SKIP_STILL_ANIMATIONS");
+        return !value || strcmp(value, "0");
+    }();
+    bool changed = !canSkipInvalidation() && !timingUnchangedSinceLastApplication();
+    if (skipsStill) {
+        auto basicTiming = getBasicTiming();
+        TickedTimingHaiku ticked { basicTiming.phase, basicTiming.activeTime };
+        auto result = tickedTimingsHaiku().add(this, ticked);
+        if (!result.isNewEntry) {
+            changed = changed && (result.iterator->value.phase != ticked.phase || result.iterator->value.activeTime != ticked.activeTime);
+            result.iterator->value = ticked;
+        }
+    }
+    std::optional<bool> throttling;
+    if (changed && throttlesOffscreenAnimationsHaiku() && m_target && m_target->document().frame())
+        throttling = offscreenThrottlingHaiku(m_blendingKeyframes);
+    if (throttling) {
+        if (CheckedPtr renderer = this->renderer()) {
+            Ref frameView = renderer->view().frameView();
+            if (!renderer->isVisibleInDocumentRect(nearViewRectHaiku(frameView->windowToContents(frameView->windowClipRect())))) {
+                changed = false;
+                if (*throttling) {
+                    auto now = MonotonicTime::now();
+                    auto& restyledAt = offscreenRestyledAtHaiku().add(this, MonotonicTime { }).iterator->value;
+                    if (now - restyledAt >= 200_ms) {
+                        restyledAt = now;
+                        changed = true;
+                    }
+                }
+                if (!changed) {
+                    throttledAnimationTargetsHaiku().add(*m_target);
+                    if (*throttling)
+                        throttledMovingTargetsHaiku().add(*m_target);
+                }
+            }
+        }
+    }
+    if (changed)
+        invalidate();
+#else
     if (!canSkipInvalidation() && !timingUnchangedSinceLastApplication())
         invalidate();
+#endif
 
     updateAcceleratedActions();
 

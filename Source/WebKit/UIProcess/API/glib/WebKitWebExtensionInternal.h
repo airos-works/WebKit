@@ -19,7 +19,7 @@
 
 #pragma once
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
 
 #include "WebKitWebExtension.h"
 #include <WebKit/WKBase.h>

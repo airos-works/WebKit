@@ -31,6 +31,7 @@
  */
 
 #include "config.h"
+#include <atomic>
 #include <wtf/Threading.h>
 
 #if USE(PTHREADS)
@@ -47,6 +48,10 @@
 
 #if OS(HAIKU)
 #include <OS.h>
+#include <TLS.h>
+#include <wtf/haiku/ProcessPriorityHaiku.h>
+#include <wtf/Lock.h>
+#include <wtf/HashMap.h>
 #endif
 
 #if OS(LINUX)
@@ -96,6 +101,52 @@
 #endif
 
 namespace WTF {
+
+#if OS(HAIKU)
+static std::atomic<bool> s_processBackgroundedHaiku { false };
+static Lock s_backgroundedThreadsLock;
+static HashMap<thread_id, int32>& backgroundedThreadPriorities() WTF_REQUIRES_LOCK(s_backgroundedThreadsLock)
+{
+    static NeverDestroyed<HashMap<thread_id, int32>> priorities;
+    return priorities.get();
+}
+
+bool isProcessBackgroundedHaiku()
+{
+    return s_processBackgroundedHaiku.load(std::memory_order_relaxed);
+}
+
+void setProcessBackgroundedHaiku(bool backgrounded)
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_BACKGROUND_PROCESS_PRIORITY");
+        return !value || strcmp(value, "0");
+    }();
+    if (!enabled)
+        return;
+    Locker locker { s_backgroundedThreadsLock };
+    if (s_processBackgroundedHaiku.exchange(backgrounded) == backgrounded)
+        return;
+    auto& priorities = backgroundedThreadPriorities();
+    if (backgrounded) {
+        // Every thread of the team below real time, the main thread included;
+        // threads created from now on are lowered as they start.
+        int32 cookie = 0;
+        thread_info info;
+        while (get_next_thread_info(B_CURRENT_TEAM, &cookie, &info) == B_OK) {
+            if (info.priority <= B_LOW_PRIORITY || info.priority >= B_REAL_TIME_DISPLAY_PRIORITY)
+                continue;
+            priorities.set(info.thread, info.priority);
+            set_thread_priority(info.thread, B_LOW_PRIORITY);
+        }
+        return;
+    }
+    for (auto& entry : priorities)
+        set_thread_priority(entry.key, entry.value); // A thread that has exited is simply gone.
+    priorities.clear();
+}
+#endif
+
 
 Thread::~Thread() = default;
 
@@ -242,6 +293,11 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 ThreadIdentifier Thread::currentID()
 {
     return static_cast<ThreadIdentifier>(syscall(SYS_gettid));
+}
+#elif OS(HAIKU)
+ThreadIdentifier Thread::currentID()
+{
+    return find_thread(nullptr);
 }
 #endif
 
@@ -482,6 +538,38 @@ void Thread::updateSchedulingAttributes(SchedulingState state) const
         || setpriority(PRIO_PROCESS, m_id, attributes.niceLevel))
         logSchedulingAttributesFailure(m_id, errno);
 #endif // HAVE(SCHED_SETATTR)
+#elif OS(HAIKU)
+    // Quality of service as Haiku priorities, so that under load the threads
+    // that keep a page responsive (scrolling, event dispatch, compositing)
+    // run ahead of page scripts and loading, and background upkeep behind them.
+    int32 priority = B_NORMAL_PRIORITY;
+    switch (state == SchedulingState::Demoted ? QOS::Default : m_qos) {
+    case QOS::UserInteractive:
+        priority = B_DISPLAY_PRIORITY;
+        break;
+    case QOS::UserInitiated:
+        priority = B_NORMAL_PRIORITY + 2;
+        break;
+    case QOS::Default:
+        break;
+    case QOS::Utility:
+        priority = B_NORMAL_PRIORITY - 3;
+        break;
+    case QOS::Background:
+        priority = B_LOW_PRIORITY;
+        break;
+    }
+    thread_id thread = get_pthread_thread_id(m_handle);
+    // A process whose pages are all hidden yields to the one in front; the
+    // priority the thread should get back is remembered.
+    if (isProcessBackgroundedHaiku() && priority > B_LOW_PRIORITY) {
+        Locker locker { s_backgroundedThreadsLock };
+        if (thread >= 0 && s_processBackgroundedHaiku.load())
+            backgroundedThreadPriorities().set(thread, priority);
+        priority = B_LOW_PRIORITY;
+    }
+    if (thread >= 0)
+        set_thread_priority(thread, priority);
 #else
     UNUSED_PARAM(state);
 #endif // OS(LINUX)
@@ -763,15 +851,36 @@ void Thread::establishPlatformSpecificHandle(pthread_t handle)
 {
     Locker locker { m_mutex };
     m_handle = handle;
+#if OS(HAIKU)
+    // Set the immutable identity before Thread::create publishes this thread
+    // to allThreads(), including when the new thread has not started yet.
+    m_id = get_pthread_thread_id(handle);
+#endif
 #if OS(DARWIN)
     m_platformThread = pthread_mach_thread_np(handle);
 #endif
 }
 
 #if !HAVE(FAST_TLS)
+#if OS(HAIKU)
+int32_t Thread::s_nativeTLSSlot = -1;
+
+// The slot follows the pthread key's value exactly, also while a thread
+// exits: the key reads null while destructTLS() runs until it is set again.
+void Thread::setNativeTLS(Thread* thread)
+{
+    if (s_nativeTLSSlot >= 0)
+        tls_set(s_nativeTLSSlot, thread);
+}
+#endif
+
 void Thread::initializeTLSKey()
 {
     threadSpecificKeyCreate(&s_key, destructTLS);
+#if OS(HAIKU)
+    int32 slot = tls_allocate();
+    s_nativeTLSSlot = slot >= 0 ? slot : -1;
+#endif
 }
 #endif
 
@@ -782,6 +891,9 @@ Thread& Thread::initializeTLS(Ref<Thread>&& thread)
 #if !HAVE(FAST_TLS)
     ASSERT(s_key != InvalidThreadSpecificKey);
     threadSpecificSet(s_key, &threadInTLS);
+#if OS(HAIKU)
+    setNativeTLS(&threadInTLS);
+#endif
 #else
     _pthread_setspecific_direct(WTF_THREAD_DATA_KEY, &threadInTLS);
     pthread_key_init_np(WTF_THREAD_DATA_KEY, &destructTLS);
@@ -793,6 +905,10 @@ void Thread::destructTLS(void* data)
 {
     Thread* thread = static_cast<Thread*>(data);
     ASSERT(thread);
+#if OS(HAIKU) && !HAVE(FAST_TLS)
+    // pthread cleared the key before calling its destructor.
+    setNativeTLS(nullptr);
+#endif
 
     if (thread->m_isDestroyedOnce) {
         thread->didExit();
@@ -805,6 +921,9 @@ void Thread::destructTLS(void* data)
 #if !HAVE(FAST_TLS)
     ASSERT(s_key != InvalidThreadSpecificKey);
     threadSpecificSet(s_key, thread);
+#if OS(HAIKU)
+    setNativeTLS(thread);
+#endif
 #else
     _pthread_setspecific_direct(WTF_THREAD_DATA_KEY, thread);
     pthread_key_init_np(WTF_THREAD_DATA_KEY, &destructTLS);
@@ -909,6 +1028,8 @@ void Thread::yield()
     nanosleep(&minimalSleep, nullptr);
 #endif
 }
+
+
 
 } // namespace WTF
 

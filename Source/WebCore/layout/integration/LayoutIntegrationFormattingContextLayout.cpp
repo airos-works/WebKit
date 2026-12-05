@@ -40,6 +40,13 @@
 #include "RenderObjectInlines.h"
 #include "TextBoxTrimmer.h"
 
+#if USE(SUMMIT)
+namespace WebCore {
+// Layout reuse for flex and grid items lives in RenderBlock.cpp.
+void summitSetNeedsLayoutByContainer(RenderBox&);
+}
+#endif
+
 namespace WebCore::LayoutIntegration {
 
 static inline const Layout::ElementBox& rootLayoutBox(const Layout::ElementBox& child)
@@ -57,12 +64,20 @@ static void layoutRendererWithOverridingBorderBoxSize(RenderBox& renderer, std::
 {
     if (overridingBorderBoxLogicalWidth) {
         renderer.setOverridingBorderBoxLogicalWidth(*overridingBorderBoxLogicalWidth);
+#if USE(SUMMIT)
+        summitSetNeedsLayoutByContainer(renderer);
+#else
         renderer.setNeedsLayout(MarkingBehavior::OnlyThis);
+#endif
     }
 
     if (overridingBorderBoxLogicalHeight) {
         renderer.setOverridingBorderBoxLogicalHeight(*overridingBorderBoxLogicalHeight);
+#if USE(SUMMIT)
+        summitSetNeedsLayoutByContainer(renderer);
+#else
         renderer.setNeedsLayout(MarkingBehavior::OnlyThis);
+#endif
     }
 
     renderer.layoutIfNeeded();

@@ -28,6 +28,7 @@
 
 #include "AnchorPositionEvaluator.h"
 #include "BackgroundPainter.h"
+#include "BaselineAlignmentInlines.h"
 #include "BorderPainter.h"
 #include "BorderShapePainter.h"
 #include "ContainerNodeInlines.h"
@@ -130,6 +131,24 @@
 
 #if ENABLE(SMART_IMAGE_RESIZER)
 #include <WebKitAdditions/RenderBoxAdditions.cpp>
+#endif
+
+#if USE(SUMMIT)
+#include <wtf/text/StringBuilder.h>
+
+namespace WebCore {
+
+#if USE(SUMMIT)
+// Asked on every repaint: getenv() searches the whole environment.
+static bool fullRepaintTraceRenderBoxHaiku()
+{
+    static const bool enabled = getenv("SUMMIT_FULL_REPAINT_TRACE");
+    return enabled;
+}
+#endif
+// Layout reuse for flex and grid items lives in RenderBlock.cpp.
+void summitSetNeedsLayoutByContainer(RenderBox&);
+}
 #endif
 
 namespace WebCore {
@@ -294,6 +313,127 @@ void RenderBox::removeFloatingOrOutOfFlowChildFromBlockLists()
     ASSERT_NOT_REACHED();
 }
 
+#if USE(SUMMIT)
+// The background of the root element, or of the body when the root element has
+// none, is painted over the whole canvas, so a change to it repaints all of the
+// root layer (and the root element's layer). WebCore repainted all of it for
+// any style change of <html> or <body> that needs a repaint or a layout: The
+// Guardian and linear.app change classes, attributes and inherited properties
+// there while they load and on input, and each such change repainted the
+// whole page, though the renderers whose painting changes (the text that
+// inherits a colour, a box whose size depends on a custom property) repaint
+// themselves. Here the root contents are repainted only when what the root
+// background is painted from may have changed: the background itself, or how
+// the canvas paints it (visibility, opacity, transforms, border radius, clip
+// paths, filters, masks, blending, colour scheme, zoom, writing mode). A
+// change of layout keeps the old rule when a background image is involved,
+// since the root element's box positions it; a background of only a colour
+// fills the canvas whatever the boxes' geometry.
+// SUMMIT_ROOT_STYLE_REPAINT=1 repaints for every change as before.
+static bool rootStyleRepaintsAllHaiku()
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_ROOT_STYLE_REPAINT");
+        return value && value[0] == '1' && !value[1];
+    }();
+    return enabled;
+}
+
+bool summitRootStyleRepaintsAllHaiku()
+{
+    return rootStyleRepaintsAllHaiku();
+}
+
+bool summitRootBackgroundMayChangeHaiku(Style::Difference diff, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle)
+{
+    // Opacity, filters, masks and blending on the root's own layer.
+    if (diff == Style::DifferenceResult::RepaintLayer || diff == Style::DifferenceResult::NewStyle)
+        return true;
+
+    if (oldStyle.backgroundLayers() != newStyle.backgroundLayers()
+        || oldStyle.backgroundColor() != newStyle.backgroundColor())
+        return true;
+    if (oldStyle.color() != newStyle.color() && oldStyle.backgroundColor().containsCurrentColor())
+        return true;
+
+    // A background image is positioned by the root element's box and may be
+    // generated from other properties (paint(), custom properties): any
+    // change keeps the old rule.
+    if (Style::hasImageInAnyLayer(oldStyle.backgroundLayers()) || Style::hasImageInAnyLayer(newStyle.backgroundLayers()))
+        return true;
+
+    if (oldStyle.visibility() != newStyle.visibility()
+        || oldStyle.opacity() != newStyle.opacity()
+        || oldStyle.transform() != newStyle.transform()
+        || oldStyle.offsetPath() != newStyle.offsetPath()
+        || oldStyle.border() != newStyle.border()
+        || oldStyle.clipPath() != newStyle.clipPath()
+        || oldStyle.filter() != newStyle.filter()
+        || oldStyle.backdropFilter() != newStyle.backdropFilter()
+        || oldStyle.maskLayers() != newStyle.maskLayers()
+        || oldStyle.maskBorder() != newStyle.maskBorder()
+        || oldStyle.blendMode() != newStyle.blendMode()
+        || oldStyle.isolation() != newStyle.isolation()
+        || oldStyle.printColorAdjust() != newStyle.printColorAdjust()
+        || oldStyle.appleColorFilter() != newStyle.appleColorFilter()
+        || oldStyle.imageRendering() != newStyle.imageRendering()
+        || oldStyle.usedZoom() != newStyle.usedZoom()
+        || oldStyle.writingMode() != newStyle.writingMode())
+        return true;
+#if ENABLE(DARK_MODE_CSS)
+    if (oldStyle.colorScheme() != newStyle.colorScheme())
+        return true;
+#endif
+    return false;
+}
+
+// SUMMIT_FULL_REPAINT_TRACE=1: what changed in a style change of <html> or <body>.
+static void traceRootStyleChangeHaiku(const RenderBox& box, Style::Difference diff, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle, bool repaints)
+{
+    StringBuilder changed;
+    auto note = [&](bool differs, ASCIILiteral name) {
+        if (differs) {
+            changed.append(' ');
+            changed.append(name);
+        }
+    };
+    note(oldStyle.backgroundLayers() != newStyle.backgroundLayers(), "background-layers"_s);
+    note(oldStyle.backgroundColor() != newStyle.backgroundColor(), "background-color"_s);
+    note(Style::hasImageInAnyLayer(oldStyle.backgroundLayers()) || Style::hasImageInAnyLayer(newStyle.backgroundLayers()), "(has-background-image)"_s);
+    note(oldStyle.color() != newStyle.color(), "color"_s);
+    note(oldStyle.border() != newStyle.border(), "border"_s);
+    note(oldStyle.outline() != newStyle.outline(), "outline"_s);
+    note(oldStyle.visibility() != newStyle.visibility(), "visibility"_s);
+    note(oldStyle.opacity() != newStyle.opacity(), "opacity"_s);
+    note(oldStyle.transform() != newStyle.transform(), "transform"_s);
+    note(oldStyle.filter() != newStyle.filter(), "filter"_s);
+    note(oldStyle.clipPath() != newStyle.clipPath(), "clip-path"_s);
+    note(oldStyle.userSelect() != newStyle.userSelect() || oldStyle.usedUserSelect() != newStyle.usedUserSelect(), "user-select"_s);
+    note(oldStyle.accentColor() != newStyle.accentColor(), "accent-color"_s);
+    note(oldStyle.caretColor() != newStyle.caretColor(), "caret-color"_s);
+    note(oldStyle.boxShadow() != newStyle.boxShadow(), "box-shadow"_s);
+    note(oldStyle.textDecorationColor() != newStyle.textDecorationColor(), "text-decoration-color"_s);
+    note(oldStyle.usedZoom() != newStyle.usedZoom(), "zoom"_s);
+    note(oldStyle.writingMode() != newStyle.writingMode(), "writing-mode"_s);
+    note(oldStyle.position() != newStyle.position(), "position"_s);
+    note(oldStyle.overflowX() != newStyle.overflowX() || oldStyle.overflowY() != newStyle.overflowY(), "overflow"_s);
+    note(oldStyle.inheritedCustomProperties() != newStyle.inheritedCustomProperties(), "custom-properties"_s);
+    note(oldStyle.fontDescription() != newStyle.fontDescription(), "font"_s);
+    note(oldStyle.fontDescription() == newStyle.fontDescription() && !oldStyle.fontCascadeEqual(newStyle), "fonts-renewed"_s);
+    note(oldStyle.lineHeight() != newStyle.lineHeight(), "line-height"_s);
+    note(oldStyle.marginBox() != newStyle.marginBox() || oldStyle.paddingBox() != newStyle.paddingBox(), "margin-padding"_s);
+    note(oldStyle.width() != newStyle.width() || oldStyle.height() != newStyle.height() || oldStyle.minHeight() != newStyle.minHeight(), "size"_s);
+    note(oldStyle.display() != newStyle.display(), "display"_s);
+#if ENABLE(DARK_MODE_CSS)
+    note(oldStyle.colorScheme() != newStyle.colorScheme(), "color-scheme"_s);
+#endif
+    static constexpr ASCIILiteral names[] = { "equal"_s, "recomposite-layer"_s, "repaint"_s, "repaint-if-text"_s, "repaint-layer"_s, "layout-out-of-flow-movement"_s, "overflow"_s, "overflow-and-out-of-flow-movement"_s, "layout"_s, "new-style"_s };
+    auto index = static_cast<unsigned>(diff.result);
+    fprintf(stderr, "Summit root style: %s %s, %s;%s\n", box.isBody() ? "body" : "html", index < std::size(names) ? names[index].characters() : "?",
+        repaints ? "repaints the root" : "root not repainted", makeUTF8CString(changed.toString()).data());
+}
+#endif
+
 void RenderBox::styleWillChange(Style::Difference diff, const Style::ComputedStyle& newStyle)
 {
     CheckedRef view = this->view();
@@ -301,7 +441,18 @@ void RenderBox::styleWillChange(Style::Difference diff, const Style::ComputedSty
     if (oldStyle) {
         // The background of the root element or the body element could propagate up to
         // the canvas. Issue full repaint, when our style changes substantially.
+#if USE(SUMMIT)
+        bool repaintsRoot = diff >= Style::DifferenceResult::Repaint && (isDocumentElementRenderer() || isBody());
+        if (repaintsRoot) {
+            bool mayChange = rootStyleRepaintsAllHaiku() || summitRootBackgroundMayChangeHaiku(diff, *oldStyle, newStyle);
+            if (fullRepaintTraceRenderBoxHaiku())
+                traceRootStyleChangeHaiku(*this, diff, *oldStyle, newStyle, mayChange);
+            repaintsRoot = mayChange;
+        }
+        if (repaintsRoot) {
+#else
         if (diff >= Style::DifferenceResult::Repaint && (isDocumentElementRenderer() || isBody())) {
+#endif
             view->repaintRootContents();
             if (Style::hasEntirelyFixedBackground(oldStyle->backgroundLayers()) != Style::hasEntirelyFixedBackground(newStyle.backgroundLayers()))
                 protect(view->compositor())->rootLayerConfigurationChanged();
@@ -457,6 +608,19 @@ static void spatialPortalStyleDidChange(Element& element)
 void RenderBox::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
 {
     RenderBoxModelObject::styleDidChange(diff, oldStyle);
+
+    if (oldStyle && mayHaveLayerInSubtree() && parent() && (parent()->isRenderFlexibleBox() || parent()->isRenderGrid())) {
+        auto previousOrder = oldStyle->hasOutOfFlowPosition() ? 0 : oldStyle->order().value;
+        auto currentOrder = style().hasOutOfFlowPosition() ? 0 : style().order().value;
+        if (previousOrder != currentOrder) {
+            if (auto* enclosing = parent()->enclosingLayer()) {
+                enclosing->dirtyNormalFlowList();
+                if (auto* context = enclosing->enclosingStackingContext())
+                    context->dirtyZOrderLists();
+            }
+            parent()->repaint();
+        }
+    }
 
     CheckedRef newStyle = style();
     if (needsLayout() && oldStyle) {
@@ -3257,6 +3421,12 @@ RenderBox::LogicalExtentComputedValues RenderBox::computeLogicalHeight(LayoutUni
 
         if (intrinsicHeight)
             *intrinsicHeight -= borderAndPaddingLogicalHeight();
+        if (computedLogicalHeight.isAuto() && !shouldApplySizeContainment()
+            && (style().usedAppearance() == StyleAppearance::Checkbox || style().usedAppearance() == StyleAppearance::Radio)) {
+            auto naturalHeight = adjustContentBoxLogicalHeightForBoxSizing(intrinsicLogicalHeight());
+            intrinsicHeight = std::max(intrinsicHeight.value_or(0_lu), naturalHeight);
+            computedValues.extent = *intrinsicHeight + borderAndPaddingLogicalHeight();
+        }
         auto mainOrPreferredHeight = computeLogicalHeightUsing(computedLogicalHeight, intrinsicHeight).value_or(computedValues.extent);
         return constrainLogicalHeightByMinMax(mainOrPreferredHeight, intrinsicHeight, isComputingIntrinsicSize);
     };
@@ -3342,7 +3512,11 @@ LayoutUnit RenderBox::computeIntrinsicLogicalHeight()
     // height. A descendant that does not resolve against this box's logical height is unaffected and need not lay out again.
     layoutIfNeeded();
     auto blockSize = logicalHeight();
+#if USE(SUMMIT)
+    summitSetNeedsLayoutByContainer(*this);
+#else
     setNeedsLayout(MarkingBehavior::OnlyThis);
+#endif
     return blockSize;
 }
 
@@ -5541,6 +5715,19 @@ bool RenderBox::hasAutoHeightOrContainingBlockWithAutoHeight(UpdatePercentageHei
         return false;
 
     return !containingBlock->hasDefiniteLogicalHeight();
+}
+
+bool RenderBox::maySupplyFlexItemBaseline() const
+{
+    // Changing a descendant's line can move an ancestor's baseline even when
+    // all the intervening border boxes have fixed sizes.
+    for (const RenderElement* element = this; element; element = element->parent()) {
+        if (element->isFloatingOrOutOfFlowPositioned() || element->shouldApplyLayoutContainment())
+            return false;
+        if (auto* box = dynamicDowncast<RenderBox>(*element); box && box->isFlexItem() && isBaselinePosition(FlexFormattingUtils::alignmentForFlexItem(*box)))
+            return true;
+    }
+    return false;
 }
 
 bool RenderBox::overflowChangesMayAffectLayout() const

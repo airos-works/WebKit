@@ -39,6 +39,9 @@
 #include "RTCSocketCreationFlags.h"
 #include "WebPage.h"
 #include "WebProcess.h"
+#if PLATFORM(HAIKU)
+#include "MDNSResponderHaiku.h"
+#endif
 #include <WebCore/Page.h>
 #include <WebCore/RegistrableDomain.h>
 #include <WebCore/Settings.h>
@@ -60,7 +63,16 @@ LibWebRTCProvider::LibWebRTCProvider(WebPage& webPage)
     : m_webPage(webPage)
 {
     m_useNetworkThreadWithSocketServer = false;
+#if PLATFORM(HAIKU)
+    // Host candidates hide behind mDNS names only where the network process
+    // can answer for them (Avahi on GTK and WPE, Bonjour on Cocoa, mdns_server
+    // on air/OS). Stock Haiku has no mDNS responder: a name nobody answers
+    // would leave peers without host candidates, so they are given as they
+    // are, as browsers did before mDNS.
+    m_supportsMDNS = isMDNSResponderAvailable();
+#else
     m_supportsMDNS = true;
+#endif
 }
 
 LibWebRTCProvider::~LibWebRTCProvider() = default;

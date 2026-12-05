@@ -35,6 +35,21 @@
 #include <ws2tcpip.h>
 #endif
 
+#if PLATFORM(HAIKU)
+#include <AppDefs.h>
+#include <Messenger.h>
+#include <image.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+#include <wtf/RunLoop.h>
+#include <string>
+#include <vector>
+
+extern char** environ;
+#endif
+
 namespace WebDriver {
 
 SessionHost::~SessionHost()
@@ -44,6 +59,9 @@ SessionHost::~SessionHost()
         ::TerminateProcess(m_browserHandle.get(), 0);
         m_browserHandle = { };
     }
+#endif
+#if PLATFORM(HAIKU)
+    quitLaunchedBrowser();
 #endif
 }
 
@@ -129,6 +147,113 @@ static WTF::Win32Handle launchBrowser()
 }
 #endif
 
+#if PLATFORM(HAIKU)
+// Binds port 0 and returns the port the system chose. Another program may
+// take it before the browser listens on it; the session then fails to start.
+static std::optional<uint16_t> getFreePort()
+{
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0)
+        return std::nullopt;
+
+    sockaddr_in address = { };
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = 0;
+    socklen_t length = sizeof(address);
+    if (bind(sock, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0
+        || getsockname(sock, reinterpret_cast<sockaddr*>(&address), &length) < 0) {
+        close(sock);
+        return std::nullopt;
+    }
+    close(sock);
+    return ntohs(address.sin_port);
+}
+
+// The browser: the session's "summit:browserOptions" binary, else
+// SUMMIT_WEBDRIVER_BROWSER, else the installed Summit. It is started with
+// the session's arguments and --automation ADDRESS:PORT, where it opens the
+// remote automation socket (BWebKitContext::EnableRemoteAutomation).
+static team_id launchBrowser(const Capabilities& capabilities, const String& address, uint16_t port)
+{
+    String binary;
+    if (capabilities.browserBinary && !capabilities.browserBinary->isEmpty())
+        binary = *capabilities.browserBinary;
+    else if (const char* path = getenv("SUMMIT_WEBDRIVER_BROWSER"); path && *path)
+        binary = String::fromUTF8(path);
+    else
+        binary = "/boot/system/apps/Summit"_s;
+
+    std::vector<std::string> arguments;
+    arguments.push_back(makeUTF8CString(binary).toStdString());
+    if (capabilities.browserArguments) {
+        for (auto& argument : *capabilities.browserArguments)
+            arguments.push_back(makeUTF8CString(argument).toStdString());
+    }
+    arguments.push_back("--automation");
+    arguments.push_back(makeUTF8CString(makeString(address, ':', port)).toStdString());
+
+    std::vector<const char*> argv;
+    for (auto& argument : arguments)
+        argv.push_back(argument.c_str());
+    argv.push_back(nullptr);
+
+    thread_id thread = load_image(static_cast<int32>(arguments.size()), argv.data(), const_cast<const char**>(environ));
+    if (thread < 0)
+        return thread;
+    resume_thread(thread);
+    // A team's main thread has the team's identifier.
+    return thread;
+}
+
+void SessionHost::connectToLaunchedBrowser(String&& address, uint16_t port, unsigned attempt, Function<void(std::optional<String> error)>&& completionHandler)
+{
+    m_clientID = connectInet(makeUTF8CString(address), port);
+    if (m_clientID) {
+        completionHandler(std::nullopt);
+        return;
+    }
+
+    // A start handed to a copy that was already running ends at once; that
+    // copy opens the socket, and is not ours to quit.
+    team_info info;
+    if (m_browserTeam >= 0 && get_team_info(m_browserTeam, &info) != B_OK)
+        m_browserTeam = -1;
+
+    // The browser takes a few seconds to start (longer on a cold disk).
+    static constexpr unsigned maximumAttempts = 120;
+    if (attempt >= maximumAttempts) {
+        quitLaunchedBrowser();
+        completionHandler(makeString("The browser did not open its automation socket at "_s, address, ':', port, '.'));
+        return;
+    }
+    RunLoop::mainSingleton().dispatchAfter(250_ms, [this, protectedThis = Ref { *this }, address = WTF::move(address), port, attempt, completionHandler = WTF::move(completionHandler)]() mutable {
+        connectToLaunchedBrowser(WTF::move(address), port, attempt + 1, WTF::move(completionHandler));
+    });
+}
+
+void SessionHost::quitLaunchedBrowser()
+{
+    team_id team = std::exchange(m_browserTeam, -1);
+    if (team < 0)
+        return;
+    status_t status;
+    BMessenger browser(nullptr, team, &status);
+    if (status == B_OK)
+        browser.SendMessage(B_QUIT_REQUESTED);
+    // A browser that does not quit within ten seconds is killed.
+    std::thread([team] {
+        team_info info;
+        for (int i = 0; i < 100; ++i) {
+            if (get_team_info(team, &info) != B_OK)
+                return;
+            usleep(100000);
+        }
+        kill_team(team);
+    }).detach();
+}
+#endif
+
 void SessionHost::connectToBrowser(Function<void (std::optional<String> error)>&& completionHandler)
 {
     if (m_clientID) {
@@ -148,7 +273,22 @@ void SessionHost::connectToBrowser(Function<void (std::optional<String> error)>&
     }
 
     if (targetIp.isEmpty() || !targetPort) {
-#if !PLATFORM(WIN)
+#if PLATFORM(HAIKU)
+        auto freePort = getFreePort();
+        if (!freePort) {
+            completionHandler("Failed to find a free port for the browser."_s);
+            return;
+        }
+        m_browserTeam = launchBrowser(m_capabilities, "127.0.0.1"_s, *freePort);
+        if (m_browserTeam < 0) {
+            m_browserTeam = -1;
+            completionHandler("Failed to start the browser."_s);
+            return;
+        }
+        m_isRemoteBrowser = false;
+        connectToLaunchedBrowser("127.0.0.1"_s, *freePort, 0, WTF::move(completionHandler));
+        return;
+#elif !PLATFORM(WIN)
         completionHandler(makeString("Target IP/port is invalid, or not specified."_s));
         return;
 #else
@@ -190,6 +330,10 @@ bool SessionHost::isConnected() const
 void SessionHost::didClose(Inspector::RemoteInspectorSocketEndpoint&, Inspector::ConnectionID)
 {
     inspectorDisconnected();
+
+#if PLATFORM(HAIKU)
+    quitLaunchedBrowser();
+#endif
 
 #if PLATFORM(WIN)
     if (m_browserHandle) {
@@ -249,10 +393,24 @@ void SessionHost::receivedSendMessageToFrontend(const struct Event& event)
     dispatchMessage(event.message.value());
 }
 
-void SessionHost::receivedStartAutomationSessionReturn(const struct Event&)
+void SessionHost::receivedStartAutomationSessionReturn([[maybe_unused]] const struct Event& event)
 {
     ASSERT(isMainThread());
 
+#if PLATFORM(HAIKU)
+    // The browser names itself (RemoteInspector::Client::browserName).
+    if (event.message) {
+        if (auto value = JSON::Value::parseJSON(*event.message)) {
+            if (auto object = value->asObject()) {
+                if (auto name = object->getString("browserName"_s); !name.isEmpty())
+                    m_capabilities.browserName = name;
+                if (auto version = object->getString("browserVersion"_s); !version.isEmpty())
+                    m_capabilities.browserVersion = version;
+                return;
+            }
+        }
+    }
+#endif
     m_capabilities.browserName = String::fromUTF8("TODO/browserName");
     m_capabilities.browserVersion = String::fromUTF8("TODO/browserVersion");
 }

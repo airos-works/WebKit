@@ -127,6 +127,8 @@ private:
     void getPageSource(RefPtr<JSON::Object>&&, Function<void (CommandResult&&)>&&);
     void executeScript(RefPtr<JSON::Object>&&, Function<void (CommandResult&&)>&&);
     void executeAsyncScript(RefPtr<JSON::Object>&&, Function<void (CommandResult&&)>&&);
+    void setPermission(RefPtr<JSON::Object>&&, Function<void(CommandResult&&)>&&);
+
     void getAllCookies(RefPtr<JSON::Object>&&, Function<void (CommandResult&&)>&&);
     void getNamedCookie(RefPtr<JSON::Object>&&, Function<void (CommandResult&&)>&&);
     void addCookie(RefPtr<JSON::Object>&&, Function<void (CommandResult&&)>&&);

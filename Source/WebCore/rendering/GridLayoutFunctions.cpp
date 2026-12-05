@@ -96,12 +96,12 @@ static ExtraMarginsFromSubgrids extraMarginForSubgrid(const RenderGrid& parent, 
     if (!startLine)
         extraMargins.addTrackStartMargin((direction == Style::GridTrackSizingDirection::Columns) ? parent.marginAndBorderAndPaddingStart() : parent.marginAndBorderAndPaddingBefore());
     else
-        extraMargins.addTrackStartMargin((parent.gridGap(direction, availableSpace) - grandParent->gridGap(direction)) / 2);
+        extraMargins.addTrackStartMargin((parent.gridGap(direction, availableSpace) - grandParent->gridGap(flowAwareDirection(parent, grandParent.get(), direction))) / 2);
 
     if (endLine == numTracks)
         extraMargins.addTrackEndMargin((direction == Style::GridTrackSizingDirection::Columns) ? parent.marginAndBorderAndPaddingEnd() : parent.marginAndBorderAndPaddingAfter());
     else
-        extraMargins.addTrackEndMargin((parent.gridGap(direction, availableSpace) - grandParent->gridGap(direction)) / 2);
+        extraMargins.addTrackEndMargin((parent.gridGap(direction, availableSpace) - grandParent->gridGap(flowAwareDirection(parent, grandParent.get(), direction))) / 2);
 
     return extraMargins;
 }
@@ -109,9 +109,14 @@ static ExtraMarginsFromSubgrids extraMarginForSubgrid(const RenderGrid& parent, 
 ExtraMarginsFromSubgrids extraMarginForSubgridAncestors(Style::GridTrackSizingDirection direction, const RenderBox& gridItem)
 {
     ExtraMarginsFromSubgrids extraMargins;
+    CheckedRef itemParent = downcast<RenderGrid>(*gridItem.parent());
     for (CheckedRef currentAncestorSubgrid : ancestorSubgridsOfGridItem(gridItem, direction)) {
-        GridSpan span = currentAncestorSubgrid->gridSpanForGridItem(gridItem, direction);
-        extraMargins += extraMarginForSubgrid(currentAncestorSubgrid, span.startLine(), span.endLine(), direction);
+        auto ancestorDirection = flowAwareDirection(itemParent, currentAncestorSubgrid.get(), direction);
+        auto span = currentAncestorSubgrid->gridSpanForGridItem(gridItem, ancestorDirection);
+        auto margins = extraMarginForSubgrid(currentAncestorSubgrid, span.startLine(), span.endLine(), ancestorDirection);
+        if (isSubgridReversedDirection(itemParent, direction, currentAncestorSubgrid))
+            margins.reverse();
+        extraMargins += margins;
     }
     return extraMargins;
 }
@@ -202,14 +207,6 @@ bool isSubgridReversedDirection(const RenderGrid& grid, Style::GridTrackSizingDi
     auto subgridDirection = flowAwareDirection(grid, subgrid, outerDirection);
     ASSERT(subgrid.isSubgrid(subgridDirection));
     return isFlippedDirection(grid, outerDirection) != isFlippedDirection(subgrid, subgridDirection);
-}
-
-unsigned alignmentContextForBaselineAlignment(const GridSpan& span, const ItemPosition& alignment)
-{
-    ASSERT(alignment == ItemPosition::Baseline || alignment == ItemPosition::LastBaseline);
-    if (alignment == ItemPosition::Baseline)
-        return span.startLine();
-    return span.endLine() - 1;
 }
 
 void setOverridingContentSizeForGridItem(const RenderGrid& renderGrid, RenderBox& gridItem, LayoutUnit logicalSize, Style::GridTrackSizingDirection direction)

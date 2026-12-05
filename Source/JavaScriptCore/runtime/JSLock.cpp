@@ -55,11 +55,35 @@ JSLockHolder::JSLockHolder(VM* vm)
 JSLockHolder::JSLockHolder(VM& vm)
     : m_vm(&vm)
 {
+#if USE(SUMMIT)
+    // Nearly every holder is taken by a thread that holds the lock already:
+    // a DOM callback (TreeWalker's NodeFilter, an event listener) takes one
+    // in its binding and one in JSExecState. Count the re-entry, as lock()
+    // does after its failed tryLock(), without that compare-and-swap and the
+    // reference counting of protect() around it (#292). Only this thread can
+    // make itself the owner, so the check cannot race.
+    JSLock& lock = m_vm->apiLock();
+    if (lock.currentThreadIsHoldingLock()) [[likely]] {
+        lock.m_lockCount++;
+        return;
+    }
+#endif
     protect(m_vm->apiLock())->lock();
 }
 
 JSLockHolder::~JSLockHolder()
 {
+#if USE(SUMMIT)
+    // Leaving a re-entry: unlock(1) would only decrement as well. Decrement
+    // before letting go of the VM; whoever else holds the lock keeps it.
+    JSLock& lock = m_vm->apiLock();
+    RELEASE_ASSERT(lock.currentThreadIsHoldingLock());
+    if (lock.m_lockCount > 1) [[likely]] {
+        lock.m_lockCount--;
+        m_vm = nullptr;
+        return;
+    }
+#endif
     RefPtr<JSLock> apiLock(&m_vm->apiLock());
     m_vm = nullptr;
     apiLock->unlock();

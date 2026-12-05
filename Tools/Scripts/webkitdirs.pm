@@ -971,6 +971,7 @@ sub argumentsForConfiguration()
     # the same BuildSystem marker this process did.
     push(@args, isCMakeBuild() ? '--cmake' : '--xcode') if (isAppleCocoaWebKit() && passedBuildSystem());
     push(@args, '--gtk') if isGtk();
+    push(@args, '--haiku') if isHaiku();
     push(@args, '--wpe') if isWPE();
     if (isAndroid()) {
         push(@args, '--android');
@@ -1862,6 +1863,12 @@ sub builtDylibPathForName
 
         return "";
     }
+    if (isHaiku()) {
+        if (isWK2()) {
+            return "$configurationProductDir/lib/libWebKit2.so";
+        }
+        return "$configurationProductDir/lib/libWebKit.so";
+    }
     if (isEmbeddedWebKit()) {
         return "$configurationProductDir/$libraryName.framework/$libraryName";
     }
@@ -2056,6 +2063,7 @@ sub determinePortName()
             my $portsChoice = join "\n\t", qw(
                 --android
                 --gtk
+                --haiku
                 --jsc-only
                 --wpe
             );
@@ -2586,6 +2594,8 @@ sub launcherName()
         return "MiniBrowser";
     } elsif (isAppleMacWebKit()) {
         return "Safari";
+    } elsif (isHaiku()) {
+        return "HaikuLauncher";
     }
 }
 
@@ -2761,6 +2771,8 @@ sub getJhbuildPath()
     }
     if (isGtk()) {
         push(@jhbuildPath, "DependenciesGTK");
+    } elsif (isHaiku()) {
+        return () # Unused on Haiku.
     } elsif (isWPE()) {
         push(@jhbuildPath, "DependenciesWPE");
     } else {

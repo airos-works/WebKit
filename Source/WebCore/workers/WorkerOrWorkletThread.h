@@ -123,6 +123,14 @@ private:
     ThreadSafeWeakHashSet<WorkerOrWorkletThread> m_childThreads;
     Function<void()> m_runWhenLastChildThreadIsGone;
     bool m_isSuspended { false };
+#if USE(SUMMIT)
+    std::atomic<bool> m_reachedSuspensionHaiku { false };
+public:
+    // Suspended, but its script has not yet given the thread back to reach
+    // the suspension task (a busy loop never does).
+    bool isStillRunningWhileSuspendedHaiku() const { return m_isSuspended && !m_reachedSuspensionHaiku; }
+private:
+#endif
     bool m_pausedForDebugger { false };
 };
 

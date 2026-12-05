@@ -32,6 +32,9 @@
 #include "Logging.h"
 #include "RegistrableDomain.h"
 #include "ResourceRequest.h"
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+#include "CurlNetworkSettingsHaiku.h"
+#endif
 #include "ResourceResponse.h"
 #include "SecurityOrigin.h"
 #include "SecurityPolicy.h"
@@ -80,6 +83,9 @@ void ResourceRequestBase::setAsIsolatedCopy(const ResourceRequest& other)
     if (!other.isSameSiteUnspecified())
         setIsSameSite(other.isSameSite());
     setIsTopSite(other.isTopSite());
+    // The curl backend works on isolated copies: an upgraded load must stay
+    // known as one (HTTPS-First fallback, Summit #160).
+    setWasSchemeOptimisticallyUpgraded(other.wasSchemeOptimisticallyUpgraded());
 
     updateResourceRequest();
     m_requestData.m_httpHeaderFields = other.httpHeaderFields().isolatedCopy();
@@ -216,6 +222,12 @@ bool ResourceRequestBase::upgradeInsecureRequestIfNeeded(URL& url, ShouldUpgrade
     // Do not automatically upgrade localhost or IP address connections unless the CSP policy requires it.
     auto host = url.host();
     bool isHostLocalhostOrIPaddress = SecurityOrigin::isLocalhostAddress(host) || URL::hostIsIPAddress(host);
+#if USE(SUMMIT)
+    // Onion services (#331) are reached through Tor, end to end encrypted
+    // over plain http: HTTPS-First does not try https first there.
+    if (host.endsWithIgnoringASCIICase(".onion"_s) || equalLettersIgnoringASCIICase(host, "onion"_s))
+        isHostLocalhostOrIPaddress = true;
+#endif
     if (isHostLocalhostOrIPaddress && shouldUpgradeLocalhostAndIPAddress == ShouldUpgradeLocalhostAndIPAddress::No)
         return false;
 
@@ -871,7 +883,21 @@ unsigned initializeMaximumHTTPConnectionCountPerHost()
 
 String ResourceRequestBase::cachePartition() const
 {
-#if ENABLE(CACHE_PARTITIONING)
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // Network state partitioning (#327): a third party's cache entries are
+    // kept per top-level site, so a resource cached under one site cannot
+    // tell another that the user went there. The site's own entries stay
+    // in the shared partition.
+    if (CurlNetworkSettingsHaiku::anyPartitioningHaiku()) {
+        if (firstPartyForCookies().isEmpty() || !firstPartyForCookies().protocolIsInHTTPFamily())
+            return emptyString();
+        RegistrableDomain domain(firstPartyForCookies());
+        if (domain.isEmpty() || domain.matches(url()))
+            return emptyString();
+        return domain.string();
+    }
+    return emptyString();
+#elif ENABLE(CACHE_PARTITIONING)
     if (!m_shouldBlockThirdPartyStorage)
         return emptyString();
     RegistrableDomain domain(firstPartyForCookies());

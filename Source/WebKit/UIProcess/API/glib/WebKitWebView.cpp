@@ -71,9 +71,18 @@
 #include "WebKitWebResourcePrivate.h"
 #include "WebKitWebViewInternal.h"
 #include "WebKitWebViewPrivate.h"
+#if PLATFORM(WPE) && USE(SUMMIT)
+#include "SummitWebPagePreferences.h"
+#endif
+#if ENABLE(CONTENT_EXTENSIONS) && USE(SUMMIT) && PLATFORM(WPE)
+#include "SummitContentBlockerWPE.h"
+#endif
 #include "WebKitWebViewSessionStatePrivate.h"
 #include "WebKitWebsiteDataManagerPrivate.h"
 #include "WebKitWebsitePoliciesPrivate.h"
+#if USE(SUMMIT_EXTENSIONS) && PLATFORM(WPE)
+#include "ExtensionWebViewWPE.h"
+#endif
 #include "WebKitWindowPropertiesPrivate.h"
 #include "WebPageMessages.h"
 #include <JavaScriptCore/APICast.h>
@@ -140,8 +149,12 @@
 #include "WebKitJavascriptResultPrivate.h"
 #endif
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
 #include "WebKitWebExtensionContextPrivate.h"
+#endif
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+#include "SummitExtensionsWPE.h"
+#include "WebExtensionController.h"
 #endif
 
 using namespace WebKit;
@@ -273,7 +286,7 @@ enum {
     PROP_PAGE_ICONS,
 #endif
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
     PROP_WEB_EXTENSION_CONTEXT,
 #endif
 
@@ -467,7 +480,7 @@ struct _WebKitWebViewPrivate {
 #if ENABLE(WEBXR) && USE(OPENXR)
     bool isImmersiveModeEnabled;
 #endif
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
     GWeakPtr<WebKitWebExtensionContext> webExtensionContext;
 #endif
 };
@@ -744,7 +757,7 @@ static WebKitFaviconDatabase* webkitWebViewGetFaviconDatabase(WebKitWebView* web
 }
 #endif // PLATFORM(GTK) || ENABLE(2021_GLIB_API)
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
 WebKitWebExtensionContext* webkitWebViewGetWebExtensionContext(WebKitWebView *webView)
 {
     return webView->priv->webExtensionContext.get();
@@ -847,6 +860,41 @@ static bool webkitWebViewIsConstructed(WebKitWebView* webView)
     return !!webView->priv->loadObserver;
 }
 
+#if PLATFORM(WPE) && USE(SUMMIT)
+// Summit on WPE (Android, Linux): the web features Summit's pages have on air/OS, put on
+// each settings object's preferences once, before the app changes any of
+// them. A page made by window.open() takes its view's own settings, which
+// webkitWebViewCreatePageConfiguration() never saw: without this, popups
+// lacked them (scoped custom element registries, the Navigation API...).
+static void applySummitWebPagePreferencesOnce(WebKitSettings* settings)
+{
+    static const char* key = "summit-web-page-preferences";
+    if (g_object_get_data(G_OBJECT(settings), key))
+        return;
+    g_object_set_data(G_OBJECT(settings), key, GINT_TO_POINTER(1));
+    applySummitWebPagePreferences(*webkitSettingsGetPreferences(settings));
+}
+#endif
+
+#if PLATFORM(WPE) && USE(SUMMIT)
+static void applySummitAutomationPreferences(WebKitWebView* webView, WebKitSettings* settings)
+{
+#if ENABLE(MEDIA_STREAM)
+    // WebDriver sessions capture from WebKit's mock camera and microphone
+    // without asking, as on air/OS (markPageAutomatedHaiku) and in Safari, so
+    // capture tests do not depend on the device or a prompt.
+    if (!webView->priv->isControlledByAutomation)
+        return;
+    Ref preferences = *webkitSettingsGetPreferences(settings);
+    preferences->setMockCaptureDevicesEnabled(true);
+    preferences->setMockCaptureDevicesPromptEnabled(false);
+#else
+    UNUSED_PARAM(webView);
+    UNUSED_PARAM(settings);
+#endif
+}
+#endif
+
 static void webkitWebViewUpdateSettings(WebKitWebView* webView)
 {
     // The "settings" property is set on construction, and in that
@@ -857,6 +905,10 @@ static void webkitWebViewUpdateSettings(WebKitWebView* webView)
 
     Ref page = getPage(webView);
     WebKitSettings* settings = webView->priv->settings.get();
+#if PLATFORM(WPE) && USE(SUMMIT)
+    applySummitWebPagePreferencesOnce(settings);
+    applySummitAutomationPreferences(webView, settings);
+#endif
     page->setPreferences(*webkitSettingsGetPreferences(settings));
     page->setCanRunModal(webkit_settings_get_allow_modal_dialogs(settings));
     page->setCustomUserAgent(String::fromUTF8(webkit_settings_get_user_agent(settings)));
@@ -907,6 +959,11 @@ static Ref<API::PageConfiguration> webkitWebViewCreatePageConfiguration(WebKitWe
     auto pageConfiguration = API::PageConfiguration::create();
     pageConfiguration->setProcessPool(&webkitWebContextGetProcessPool(priv->context.get()));
     pageConfiguration->setPreferences(webkitSettingsGetPreferences(priv->settings.get()));
+#if PLATFORM(WPE) && USE(SUMMIT)
+    // Summit on WPE (Android, Linux): the web features Summit's pages have on air/OS.
+    applySummitWebPagePreferencesOnce(priv->settings.get());
+    applySummitAutomationPreferences(webView, priv->settings.get());
+#endif
     pageConfiguration->preferences().setAllowTestOnlyIPC(pageConfiguration->allowTestOnlyIPC());
     pageConfiguration->preferences().setUsesSingleWebProcess(pageConfiguration->processPool().usesSingleWebProcess());
     pageConfiguration->setRelatedPage(priv->relatedView ? &webkitWebViewGetPage(priv->relatedView) : nullptr);
@@ -924,7 +981,7 @@ static Ref<API::PageConfiguration> webkitWebViewCreatePageConfiguration(WebKitWe
         break;
     }
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
     if (WebKitWebExtensionContext *ctx = webkitWebViewGetWebExtensionContext(webView); priv->webExtensionMode != WEBKIT_WEB_EXTENSION_MODE_NONE && ctx) {
         RefPtr<WebExtensionContext> context = webkitWebExtensionContextToImpl(ctx);
         pageConfiguration->setCrossOriginAccessControlCheckEnabled(false);
@@ -950,6 +1007,14 @@ static Ref<API::PageConfiguration> webkitWebViewCreatePageConfiguration(WebKitWe
 
     pageConfiguration->setDefaultWebsitePolicies(webkitWebsitePoliciesGetWebsitePolicies(priv->websitePolicies.get()));
 
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // Summit: pages get the extensions once the embedder started them.
+    if (RefPtr controller = summitExtensionsController(webkitWebsiteDataManagerGetDataStore(manager))) {
+        pageConfiguration->setWebExtensionController(WTF::move(controller));
+        summitExtensionsConfigurePage(pageConfiguration.get());
+    }
+#endif
+
     return pageConfiguration;
 }
 
@@ -965,6 +1030,14 @@ static void webkitWebViewCreatePage(WebKitWebView* webView, Ref<API::PageConfigu
         webView->priv->view = WKWPE::ViewPlatform::create(webkit_web_view_get_display(webView), configuration.get());
         if (auto* wpeView = webView->priv->view->wpeView())
             g_signal_connect_object(wpeView, "closed", G_CALLBACK(webkitWebViewClosePage), webView, G_CONNECT_SWAPPED);
+#if OS(ANDROID) && USE(SUMMIT)
+        // A phone's layout, as Chrome's and Safari's: a page without a viewport
+        // tag is laid out at the desktop width (Settings' layoutFallbackWidth,
+        // 980) and shown whole; width=device-width pages at the screen's. Not
+        // under WebDriver, whose tests expect a desktop's window, as air/OS's.
+        if (!webView->priv->isControlledByAutomation)
+            webView->priv->view->page().setUseFixedLayout(true);
+#endif
         return;
 #if USE(LIBWPE)
     }
@@ -1061,7 +1134,7 @@ static void webkitWebViewConstructed(GObject* object)
     }
 #endif
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
     if (!priv->websitePolicies && priv->webExtensionMode != WEBKIT_WEB_EXTENSION_MODE_NONE)
         priv->websitePolicies = adoptGRef(webkit_website_policies_new_with_policies("autoplay", WEBKIT_AUTOPLAY_ALLOW, nullptr));
 #endif
@@ -1070,6 +1143,10 @@ static void webkitWebViewConstructed(GObject* object)
 
     Ref configuration = priv->relatedView && priv->relatedView->priv->configurationForNextRelatedView ? priv->relatedView->priv->configurationForNextRelatedView.releaseNonNull() : webkitWebViewCreatePageConfiguration(webView);
     webkitWebViewCreatePage(webView, WTF::move(configuration));
+#if ENABLE(CONTENT_EXTENSIONS) && USE(SUMMIT) && PLATFORM(WPE)
+    // Summit's content blocker (#346): its lists before the page loads.
+    SummitContentBlockerWPE::singleton().addPage(getPage(webView));
+#endif
     webkitWebContextWebViewCreated(priv->context.get(), webView);
 
     priv->loadObserver = PageLoadStateObserver::create(webView);
@@ -1205,7 +1282,7 @@ static void webkitWebViewSetProperty(GObject* object, guint propId, const GValue
     case PROP_DEFAULT_CONTENT_SECURITY_POLICY:
         webView->priv->defaultContentSecurityPolicy = UTF8CString::unsafeFromUTF8(g_value_get_string(value));
         break;
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
     case PROP_WEB_EXTENSION_CONTEXT:
         webView->priv->webExtensionContext.reset(static_cast<WebKitWebExtensionContext*>(g_value_get_object(value)));
         break;
@@ -1340,7 +1417,7 @@ static void webkitWebViewGetProperty(GObject* object, guint propId, GValue* valu
         g_value_set_boxed(value, webkit_web_view_get_page_icons(webView));
         break;
 #endif
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
     case PROP_WEB_EXTENSION_CONTEXT:
         g_value_set_object(value, webkitWebViewGetWebExtensionContext(webView));
         break;
@@ -1962,7 +2039,7 @@ static void webkit_web_view_class_init(WebKitWebViewClass* webViewClass)
         FALSE,
         WEBKIT_PARAM_READABLE);
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
     /**
      * WebKitWebView:web-extension-context:
      *
@@ -3243,6 +3320,12 @@ void webkitWebViewPopulateContextMenu(WebKitWebView* webView, const Vector<WebCo
         webkit_context_menu_set_user_data(WEBKIT_CONTEXT_MENU(contextMenu.get()), userData);
     if (auto* contextMenuProxy = getPage(webView).activeContextMenu())
         webkitContextMenuSetPosition(contextMenu.get(), contextMenuProxy->menuLocation());
+#if USE(SUMMIT_EXTENSIONS) && ENABLE(WK_WEB_EXTENSIONS)
+    // Summit for Android: extensions' items for this menu (menus.onShown),
+    // which the app asks for when it shows its long-press menu.
+    if (auto* contextMenuProxy = getPage(webView).activeContextMenu())
+        extensionContextMenuShownWPE(getPage(webView), contextMenuProxy->contextMenuContextData(), contextMenuProxy->frameInfo());
+#endif
 
     GRefPtr<WebKitHitTestResult> hitTestResult = adoptGRef(webkitHitTestResultCreate(hitTestResultData));
     gboolean returnValue;
@@ -3786,6 +3869,112 @@ void webkit_web_view_load_request(WebKitWebView* webView, WebKitURIRequest* requ
     webkitURIRequestGetResourceRequest(request, resourceRequest);
     getPage(webView).loadRequest(WTF::move(resourceRequest));
 }
+
+#if OS(ANDROID) && USE(SUMMIT)
+// Pinch zoom on Android (wpeview's PageSurfaceView): the page's scale (not a
+// zoom that lays the page out again), about a point of the view.
+extern "C" WEBKIT_API double webkit_summit_web_view_get_page_scale(WebKitWebView*);
+extern "C" WEBKIT_API double webkit_summit_web_view_get_minimum_page_scale(WebKitWebView*);
+extern "C" WEBKIT_API void webkit_summit_web_view_scale_page(WebKitWebView*, double scale, int centerX, int centerY);
+
+double webkit_summit_web_view_get_page_scale(WebKitWebView* webView)
+{
+    g_return_val_if_fail(WEBKIT_IS_WEB_VIEW(webView), 1);
+    return getPage(webView).pageScaleFactor();
+}
+
+// The scale at which the page's layout width fills the view: a desktop page
+// shown whole (fixed layout) is smaller than 1; it is not zoomed out further.
+double webkit_summit_web_view_get_minimum_page_scale(WebKitWebView* webView)
+{
+    g_return_val_if_fail(WEBKIT_IS_WEB_VIEW(webView), 1);
+    auto& page = getPage(webView);
+    auto layoutWidth = page.fixedLayoutSize().width();
+    auto viewWidth = page.viewSize().width();
+    if (layoutWidth <= 0 || viewWidth <= 0)
+        return 1;
+    return std::min(1.0, static_cast<double>(viewWidth) / layoutWidth);
+}
+
+void webkit_summit_web_view_scale_page(WebKitWebView* webView, double scale, int centerX, int centerY)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+    getPage(webView).scalePageInViewCoordinates(scale, WebCore::IntPoint(centerX, centerY));
+}
+
+// tabs.setZoom on Android (summit#399): the page's zoom, which lays the page
+// out again and which extensions' tabs.getZoom reads (pageZoomFactor). The
+// view's zoom level stays the text zoom that wpeview sets from Android's font
+// size (zoom-text-only), so webkit_web_view_set_zoom_level cannot set it.
+extern "C" WEBKIT_API void webkit_summit_web_view_set_page_zoom(WebKitWebView*, double zoom);
+
+void webkit_summit_web_view_set_page_zoom(WebKitWebView* webView, double zoom)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+    getPage(webView).setPageZoomFactor(zoom > 0 ? zoom : 1);
+}
+
+// The main frame's scroll offset in CSS pixels, each time the page scrolls
+// (wpeview: Summit's toolbars hide as the page scrolls down). Null stops it.
+typedef void (*WebKitSummitScrollFunc)(int x, int y, gpointer userData);
+extern "C" WEBKIT_API void webkit_summit_web_view_set_scroll_handler(WebKitWebView*, WebKitSummitScrollFunc, gpointer userData);
+
+void webkit_summit_web_view_set_scroll_handler(WebKitWebView* webView, WebKitSummitScrollFunc handler, gpointer userData)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+    if (!handler) {
+        webView->priv->view->setSummitScrollHandler(nullptr);
+        return;
+    }
+    webView->priv->view->setSummitScrollHandler([handler, userData](int x, int y) {
+        handler(x, y, userData);
+    });
+}
+
+#if USE(ATSPI)
+// Android's screen readers (wpeview's AccessibilityNodeProvider, summit#315):
+// the page's accessibility tree as air/OS's screen reader gets it
+// (WebPageAccessibilityHaiku.cpp: JSON; enabled false turns it off), an
+// action on one of its nodes, and what changed while it listens.
+typedef void (*WebKitSummitAccessibilityTreeFunc)(const char* json, gpointer userData);
+typedef void (*WebKitSummitAccessibilityChangedFunc)(guint64 focusedNode, const char* announcement, gboolean assertive, const char* nodes, gboolean treeChanged, gpointer userData);
+extern "C" WEBKIT_API void webkit_summit_web_view_get_accessibility_tree(WebKitWebView*, gboolean enabled, WebKitSummitAccessibilityTreeFunc, gpointer userData);
+extern "C" WEBKIT_API void webkit_summit_web_view_accessibility_action(WebKitWebView*, guint64 node, guint32 action);
+extern "C" WEBKIT_API void webkit_summit_web_view_set_accessibility_handler(WebKitWebView*, WebKitSummitAccessibilityChangedFunc, gpointer userData);
+
+void webkit_summit_web_view_get_accessibility_tree(WebKitWebView* webView, gboolean enabled, WebKitSummitAccessibilityTreeFunc callback, gpointer userData)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+    auto& page = getPage(webView);
+    // Also without a tree (or a web process): the caller waits for an answer
+    // before it asks again.
+    page.legacyMainFrameProcess().sendWithAsyncReply(Messages::WebPage::AccessibilityTreeHaiku(enabled),
+        [callback, userData](String&& json) {
+            if (callback)
+                callback(json.isNull() ? "" : makeUTF8CString(json).legacyCStringPointer(), userData);
+        }, page.webPageIDInMainFrameProcess());
+}
+
+void webkit_summit_web_view_accessibility_action(WebKitWebView* webView, guint64 node, guint32 action)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+    auto& page = getPage(webView);
+    page.legacyMainFrameProcess().send(Messages::WebPage::AccessibilityActionHaiku(node, action), page.webPageIDInMainFrameProcess());
+}
+
+void webkit_summit_web_view_set_accessibility_handler(WebKitWebView* webView, WebKitSummitAccessibilityChangedFunc handler, gpointer userData)
+{
+    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
+    if (!handler) {
+        webView->priv->view->setSummitAccessibilityHandler(nullptr);
+        return;
+    }
+    webView->priv->view->setSummitAccessibilityHandler([handler, userData](uint64_t focusedNode, const String& announcement, bool assertive, const String& nodes, bool treeChanged) {
+        handler(focusedNode, makeUTF8CString(announcement).legacyCStringPointer(), assertive, makeUTF8CString(nodes).legacyCStringPointer(), treeChanged, userData);
+    });
+}
+#endif
+#endif
 
 /**
  * webkit_web_view_get_page_id:

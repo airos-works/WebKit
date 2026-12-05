@@ -32,6 +32,7 @@
 namespace WebCore {
 
 struct RTCRtpCodec;
+struct RTCRtpHeaderExtensionCapability;
 template<typename> class ExceptionOr;
 
 class RTCRtpTransceiverBackend {
@@ -46,6 +47,10 @@ public:
     virtual void stop() = 0;
     virtual bool stopped() const = 0;
     virtual ExceptionOr<void> setCodecPreferences(const Vector<RTCRtpCodec>&) = 0;
+
+    virtual Vector<RTCRtpHeaderExtensionCapability> getHeaderExtensionsToNegotiate() const = 0;
+    virtual ExceptionOr<void> setHeaderExtensionsToNegotiate(const Vector<RTCRtpHeaderExtensionCapability>&) = 0;
+    virtual Vector<RTCRtpHeaderExtensionCapability> getNegotiatedHeaderExtensions() const = 0;
 
     virtual bool isLibWebRTCRtpTransceiverBackend() const { return false; }
 };

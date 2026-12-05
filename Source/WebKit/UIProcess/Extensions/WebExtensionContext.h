@@ -42,6 +42,9 @@
 #include "WebExtensionContextIdentifier.h"
 #include "WebExtensionContextParameters.h"
 #include "WebExtensionController.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include "WebExtensionPrivacySettingsHaiku.h"
+#endif
 #include "WebExtensionDataType.h"
 #include "WebExtensionDeclarativeNetRequestSQLiteStore.h"
 #include "WebExtensionDynamicScripts.h"
@@ -54,14 +57,21 @@
 #include "WebExtensionMenuItem.h"
 #include "WebExtensionMessage.h"
 #include "WebExtensionMessagePort.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include "haiku/WebExtensionInstallStateHaiku.h"
+#endif
 #include "WebExtensionMessageSenderParameters.h"
 #include "WebExtensionNotificationParameters.h"
+#include "WebExtensionPagePortMap.h"
 #include "WebExtensionPortChannelIdentifier.h"
 #include "WebExtensionRegisteredScriptsSQLiteStore.h"
 #include "WebExtensionStorageAccessLevel.h"
 #include "WebExtensionStorageSQLiteStore.h"
 #include "WebExtensionTab.h"
 #include "WebExtensionTabIdentifier.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include "WebExtensionTabScriptExecution.h"
+#endif
 #include "WebExtensionUtilities.h"
 #include "WebExtensionWindow.h"
 #include "WebExtensionWindowIdentifier.h"
@@ -90,6 +100,22 @@
 #include <wtf/WeakHashMap.h>
 #include <wtf/WeakPtr.h>
 
+#if USE(SUMMIT_EXTENSIONS)
+#include <wtf/JSONValues.h>
+#include <wtf/SharedTask.h>
+#if PLATFORM(HAIKU)
+class BMessage;
+namespace WebKit {
+// A request to the browser that embeds the engine: a BMessage on Haiku.
+using NativeBrowserCommand = BMessage;
+}
+#else
+namespace WebKit {
+class NativeBrowserCommand;
+}
+#endif
+#endif
+
 #if ENABLE(INSPECTOR_EXTENSIONS)
 #include "APIInspectorExtension.h"
 #include "APIInspectorExtensionClient.h"
@@ -109,7 +135,7 @@
 #include "WebExtensionBookmarkParameters.h"
 #endif
 
-#if ENABLE(2022_GLIB_API)
+#if (ENABLE(2022_GLIB_API) && !USE(SUMMIT_EXTENSIONS))
 #include "WebKitNavigationPolicyDecision.h"
 #include "WebKitWebExtensionContext.h"
 #include "WebKitWebView.h"
@@ -151,13 +177,25 @@ namespace PAL {
 class SessionID;
 }
 
+namespace API {
+class ContentRuleList;
+class NavigationAction;
+class PageConfiguration;
+}
+
 #if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WebExtensionContextAdditionsPrefix.h>)
 #include <WebKitAdditions/WebExtensionContextAdditionsPrefix.h>
 #endif
 
 namespace WebKit {
 
-#if ENABLE(2022_GLIB_API)
+struct WebExtensionPermissionState;
+
+#if USE(SUMMIT_EXTENSIONS)
+using WebViewClass = WebPageProxy;
+using WebViewConfiguration = RefPtr<API::PageConfiguration>;
+using NavigationPolicyAction = API::NavigationAction;
+#elif (ENABLE(2022_GLIB_API) && !USE(SUMMIT_EXTENSIONS))
 using WebViewClass = WebKitWebView;
 using WebViewConfiguration = GRefPtr<WebKitSettings>;
 using NavigationPolicyAction = WebKitNavigationPolicyDecision;
@@ -178,9 +216,16 @@ struct WebExtensionCookieParameters;
 struct WebExtensionCookieStoreParameters;
 struct WebExtensionMenuItemContextParameters;
 struct WebExtensionMessageTargetParameters;
+struct WebExtensionOffscreenDocumentParameters;
 
 #if ENABLE(DNR_ON_RULE_MATCHED_DEBUG)
 struct ContentRuleListMatchedRule;
+#endif
+
+#if USE(SUMMIT_EXTENSIONS)
+class WebView;
+class ExtensionActionPopupHaiku;
+struct BrowserTabGroupHaiku;
 #endif
 
 class WebExtensionContext : public API::ObjectImpl<API::Object::Type::WebExtensionContext>, public IPC::MessageReceiver, public Identified<WebExtensionContextIdentifier> {
@@ -202,14 +247,18 @@ public:
     {
 #if PLATFORM(COCOA)
         return "State.plist"_s;
+#elif USE(SUMMIT_EXTENSIONS)
+        return "State.json"_s;
 #else
         return "State.ini"_s;
 #endif
     };
 #if PLATFORM(COCOA)
     static NSMutableDictionary *readStateFromPath(const String&);
-#elif ENABLE(2022_GLIB_API)
+#elif (ENABLE(2022_GLIB_API) && !USE(SUMMIT_EXTENSIONS))
     static GRefPtr<GKeyFile> readStateFromPath(const String&);
+#elif USE(SUMMIT_EXTENSIONS)
+    static RefPtr<JSON::Object> readStateFromPath(const String&);
 #endif
     static bool readLastBaseURLFromState(const String& filePath, URL& outLastBaseURL);
     static bool readDisplayNameFromState(const String& filePath, String& outDisplayName);
@@ -218,9 +267,9 @@ public:
 
     NODELETE static WebExtensionContext* get(WebExtensionContextIdentifier);
 
-#if PLATFORM(COCOA)
+#if PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS)
     explicit WebExtensionContext(Ref<WebExtension>&&);
-#elif ENABLE(2022_GLIB_API)
+#elif (ENABLE(2022_GLIB_API) && !USE(SUMMIT_EXTENSIONS))
     explicit WebExtensionContext(WebKitWebExtensionContext*);
 #endif
 
@@ -270,11 +319,8 @@ public:
         bool userGesture { false };
     };
 
-    using PortWorldTuple = std::tuple<WebExtensionContentWorldType, WebExtensionContentWorldType, WebExtensionPortChannelIdentifier>;
     using PortWorldPair = std::pair<WebExtensionContentWorldType, WebExtensionPortChannelIdentifier>;
     using PortCountedSet = HashCountedSet<PortWorldPair>;
-    using PortTupleCountedSet = HashCountedSet<PortWorldTuple>;
-    using PageProxyIdentifierPortMap = HashMap<WebPageProxyIdentifier, PortTupleCountedSet>;
     using PortQueuedMessageMap = HashMap<PortWorldPair, Vector<PortQueuedMessage>>;
     using NativePortMap = HashMap<WebExtensionPortChannelIdentifier, Ref<WebExtensionMessagePort>>;
 
@@ -338,6 +384,21 @@ public:
         GrantedPermissionMatchPatternsWereRemoved,
         DeniedPermissionMatchPatternsWereRemoved,
     };
+
+#if USE(SUMMIT_EXTENSIONS)
+    // Main-thread host observer. Replacing or clearing it cancels queued
+    // deliveries; permission and pattern sets describe the recorded change.
+    using NativePermissionChangeHandler = SharedTask<void(PermissionNotification, const PermissionsSet&, const MatchPatternSet&)>;
+    void setNativePermissionChangeHandler(RefPtr<NativePermissionChangeHandler>&&);
+
+    using NativeActionChangeHandler = SharedTask<void(WebExtensionAction&)>;
+    void setNativeActionChangeHandler(RefPtr<NativeActionChangeHandler>&&);
+    void nativeActionPropertiesDidChange(WebExtensionAction&);
+    void closeNativeActionPopup();
+    void closeNativeActionPopupForTab(WebExtensionTab&);
+    void validateNativeActionPopup();
+    friend class ExtensionActionPopupHaiku;
+#endif
 
     enum class PermissionState : int8_t {
         DeniedExplicitly    = -3,
@@ -424,6 +485,39 @@ public:
 
     const String& uniqueIdentifier() const LIFETIME_BOUND { return m_uniqueIdentifier; }
     void setUniqueIdentifier(String&&);
+#if USE(SUMMIT_EXTENSIONS)
+    bool setNativeInstallationMetadata(String identifier, uint64_t order)
+    {
+        ASSERT(isMainThread());
+        if (isLoaded() || identifier.isEmpty() != !order || identifier.length() > 255 || identifier.contains(static_cast<UChar>(0)))
+            return false;
+        m_nativeInstallationIdentifier = WTF::move(identifier);
+        m_nativeInstallationOrder = order;
+        return true;
+    }
+    const String& nativeInstallationIdentifier() const { return m_nativeInstallationIdentifier; }
+    uint64_t nativeInstallationOrder() const { return m_nativeInstallationOrder; }
+    const WebExtensionPrivacySettingsHaiku& nativePrivacySettings() const { return m_nativePrivacySettings; }
+    uint64_t nativePrivacyGeneration() const { return m_nativePrivacyGeneration; }
+    std::expected<void, String> restoreNativePrivacySettings();
+
+    void privacyGet(const String& setting, const String& detailsJSON, CompletionHandler<void(String, String)>&&);
+    void privacyUpdate(const String& setting, const String& operation, const String& detailsJSON, CompletionHandler<void(bool, String)>&&);
+    // chrome.proxy.settings (WebExtensionContextAPIProxyHaiku.cpp, Summit #329).
+    void proxySettingsGet(const String& detailsJSON, CompletionHandler<void(String, String)>&&);
+    void proxySettingsUpdate(const String& operation, const String& detailsJSON, CompletionHandler<void(bool, String)>&&);
+    RefPtr<JSON::Object> nativeProxyValue();
+
+    // The browser host sets the purpose before load; it is consumed once.
+    bool setNativeLoadPurpose(WebExtensionLoadPurposeHaiku purpose)
+    {
+        ASSERT(isMainThread());
+        if (isLoaded())
+            return false;
+        m_nativeLoadPurpose = purpose;
+        return true;
+    }
+#endif
 
     RefPtr<WebExtensionLocalization> localization();
 
@@ -512,6 +606,157 @@ public:
 
     void removePage(WebPageProxy&);
 
+#if USE(SUMMIT_EXTENSIONS)
+    RefPtr<WebPageProxy> nativePage(WebPageProxyIdentifier) const;
+    RefPtr<WebExtensionWindow> getOrCreateNativeWindow(uint64_t) const;
+    RefPtr<WebExtensionTab> getOrCreateNativeTab(WebPageProxyIdentifier) const;
+    void pruneNativeHostObjects() const;
+    void nativeBrowserWindowsDidChange(const Vector<uint64_t>& before, const Vector<uint64_t>& after,
+        std::optional<uint64_t> previousFocus, std::optional<uint64_t> newFocus);
+    // One committed registry transition, flattened in window then tab order.
+    struct NativeBrowserTabState {
+        WebPageProxyIdentifier page;
+        uint64_t window { 0 };
+        size_t index { 0 };
+        bool active { false };
+    };
+    void nativeBrowserTabsWillChange(const Vector<NativeBrowserTabState>& before, const Vector<NativeBrowserTabState>& after);
+    void nativeBrowserTabsDidChange(const Vector<NativeBrowserTabState>& before, const Vector<NativeBrowserTabState>& after);
+    bool canDeliverNativeTabEvent(WebExtensionContextIdentifier loadIdentifier) const;
+
+    // Ask the host browser to change its own tab or window model. The message
+    // must be a B_WEBKIT_BROWSER_COMMAND with its command and targets; this adds
+    // the calling extension. Completion is always asynchronous and reports the
+    // pages of any views the host created. No listener, no answer before the
+    // deadline and unloading this extension all fail with an extension error.
+    using NativeBrowserCommandResult = std::expected<Vector<WebPageProxyIdentifier>, WebExtensionError>;
+    void sendNativeBrowserCommand(NativeBrowserCommand&&, const String& apiName, CompletionHandler<void(NativeBrowserCommandResult&&)>&&);
+    // chrome.history: one HISTORY browser command per call.
+    void historyQueryHaiku(const String& method, const String& argumentsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+#if !PLATFORM(HAIKU)
+    // chrome.notifications shown by the embedder (ExtensionActionPopupWPE.cpp).
+    void notificationsEmbedderHaiku(const String& operation, const String& identifier, const String& optionsJSON);
+#endif
+    // chrome.idle: the state from the input server and the screen saver
+    // (WebExtensionIdleMonitorHaiku.cpp), or from what the embedder reports
+    // (SummitExtensionsWPE.cpp). The monitor fires onStateChanged, waking a
+    // stopped background for it.
+    void idleQueryStateHaiku(double detectionIntervalInSeconds, CompletionHandler<void(String&&)>&&);
+    void idleMonitorHaiku(double detectionIntervalInSeconds);
+    void startIdleMonitorIfNeededHaiku();
+    void checkIdleStateHaiku();
+    // Background lifetime (WebExtensionContextBackgroundHaiku.cpp): API
+    // calls restart the idle timer; work the background owes an answer to
+    // (a sendResponse kept, a sign-in) keeps it for up to five minutes.
+    void backgroundActivityHaiku();
+    uint64_t beginBackgroundTaskHaiku();
+    void endBackgroundTaskHaiku(uint64_t);
+    template<typename... T>
+    CompletionHandler<void(T...)> trackBackgroundTaskHaiku(CompletionHandler<void(T...)>&& handler)
+    {
+        auto task = beginBackgroundTaskHaiku();
+        return [this, protectedThis = Ref { *this }, task, handler = WTF::move(handler)](T... arguments) mutable {
+            endBackgroundTaskHaiku(task);
+            handler(std::forward<T>(arguments)...);
+        };
+    }
+    // identity.getAuthToken and its cache.
+    void identityGetAuthTokenHaiku(const String& detailsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    void identityRemoveCachedAuthTokensHaiku(const String& token, CompletionHandler<void()>&&);
+    // A non-persistent background listened to it when it was last loaded.
+    bool backgroundContentListensToEventHaiku(WebExtensionEventListenerType type) const { return m_backgroundContentEventListeners.contains(type); }
+    // chrome.bookmarks: one BOOKMARKS browser command per call.
+    void bookmarksQueryHaiku(const String& method, const String& argumentsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    // chrome.search: one SEARCH browser command per call, naming the tab when given.
+    void searchQueryHaiku(const String& method, const String& argumentsJSON, std::optional<WebExtensionTabIdentifier>, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    // sidebarAction: one SIDEBAR browser command per call.
+    void sidebarActionHaiku(const String& method, const String& argumentsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    // tabs.group(), tabs.ungroup() and tabGroups (WebExtensionContextAPITabsHaiku.cpp).
+    // They travel in the SidebarActionHaiku message as "tabGroups.METHOD": a
+    // new message would rebuild the whole engine. Reads answer from the
+    // browser's groups; changes are TAB_GROUPS browser commands.
+    void tabGroupsHaiku(const String& method, const String& argumentsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    // The browser's tab groups changed: tabGroups events, and tabs.onUpdated
+    // for tabs that joined or left a group.
+    void nativeTabGroupsDidChangeHaiku(const Vector<BrowserTabGroupHaiku>& before, const Vector<BrowserTabGroupHaiku>& after);
+    // chrome.debugger (WebExtensionContextAPIDebuggerHaiku.cpp), as
+    // "debugger.METHOD" in the SidebarActionHaiku message: the Chrome DevTools
+    // Protocol for a tab, translated into the Web Inspector protocol and native
+    // input. A closed tab ends its session (onDetach "target_closed").
+    void debuggerHaiku(const String& method, const String& argumentsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    void debuggerTabClosedHaiku(WebExtensionTabIdentifier);
+    void detachDebuggersHaiku();
+    // runtime.getContexts, as "runtime.getContexts" in the same message.
+    void runtimeGetContextsHaiku(const String& filterJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    // The namespaces of #393-#395 (WebExtensionContextAPINamespacesHaiku.cpp),
+    // as "NAMESPACE.METHOD" in the same message: tts, declarativeContent,
+    // topSites, readingList, power, system.*, fontSettings, pageCapture, dns,
+    // browserSettings, captivePortal and contentSettings. Most become
+    // NAMESPACE browser commands (browserNamespaceQueryHaiku).
+    static bool isExtensionNamespaceMethodHaiku(const String& method);
+    void extensionNamespaceHaiku(const String& method, const String& argumentsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    void browserNamespaceQueryHaiku(const String& namespaceName, const String& method, const String& argumentsJSON, std::optional<WebExtensionTabIdentifier>, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    void declarativeContentHaiku(const String& method, const String& argumentsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    void evaluateDeclarativeContentHaiku();
+    void evaluateDeclarativeContentHaiku(WebExtensionTab&);
+    void extensionNamespacesTabChangedHaiku(WebExtensionTab&, OptionSet<WebExtensionTab::ChangedProperties>);
+    void unloadExtensionNamespacesHaiku();
+    // devtools.* (WebExtensionContextAPIDevToolsHaiku.cpp). The host's
+    // developer tools window (identified by `tools`) has a hidden view of the
+    // extension's devtools_page (panel 0) and a view for each panel it
+    // created; calls from those pages act on the inspected tab, or become
+    // DEVTOOLS browser commands for the tools window.
+    void devToolsHaiku(WebPageProxyIdentifier, const String& method, const String& argumentsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    URL devToolsPageURLHaiku() const;
+    // Before the page loads: it gets the devtools namespace for the tab of inspected.
+    bool addDevToolsPageHaiku(WebPageProxy&, WebPageProxy& inspected, uint64_t tools, uint64_t panel, const String& theme);
+    // A panel's page, once devtools.panels.create() made it: its tools, the inspected page and the page's address.
+    struct DevToolsPanelHaiku {
+        uint64_t tools { 0 };
+        WeakPtr<WebPageProxy> inspected;
+        URL url;
+        String theme;
+    };
+    std::optional<DevToolsPanelHaiku> devToolsPanelHaiku(uint64_t panel) const;
+    // A registered devtools_page (panel 0) or panel page.
+    struct DevToolsPageHaiku {
+        WeakPtr<WebPageProxy> inspected;
+        uint64_t tools { 0 };
+        uint64_t panel { 0 };
+        String theme;
+    };
+    // From the tools window: "panel-shown"/"panel-hidden" (panel), "navigated"
+    // (the URL, JSON), "request-finished" (a HAR entry), "theme" ("light" or
+    // "dark", JSON), "selection-changed".
+    void devToolsEventHaiku(uint64_t tools, const String& event, const String& argumentJSON, uint64_t panel);
+    // i18n.detectLanguage: one DETECT_LANGUAGE browser command per call.
+    void i18nDetectLanguageHaiku(const String& text, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    // chrome.browsingData: one BROWSING_DATA browser command per call.
+    void browsingDataQueryHaiku(const String& method, const String& argumentsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    // chrome.sessions: the browser's recently closed tabs and windows (SESSIONS
+    // browser commands), and Firefox's tab and window values, kept here.
+    void sessionsQueryHaiku(const String& method, const String& argumentsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    // contextualIdentities (WebExtensionContextAPIContextualIdentitiesHaiku.cpp).
+    void contextualIdentitiesQueryHaiku(const String& method, const String& argumentsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    // identity.launchWebAuthFlow: the sign-in page in a pop-up window, until it
+    // navigates to the extension's redirect address (completeAuthFlowHaiku)
+    // or is closed (failAuthFlowHaiku). Without interaction the page loads
+    // unseen, as the browser's tabs would load it (startHiddenAuthFlowHaiku).
+    void identityLaunchWebAuthFlowHaiku(IPC::Untrusted<URL>&&, bool interactive, bool abortOnLoadForNonInteractive, std::optional<uint32_t> timeoutMsForNonInteractive, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    void launchWebAuthFlowHaiku(URL, bool interactive, bool abortOnLoadForNonInteractive, std::optional<uint32_t> timeoutMsForNonInteractive, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    bool completeAuthFlowHaiku(WebPageProxyIdentifier, const URL&);
+    void failAuthFlowHaiku(WebExtensionTabIdentifier);
+    bool isAuthFlowRedirectHaiku(const URL&) const;
+    void hiddenAuthFlowNavigatesHaiku(WebPageProxyIdentifier);
+    void hiddenAuthFlowLoadedHaiku(WebPageProxyIdentifier);
+    void finishHiddenAuthFlowHaiku(WebPageProxyIdentifier, std::expected<String, WebExtensionError>&&);
+    void sessionsValueHaiku(uint8_t operation, std::optional<WebExtensionTabIdentifier>, std::optional<WebExtensionWindowIdentifier>, const String& key, const String& valueJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    // A command the host answers with JSON data (RespondToBrowserCommandWithData).
+    void sendNativeBrowserQueryHaiku(NativeBrowserCommand&&, const String& apiName, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    // False when the tab or window has no live native counterpart to name.
+    bool addNativeBrowserCommandTab(NativeBrowserCommand&, const WebExtensionTab&, const char* viewField = "view", const char* pageField = "page_identifier") const;
+    bool addNativeBrowserCommandWindow(NativeBrowserCommand&, const WebExtensionWindow&) const;
+#endif
     Ref<WebExtensionWindow> getOrCreateWindow(WKWebExtensionWindow *) const;
     RefPtr<WebExtensionWindow> getWindow(WebExtensionWindowIdentifier, std::optional<WebPageProxyIdentifier> = std::nullopt, IgnoreExtensionAccess = IgnoreExtensionAccess::No) const;
     void forgetWindow(WebExtensionWindowIdentifier) const;
@@ -559,6 +804,11 @@ public:
     void didCommitLoadForFrame(WebPageProxyIdentifier, const WebExtensionFrameParameters&, WallTime);
     void didFinishLoadForFrame(WebPageProxyIdentifier, const WebExtensionFrameParameters&, WallTime);
     void didFailLoadForFrame(WebPageProxyIdentifier, const WebExtensionFrameParameters&, WallTime);
+#if USE(SUMMIT_EXTENSIONS)
+    void didSameDocumentNavigationForFrameHaiku(WebPageProxyIdentifier, const WebExtensionFrameParameters&, WebExtensionEventListenerType, WallTime);
+    void didFinishDocumentLoadForFrameHaiku(WebPageProxyIdentifier, const WebExtensionFrameParameters&, WallTime); // #375
+    void fireCreatedNavigationTargetEventIfNeededHaiku(WebExtensionTab&);
+#endif
 
     void resourceLoadDidSendRequest(WebPageProxyIdentifier, const ResourceLoadInfo&, const WebCore::ResourceRequest&);
     void resourceLoadDidPerformHTTPRedirection(WebPageProxyIdentifier, const ResourceLoadInfo&, const WebCore::ResourceResponse&, const WebCore::ResourceRequest&);
@@ -586,6 +836,39 @@ public:
     Ref<WebExtensionAction> getOrCreateAction(WebExtensionWindow*);
     Ref<WebExtensionAction> getOrCreateAction(WebExtensionTab*);
     void performAction(WebExtensionTab*, UserTriggered = UserTriggered::No);
+#if USE(SUMMIT_EXTENSIONS)
+    // Summit's extension UI (WebExtensionContextUIHaiku.cpp). The page
+    // action is an action of its own: hidden unless shown for the tab.
+    WebExtensionAction& defaultPageAction();
+    Ref<WebExtensionAction> getPageAction(WebExtensionTab*);
+    Ref<WebExtensionAction> getOrCreatePageAction(WebExtensionTab*);
+    bool hasPageActionHaiku();
+    // A click on the page action's button: its popup, else pageAction.onClicked.
+    void performPageActionHaiku(WebExtensionTab&, const String& clickDataJSON);
+    // Firefox's OnClickData ({modifiers, button}) for the next action click
+    // (performAction), as JSON; consumed by it.
+    void setPendingActionClickDataHaiku(const String& json) { m_pendingActionClickDataHaiku = json; }
+    // runtime.openOptionsPage, pageAction.*, action.getUserSettings,
+    // omnibox.*, theme.*, notifications.*, commands.openShortcutSettings and
+    // sidePanel.getLayout: they travel in the SidebarActionHaiku message as
+    // "summit.NAMESPACE.METHOD" (WebExtensionContextUIHaiku.cpp).
+    void summitUIHaiku(const String& method, const String& argumentsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    // A notification left the screen (closed by the user, or timed out): onClosed
+    // with byUser, once, unless clear() already took it away. From air/OS's
+    // notification server and a WPE embedder's notificationClosed.
+    void notificationClosedHaiku(const String& notification, bool byUser);
+    // What the browser tells extensions: "action.userSettings", "omnibox.*",
+    // "sidePanel.opened"/"closed", "theme.changed" (argumentsJSON an object;
+    // page the tab, when one is concerned).
+    void nativeUIEventHaiku(const String& event, const String& argumentsJSON, std::optional<WebPageProxyIdentifier>);
+    // Fires an event whose listeners take the arguments of a JSON array.
+    void fireEventWithJSONArgumentsHaiku(WebExtensionEventListenerType, const String& argumentsJSON);
+    // The extension's options page (options_ui or options_page), if any.
+    bool optionsPageOpensInTabHaiku();
+    bool isPopupPageHaiku(WebPageProxy&) const;
+    // Takes away what this extension put in the browser's UI: its theme.
+    void unloadUIHaiku();
+#endif
 
 #if ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
     WebExtensionSidebar& defaultSidebar() LIFETIME_BOUND;
@@ -610,6 +893,12 @@ public:
     const CommandsVector& commands() LIFETIME_BOUND;
     WebExtensionCommand* command(const String& identifier);
     void performCommand(WebExtensionCommand&, UserTriggered = UserTriggered::No);
+#if USE(SUMMIT_EXTENSIONS)
+    void performCommand(WebExtensionCommand&, WebExtensionTab*, UserTriggered);
+    // The browser's shortcut settings: commands.update() with only a shortcut,
+    // or with none commands.reset().
+    void setCommandShortcutHaiku(const String& identifier, const std::optional<String>& shortcut, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+#endif
     void resetCommands();
 
 #if TARGET_OS_IPHONE
@@ -624,6 +913,18 @@ public:
     NSArray *platformMenuItems(const WebExtensionTab&) const;
 
     const MenuItemVector& mainMenuItems() const LIFETIME_BOUND { return m_mainMenuItems; }
+#if USE(SUMMIT_EXTENSIONS)
+    // menus.onShown and onHidden, when the host shows and closes a context menu (WebView.cpp).
+    void fireMenusShownEventHaiku(const String& infoJSON, const std::optional<WebExtensionTabParameters>&);
+    // Menu items of an extension whose background is not persistent outlive a
+    // browser restart, as in Chrome and Firefox (they are usually made only in
+    // runtime.onInstalled); an install or update starts afresh.
+    void saveMenusToStorageHaiku();
+    void restoreMenusFromStorageHaiku();
+    void saveAlarmsHaiku();
+    void restoreAlarmsHaiku();
+    void fireMenusHiddenEventHaiku();
+#endif
     WebExtensionMenuItem* menuItem(const String& identifier) const;
     void performMenuItem(WebExtensionMenuItem&, const WebExtensionMenuItemContextParameters&, UserTriggered = UserTriggered::No);
 
@@ -657,6 +958,11 @@ public:
 #if ENABLE(WK_WEB_EXTENSIONS_OFFSCREEN) && PLATFORM(COCOA)
     WKWebView *offscreenWebView() const LIFETIME_BOUND { return m_offscreenWebView.get(); }
     bool isOffscreenWebView(WKWebView *webView) const { return webView == m_offscreenWebView; }
+#elif ENABLE(WK_WEB_EXTENSIONS_OFFSCREEN) && USE(SUMMIT_EXTENSIONS)
+    WebPageProxy* offscreenWebView() const { return m_offscreenWebView.get(); }
+    bool isOffscreenWebView(const WebPageProxy& page) const { return &page == m_offscreenWebView.get(); }
+    void offscreenDocumentDidFinishLoad(WebPageProxy&);
+    void offscreenDocumentDidFail(WebPageProxy&, const String& reason);
 #endif
     bool safeToLoadBackgroundContent() const { return m_safeToLoadBackgroundContent; }
 
@@ -675,6 +981,7 @@ public:
     void runOpenPanel(WKWebView *, WKOpenPanelParameters *, void (^)(NSArray *));
 #endif
 
+    void dispatchNativePortMessage(WebExtensionPortChannelIdentifier, const String& messageJSON);
 #if PLATFORM(COCOA)
     void sendNativeMessage(const String& applicationID, id message, CompletionHandler<void(std::expected<RetainPtr<id>, WebExtensionError>&&)>&&);
 #endif
@@ -685,6 +992,10 @@ public:
     void addDeclarativeNetRequestRules(WebUserContentControllerProxy&);
 
     bool handleContentRuleListNotificationForTab(WebExtensionTab&, const URL&, WebCore::ContentRuleListResults::Result);
+#if USE(SUMMIT_EXTENSIONS)
+    // A rule of this extension's declarativeNetRequest matched a load (getMatchedRules).
+    void declarativeNetRequestRuleMatchedHaiku(WebExtensionTab&, double ruleIdentifier, const String& rulesetIdentifier, const URL&);
+#endif
     void incrementActionCountForTab(WebExtensionTab&, ssize_t incrementAmount);
 
 #if ENABLE(DNR_ON_RULE_MATCHED_DEBUG)
@@ -700,7 +1011,7 @@ public:
     std::optional<WebCore::PageIdentifier> backgroundPageIdentifier(WebProcessProxy& destinationProcess) const;
     std::optional<WebCore::PageIdentifier> backgroundPageIdentifierInOwnProcess() const;
 
-#if ENABLE(INSPECTOR_EXTENSIONS)
+#if ENABLE(INSPECTOR_EXTENSIONS) || USE(SUMMIT_EXTENSIONS)
     Vector<PageIdentifierTuple> inspectorBackgroundPageIdentifiers() const;
     Vector<PageIdentifierTuple> inspectorPageIdentifiers() const;
 #endif
@@ -720,8 +1031,18 @@ public:
     WebViewConfiguration webViewConfiguration(WebViewPurpose = WebViewPurpose::Any);
 
     WebsiteDataStore* websiteDataStore(std::optional<PAL::SessionID> = std::nullopt) const;
+#if USE(SUMMIT_EXTENSIONS)
+    // The session a store is named by to extensions: the profile's own store
+    // as "firefox-default" (webExtensionDefaultCookieStoreSessionID), others
+    // (containers, private) by their own.
+    PAL::SessionID cookieStoreSessionHaiku(const WebsiteDataStore&) const;
+#endif
 
+#if USE(SUMMIT_EXTENSIONS) && USE(SUMMIT_COOKIE_CHANGES)
+    void cookiesDidChange(API::HTTPCookieStore&, const Vector<WebCore::CookieChange>&);
+#else
     void cookiesDidChange(API::HTTPCookieStore&);
+#endif
 
     void loadBackgroundContent(CompletionHandler<void(RefPtr<API::Error>)>&&);
 
@@ -770,11 +1091,18 @@ private:
 #if PLATFORM(COCOA)
     NSDictionary *currentState() const;
     NSDictionary *readStateFromStorage();
-#else
+#elif (ENABLE(2022_GLIB_API) && !USE(SUMMIT_EXTENSIONS))
     GRefPtr<GKeyFile> currentState() const;
     GRefPtr<GKeyFile> readStateFromStorage();
+#elif USE(SUMMIT_EXTENSIONS)
+    RefPtr<const JSON::Object> currentState() const;
+    RefPtr<JSON::Object> readStateFromStorage();
 #endif
     void writeStateToStorage() const;
+    URL updatePersistedMetadataDuringLoad();
+#if PLATFORM(COCOA)
+    void clearTabDelegateMap();
+#endif
 
     void loadStorageAccessLevelsFromStorage();
     void saveStorageAccessLevelsToStorage();
@@ -782,6 +1110,10 @@ private:
     void determineInstallReasonDuringLoad();
     void moveLocalStorageIfNeeded(const URL& previousBaseURL, CompletionHandler<void()>&&);
     void removeStaleExtensionWebsiteData();
+
+#if USE(SUMMIT_EXTENSIONS)
+    void notifyNativePermissionChange(PermissionNotification, const PermissionsSet&, const MatchPatternSet&);
+#endif
 
     void permissionsDidChange(PermissionNotification, const PermissionsSet&);
     void permissionsDidChange(PermissionNotification, const MatchPatternSet&);
@@ -811,6 +1143,11 @@ private:
     void unloadBackgroundWebView();
     void scheduleBackgroundContentToUnload();
     void unloadBackgroundContentIfPossible();
+#if USE(SUMMIT_EXTENSIONS)
+    bool backgroundContentIsBusyHaiku();
+    void finishBackgroundSuspendHaiku(uint64_t generation);
+    void cancelBackgroundSuspendIfNeededHaiku();
+#endif
 
     uint64_t beginPendingRuntimeMessageReply();
     void endPendingRuntimeMessageReply(uint64_t identifier);
@@ -826,6 +1163,7 @@ private:
     void saveBackgroundPageListenersToStorage();
 
     void performTasksAfterBackgroundContentLoads();
+    void cancelBackgroundContentTasks();
 
 #ifdef NDEBUG
     // This is method is a no-op in release builds since it has a performance impact with little benefit to release builds.
@@ -897,6 +1235,18 @@ private:
     void loadDeclarativeNetRequestRules(CompletionHandler<void(bool)>&&);
     void compileDeclarativeNetRequestRules(NSDictionary *, CompletionHandler<void(bool)>&&);
     void unloadDeclarativeNetRequestState();
+#if USE(SUMMIT_EXTENSIONS)
+    void clearNativeDeclarativeNetRequestRules();
+    // Gives the controller the rules of its page's tab: that tab's own list
+    // when session rules name it (tabIds, excludedTabIds), else the list of
+    // every other tab.
+    void attachNativeDeclarativeNetRequestRules(WebUserContentControllerProxy&);
+    // The tab (-1: none) of the pages that use the controller; none when
+    // pages of several tabs share it.
+    std::optional<double> tabForUserContentControllerHaiku(WebUserContentControllerProxy&) const;
+    // Chrome's sidePanel.setPanelBehavior({openPanelOnActionClick: true}).
+    bool sidePanelOpensOnActionClickHaiku();
+#endif
     String declarativeNetRequestContentRuleListFilePath();
 
     // Updating user content controllers with new rules.
@@ -935,6 +1285,15 @@ private:
     Ref<WebExtensionStorageSQLiteStore> syncStorageStore();
 
     void fetchCookies(WebsiteDataStore&, const URL&, const WebExtensionCookieFilterParameters&, CompletionHandler<void(std::expected<Vector<WebExtensionCookieParameters>, WebExtensionError>&&)>&&);
+#if USE(SUMMIT_EXTENSIONS)
+    void fetchCookies(WebsiteDataStore&, const URL&, const WebExtensionCookieFilterParameters&, bool requireCookieHostPermission, CompletionHandler<void(std::expected<Vector<WebExtensionCookieParameters>, WebExtensionError>&&)>&&);
+    void cookiesSetJSON(const String&, CompletionHandler<void(std::expected<std::optional<WebExtensionCookieParameters>, WebExtensionError>&&)>&&);
+    // cookies.getPartitionKey({tabId, frameId, documentId}): Chrome's
+    // {partitionKey: {topLevelSite, hasCrossSiteAncestor}} as JSON.
+    void cookiesGetPartitionKeyHaiku(const String& detailsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    void cookiesGetJSON(const String&, CompletionHandler<void(std::expected<std::optional<WebExtensionCookieParameters>, WebExtensionError>&&)>&&);
+    void cookiesRemoveJSON(const String&, CompletionHandler<void(std::expected<std::optional<WebExtensionCookieParameters>, WebExtensionError>&&)>&&);
+#endif
 
     // Action APIs
     bool isActionMessageAllowed(IPC::Decoder&);
@@ -946,6 +1305,10 @@ private:
     void actionOpenPopup(WebPageProxyIdentifier, std::optional<WebExtensionWindowIdentifier>, std::optional<WebExtensionTabIdentifier>, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
     void actionGetBadgeText(std::optional<WebExtensionWindowIdentifier>, std::optional<WebExtensionTabIdentifier>, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
     void actionSetBadgeText(std::optional<WebExtensionWindowIdentifier>, std::optional<WebExtensionTabIdentifier>, const String& text, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+#if USE(SUMMIT_EXTENSIONS)
+    void actionGetBadgeColor(std::optional<WebExtensionWindowIdentifier>, std::optional<WebExtensionTabIdentifier>, bool background, CompletionHandler<void(std::expected<uint32_t, WebExtensionError>&&)>&&);
+    void actionSetBadgeColor(std::optional<WebExtensionWindowIdentifier>, std::optional<WebExtensionTabIdentifier>, bool background, const String& cssColor, std::optional<uint32_t> color, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+#endif
     void actionGetEnabled(std::optional<WebExtensionWindowIdentifier>, std::optional<WebExtensionTabIdentifier>, CompletionHandler<void(std::expected<bool, WebExtensionError>&&)>&&);
     void actionSetEnabled(std::optional<WebExtensionWindowIdentifier>, std::optional<WebExtensionTabIdentifier>, bool enabled, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
     void fireActionClickedEventIfNeeded(WebExtensionTab*);
@@ -978,6 +1341,11 @@ private:
     // Commands APIs
     bool isCommandsMessageAllowed(IPC::Decoder&);
     void commandsGetAll(CompletionHandler<void(Vector<WebExtensionCommandParameters>)>&&);
+#if USE(SUMMIT_EXTENSIONS)
+    void commandsUpdate(const String&, const std::optional<String>& description, const std::optional<String>& shortcut, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+    void commandsReset(const String&, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+    std::expected<void, WebExtensionError> saveCommandState(Ref<JSON::Object>&&);
+#endif
     void fireCommandEventIfNeeded(const WebExtensionCommand&, WebExtensionTab*);
     void fireCommandChangedEventIfNeeded(const WebExtensionCommand&, const String& oldShortcut);
 
@@ -988,7 +1356,9 @@ private:
     void cookiesSet(std::optional<PAL::SessionID>, const WebExtensionCookieParameters&, CompletionHandler<void(std::expected<std::optional<WebExtensionCookieParameters>, WebExtensionError>&&)>&&);
     void cookiesRemove(std::optional<PAL::SessionID>, const String& name, IPC::Untrusted<URL>&&, CompletionHandler<void(std::expected<std::optional<WebExtensionCookieParameters>, WebExtensionError>&&)>&&);
     void cookiesGetAllCookieStores(CompletionHandler<void(std::expected<HashMap<PAL::SessionID, Vector<WebExtensionTabIdentifier>>, WebExtensionError>&&)>&&);
+#if !USE(SUMMIT_EXTENSIONS)
     void fireCookiesChangedEventIfNeeded();
+#endif
 
     // DeclarativeNetRequest APIs
     bool isDeclarativeNetRequestMessageAllowed(IPC::Decoder&);
@@ -1004,6 +1374,39 @@ private:
     void declarativeNetRequestUpdateDynamicRules(String&& rulesToAddJSON, Vector<double>&& ruleIDsToDelete, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
     void declarativeNetRequestGetSessionRules(Vector<double>&& filter, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
     void declarativeNetRequestUpdateSessionRules(String&& rulesToAddJSON, Vector<double>&& ruleIDsToDelete, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+#if USE(SUMMIT_EXTENSIONS)
+    void declarativeNetRequestGetAvailableStaticRuleCount(CompletionHandler<void(double)>&&);
+    // Native content rules enforce DNR for the whole browser. An extension with only
+    // declarativeNetRequestWithHostAccess gets them limited to its hosts.
+    bool nativeDeclarativeNetRequestAllowed();
+    // getMatchedRules({tabId, minTimeStamp}): Chrome's {rulesMatchedInfo} as JSON.
+    void declarativeNetRequestGetMatchedRulesHaiku(String&& filterJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    // testMatchOutcome({url, type, method, initiator, tabId}, {includeOtherExtensions}): Chrome's
+    // {matchedRules} as JSON, from the extension's compiled rules (and Firefox's, with other extensions').
+    void declarativeNetRequestTestMatchOutcomeHaiku(String&& requestJSON, String&& optionsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    // #367: updateStaticRules({rulesetId, disableRuleIds, enableRuleIds}) and
+    // getDisabledRuleIds({rulesetId}) (method "update" / "get"); the result is JSON.
+    void declarativeNetRequestStaticRulesHaiku(String&& method, String&& argumentsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    std::expected<void, WebExtensionError> validateNativeDeclarativeNetRequestUpdate(const String& apiName, const JSON::Array& rulesToAdd, const Vector<double>& ruleIDsToDelete, bool session);
+    void saveDeclarativeNetRequestRulesetStateToStorage(const HashMap<String, bool>&);
+
+    // Downloads APIs
+    bool isDownloadsMessageAllowed(IPC::Decoder&);
+    void downloadsDownload(WebPageProxyIdentifier, String&& optionsJSON, CompletionHandler<void(std::expected<double, WebExtensionError>&&)>&&);
+    void downloadsSearch(String&& queryJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    void downloadsCancel(double downloadIdentifier, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+    void downloadsErase(String&& queryJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    void downloadsShow(double downloadIdentifier, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+    void downloadsShowDefaultFolder(CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+    // pause, resume, open, removeFile, acceptDanger and getFileIcon; the result is JSON, or empty.
+    void downloadsItemAction(String&& action, double downloadIdentifier, String&& optionsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+public:
+    void fireDownloadsEventIfNeeded(WebExtensionEventListenerType, const String& argumentJSON);
+    // downloads.onDeterminingFilename: the first suggestion of this
+    // extension's listeners (JSON), or an empty string for none.
+    void determineDownloadFilenameHaiku(const String& itemJSON, CompletionHandler<void(String&&)>&&);
+private:
+#endif
 
 #if ENABLE(INSPECTOR_EXTENSIONS)
     // DevTools APIs
@@ -1019,12 +1422,22 @@ private:
 
     // Extension APIs
     void extensionIsAllowedIncognitoAccess(CompletionHandler<void(bool)>&&);
+#if USE(SUMMIT_EXTENSIONS)
+    void extensionIsAllowedFileSchemeAccess(CompletionHandler<void(bool)>&&);
+#endif
 
     // Runtime Error Reporting
     void didEncounterScriptError(const String& message, const String& sourceURL, uint32_t lineNumber, uint32_t columnNumber, WebExtensionContentWorldType);
 
     // Menus APIs
     bool isMenusMessageAllowed(IPC::Decoder&);
+#if USE(SUMMIT_EXTENSIONS)
+    void menusCreateWithCallback(const WebExtensionMenuItemParameters&, bool explicitIdentifier, const std::optional<WTF::UUID>&, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+    void menusUpdateWithCallback(const String&, const WebExtensionMenuItemParameters&, bool callbackSpecified, const std::optional<WTF::UUID>&, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+    void removeMenusClickHandlers(const Vector<WTF::UUID>&);
+    // menus.refresh: the open context menu's items again (WebView.cpp).
+    void menusRefreshHaiku(CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+#endif
     void menusCreate(const WebExtensionMenuItemParameters&, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
     void menusUpdate(const String& identifier, const WebExtensionMenuItemParameters&, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
     void menusRemove(const String& identifier, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
@@ -1053,9 +1466,18 @@ private:
 
     // Permissions APIs
     void permissionsGetAll(CompletionHandler<void(Vector<String>&& permissions, Vector<String>&& origins)>&&);
+#if USE(SUMMIT_EXTENSIONS)
+    void permissionsContains(HashSet<String> permissions, HashSet<String> origins, CompletionHandler<void(std::expected<bool, WebExtensionError>&&)>&&);
+    void permissionsRequest(HashSet<String> permissions, HashSet<String> origins, bool userGesture, CompletionHandler<void(std::expected<bool, WebExtensionError>&&)>&&);
+    void permissionsRemove(HashSet<String> permissions, HashSet<String> origins, CompletionHandler<void(std::expected<bool, WebExtensionError>&&)>&&);
+    WebExtensionPermissionState nativePermissionState() const;
+    std::expected<void, String> restoreNativePermissionState();
+    std::expected<void, WebExtensionError> commitNativePermissionState(PermissionsMap&&, PermissionMatchPatternsMap&&, const String& callingAPI);
+#else
     void permissionsContains(HashSet<String> permissions, HashSet<String> origins, CompletionHandler<void(bool)>&&);
     void permissionsRequest(HashSet<String> permissions, HashSet<String> origins, CompletionHandler<void(bool)>&&);
     void permissionsRemove(HashSet<String> permissions, HashSet<String> origins, CompletionHandler<void(bool)>&&);
+#endif
     void firePermissionsEventListenerIfNecessary(WebExtensionEventListenerType, const PermissionsSet&, const MatchPatternSet&);
 
     // Port APIs
@@ -1065,7 +1487,7 @@ private:
     void disconnectPortsForPage(WebPageProxy&);
     void addPorts(WebExtensionContentWorldType sourceContentWorldType, WebExtensionContentWorldType targetContentWorldType, WebExtensionPortChannelIdentifier, HashCountedSet<WebPageProxyIdentifier>&&);
     void removePort(WebExtensionContentWorldType sourceContentWorldType, WebExtensionContentWorldType targetContentWorldType, WebExtensionPortChannelIdentifier, WebPageProxyIdentifier);
-    void addNativePort(WebExtensionMessagePort&);
+    bool addNativePort(WebExtensionMessagePort&);
     void removeNativePort(WebExtensionMessagePort&);
     unsigned openPortCount(WebExtensionContentWorldType, WebExtensionPortChannelIdentifier);
     bool isPortConnected(WebExtensionContentWorldType sourceContentWorldType, WebExtensionContentWorldType targetContentWorldType, WebExtensionPortChannelIdentifier);
@@ -1074,13 +1496,27 @@ private:
     void firePortMessageEventsIfNeeded(WebExtensionContentWorldType sourceContentWorldType, WebExtensionContentWorldType targetContentWorldType, std::optional<WebPageProxyIdentifier>, WebExtensionPortChannelIdentifier, const WebExtensionMessage&, bool userGesture);
     void fireQueuedPortMessageEventsIfNeeded(WebExtensionContentWorldType, WebExtensionPortChannelIdentifier);
     void sendQueuedNativePortMessagesIfNeeded(WebExtensionPortChannelIdentifier);
-    void firePortDisconnectEventIfNeeded(WebExtensionContentWorldType sourceContentWorldType, WebExtensionContentWorldType targetContentWorldType, WebExtensionPortChannelIdentifier);
+    void firePortDisconnectEventIfNeeded(WebExtensionContentWorldType sourceContentWorldType, WebExtensionContentWorldType targetContentWorldType, WebExtensionPortChannelIdentifier, const std::optional<String>& errorMessage = std::nullopt);
 
     // Runtime APIs
     void runtimeGetBackgroundPage(CompletionHandler<void(std::expected<std::optional<WebCore::PageIdentifier>, WebExtensionError>&&)>&&);
     void runtimeOpenOptionsPage(CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
     void runtimeReload();
     void runtimeSendMessage(const String& extensionID, const WebExtensionMessage&, const WebExtensionMessageSenderParameters&, bool userGesture, CompletionHandler<void(std::expected<WebExtensionMessage, WebExtensionError>&&)>&&);
+#if USE(SUMMIT_EXTENSIONS)
+    // runtime.onMessageExternal for a message from another extension.
+    void receiveExternalRuntimeMessageHaiku(const String& senderIdentifier, const WebExtensionMessage&, const WebExtensionMessageSenderParameters&, CompletionHandler<void(std::expected<WebExtensionMessage, WebExtensionError>&&)>&&);
+    // runtime.connect between extensions: each context's end of the port
+    // is bridged through its Native world to the other context.
+    void connectToExtensionHaiku(const String& extensionID, WebExtensionPortChannelIdentifier, const String& name, const WebExtensionMessageSenderParameters&, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+    void acceptBridgedConnectHaiku(WebExtensionContext& source, WebExtensionPortChannelIdentifier, const String& name, const WebExtensionMessageSenderParameters&);
+    bool relayBridgedPortMessageHaiku(WebExtensionPortChannelIdentifier, const WebExtensionMessage&);
+    void bridgedPeerDisconnectedHaiku(WebExtensionPortChannelIdentifier);
+    struct PortBridgeHaiku {
+        WeakPtr<WebExtensionContext> peer;
+        WebExtensionContentWorldType localWorld;
+    };
+#endif
     void runtimeConnect(const String& extensionID, WebExtensionPortChannelIdentifier, const String& name, const WebExtensionMessageSenderParameters&, bool userGesture, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
     void runtimeSendNativeMessage(const String& applicationID, const String& messageJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
     void runtimeConnectNative(String&& applicationID, WebExtensionPortChannelIdentifier, WebPageProxyIdentifier, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
@@ -1099,6 +1535,30 @@ private:
     void scriptingGetRegisteredScripts(const Vector<String>&, CompletionHandler<void(std::expected<Vector<WebExtensionRegisteredScriptParameters>, WebExtensionError>&&)>&&);
     void scriptingUnregisterContentScripts(const Vector<String>&, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
     bool createInjectedContentForScripts(const Vector<WebExtensionRegisteredScriptParameters>&, WebExtensionDynamicScripts::WebExtensionRegisteredScript::FirstTimeRegistration, DynamicInjectedContentsMap&, NSString *callingAPIName, NSString **errorMessage);
+    bool createInjectedContentForScripts(const Vector<WebExtensionRegisteredScriptParameters>&, WebExtensionDynamicScripts::WebExtensionRegisteredScript::FirstTimeRegistration, DynamicInjectedContentsMap&, const String& callingAPIName, String* errorMessage);
+#if USE(SUMMIT_EXTENSIONS)
+    // scripting.executeScript() through the native tab-script executor: results
+    // stay structured clones and carry the frame they came from.
+    void scriptingExecuteScriptNative(const WebExtensionScriptInjectionParameters&, bool injectImmediately, bool userGesture, CompletionHandler<void(std::expected<Vector<WebExtensionTabScriptFrameResult>, WebExtensionError>&&)>&&);
+    // executionWorld: a USER_SCRIPT world to run in (userScripts.execute()).
+    void executeNativeScriptSources(WebPageProxy&, API::ContentWorld& contentScriptWorld, bool mainWorld, const WebExtensionTabScriptTarget&, const URL& authorizedURL, WebExtensionDynamicScripts::SourcePairs&&, size_t index, bool userGesture, CompletionHandler<void(WebExtensionTabScriptExecutionResult&&)>&&, RefPtr<API::ContentWorld> executionWorld = nullptr);
+    // userScripts' USER_SCRIPT worlds, one per worldId ("" is the default):
+    // no extension APIs, runtime.sendMessage/connect with messaging, and
+    // eval only if the world's csp allows it. Their configurations are kept
+    // in the extension's storage directory.
+    API::ContentWorld& userScriptWorldHaiku(const String& worldIdentifier);
+    void userScriptsWorldConfigurationHaiku(const String& method, const String& argumentJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    RefPtr<JSON::Object> userScriptWorldConfigurationHaiku(const String& worldIdentifier);
+    void loadUserScriptWorldConfigurationsHaiku();
+    void saveUserScriptWorldConfigurationsHaiku();
+    HashMap<String, Ref<API::ContentWorld>> m_userScriptWorldsHaiku;
+    RefPtr<JSON::Object> m_userScriptWorldConfigurationsHaiku;
+    void insertNativeCSS(WebExtensionTab*, const WebExtensionScriptInjectionParameters&, const String& apiName, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+    void removeNativeCSS(WebExtensionTab*, const WebExtensionScriptInjectionParameters&, const String& apiName, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+    // insertCSS / removeCSS for frames other than the top one, or documents:
+    // in each target document (ChangeExtensionTabStyleSheets).
+    void changeNativeCSSInFrames(WebExtensionTab&, WebPageProxy&, const WebExtensionScriptInjectionParameters&, WebExtensionDynamicScripts::SourcePairs&&, bool remove, const String& apiName, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+#endif
 
     // Sidebar APIs
 #if ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
@@ -1132,6 +1592,9 @@ private:
     void tabsCreate(std::optional<WebPageProxyIdentifier>, const WebExtensionTabParameters&, CompletionHandler<void(std::expected<std::optional<WebExtensionTabParameters>, WebExtensionError>&&)>&&);
     void tabsUpdate(WebPageProxyIdentifier, std::optional<WebExtensionTabIdentifier>, const WebExtensionTabParameters&, CompletionHandler<void(std::expected<std::optional<WebExtensionTabParameters>, WebExtensionError>&&)>&&);
     void tabsDuplicate(WebExtensionTabIdentifier, const WebExtensionTabParameters&, CompletionHandler<void(std::expected<std::optional<WebExtensionTabParameters>, WebExtensionError>&&)>&&);
+#if USE(SUMMIT_EXTENSIONS)
+    void tabsDiscardHaiku(std::optional<WebExtensionTabIdentifier>, CompletionHandler<void(std::expected<std::optional<WebExtensionTabParameters>, WebExtensionError>&&)>&&);
+#endif
     void tabsGet(WebExtensionTabIdentifier, CompletionHandler<void(std::expected<std::optional<WebExtensionTabParameters>, WebExtensionError>&&)>&&);
     void tabsGetCurrent(WebPageProxyIdentifier, CompletionHandler<void(std::expected<std::optional<WebExtensionTabParameters>, WebExtensionError>&&)>&&);
     void tabsQuery(WebPageProxyIdentifier, const WebExtensionTabQueryParameters&, CompletionHandler<void(std::expected<Vector<WebExtensionTabParameters>, WebExtensionError>&&)>&&);
@@ -1147,6 +1610,9 @@ private:
     void tabsSetZoom(WebPageProxyIdentifier, std::optional<WebExtensionTabIdentifier>, double, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
     void tabsMove(Vector<WebExtensionTabIdentifier>, std::optional<WebExtensionWindowIdentifier>, double, CompletionHandler<void(std::expected<Vector<WebExtensionTabParameters>, WebExtensionError>&&)>&&);
     void tabsRemove(Vector<WebExtensionTabIdentifier>, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
+#if USE(SUMMIT_EXTENSIONS)
+    void tabsExecuteScriptNative(WebPageProxyIdentifier, std::optional<WebExtensionTabIdentifier>, const WebExtensionTabScriptParameters&, bool userGesture, CompletionHandler<void(std::expected<Vector<RefPtr<WebCore::SerializedScriptValue>>, WebExtensionError>&&)>&&);
+#endif
     void tabsExecuteScript(WebPageProxyIdentifier, std::optional<WebExtensionTabIdentifier>, const WebExtensionScriptInjectionParameters&, bool userGesture, CompletionHandler<void(std::expected<Vector<WebExtensionScriptInjectionResultParameters>, WebExtensionError>&&)>&&);
     void tabsInsertCSS(WebPageProxyIdentifier, std::optional<WebExtensionTabIdentifier>, const WebExtensionScriptInjectionParameters&, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
     void tabsRemoveCSS(WebPageProxyIdentifier, std::optional<WebExtensionTabIdentifier>, const WebExtensionScriptInjectionParameters&, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
@@ -1164,6 +1630,10 @@ private:
     bool isWebNavigationMessageAllowed(IPC::Decoder&);
     void webNavigationGetFrame(WebExtensionTabIdentifier, WebExtensionFrameIdentifier, CompletionHandler<void(std::expected<std::optional<WebExtensionFrameParameters>, WebExtensionError>&&)>&&);
     void webNavigationGetAllFrames(WebExtensionTabIdentifier, CompletionHandler<void(std::expected<Vector<WebExtensionFrameParameters>, WebExtensionError>&&)>&&);
+#if USE(SUMMIT_EXTENSIONS)
+    // #375: Chrome's getFrame({documentId}), optionally limited to a tab and frame.
+    void webNavigationGetFrameByDocumentHaiku(String documentIdentifier, std::optional<WebExtensionTabIdentifier>, std::optional<WebExtensionFrameIdentifier>, CompletionHandler<void(std::expected<std::optional<WebExtensionFrameParameters>, WebExtensionError>&&)>&&);
+#endif
     void webNavigationTraverseFrameTreeForFrame(_WKFrameTreeNode *, _WKFrameTreeNode *parentFrame, WebExtensionTab*, Vector<WebExtensionFrameParameters>&);
     std::optional<WebExtensionFrameParameters> webNavigationFindFrameIdentifierInFrameTree(_WKFrameTreeNode *, _WKFrameTreeNode *parentFrame, WebExtensionTab*, WebExtensionFrameIdentifier);
 
@@ -1177,8 +1647,28 @@ private:
     void fireWindowsEventIfNeeded(WebExtensionEventListenerType, std::optional<WebExtensionWindowParameters>);
 
     // webRequest support.
+#if USE(SUMMIT_EXTENSIONS)
+    // Requests without a tab (extension pages, workers) are decided by canSeeTablessWebRequestHaiku() (WebExtensionContextWebRequest.cpp).
+    bool hasPermissionToSendWebRequestEvent(WebExtensionTab*, const URL& resourceURL, const ResourceLoadInfo&);
+#else
     bool hasPermissionToSendWebRequestEvent(WebExtensionTab*, const URL& resourceURL, const ResourceLoadInfo&, bool isRequestFromExtensionPage);
     std::optional<std::pair<WebExtensionTabIdentifier, WebExtensionWindowIdentifier>> webRequestEventTabAndWindowIdentifiers(WebPageProxyIdentifier, const URL& resourceURL, const ResourceLoadInfo&);
+#endif
+#if USE(SUMMIT_EXTENSIONS)
+public:
+    // Blocking webRequest (UIProcess/Extensions/haiku/WebExtensionContextWebRequestBlockingHaiku.cpp).
+    bool hasBlockingWebRequestListenersHaiku(WebExtensionEventListenerType) const;
+    bool canBlockWebRequestHaiku(WebPageProxyIdentifier, const URL& resourceURL, const ResourceLoadInfo&, uint8_t phase);
+    // Invokes this extension's blocking listeners for phase and replies with
+    // (listener order, JSON reply) pairs. Replies are untrusted and undecoded.
+    void dispatchBlockingWebRequestHaiku(uint8_t phase, WebPageProxyIdentifier, const ResourceLoadInfo&, const WebCore::ResourceRequest&, const std::optional<WebCore::ResourceResponse>&, const std::optional<WebCore::AuthenticationChallenge>&, CompletionHandler<void(Vector<std::pair<uint64_t, String>>&&)>&&);
+
+private:
+    void addBlockingWebRequestListenerHaiku(WebCore::FrameIdentifier, WebExtensionEventListenerType);
+    void removeBlockingWebRequestListenerHaiku(WebCore::FrameIdentifier, WebExtensionEventListenerType, uint64_t removedCount);
+    // Firefox's filterResponseData and getSecurityInfo (WebExtensionContextWebRequestQueryHaiku.cpp, #383).
+    void webRequestQueryHaiku(std::optional<WebCore::FrameIdentifier>, const String& method, const String& argumentsJSON, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+#endif
 
     // IPC::MessageReceiver.
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
@@ -1189,12 +1679,44 @@ private:
 
     mutable Markable<WebExtensionContextIdentifier> m_privilegedIdentifier;
 
+#if USE(SUMMIT_EXTENSIONS)
+    // sessions.setTabValue/setWindowValue, as JSON, by "t<tab>:<key>" or
+    // "w<window>:<key>", while Summit runs.
+    HashMap<String, String> m_sessionValuesHaiku;
+    struct AuthFlowHaiku {
+        WebPageProxyIdentifier page;
+        WebExtensionTabIdentifier tab;
+        CompletionHandler<void(std::expected<String, WebExtensionError>&&)> completion;
+    };
+    Vector<AuthFlowHaiku> m_authFlowsHaiku;
+    void startHiddenAuthFlowHaiku(URL&&, bool abortOnLoad, std::optional<uint32_t> timeoutMilliseconds, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    struct HiddenAuthFlowHaiku {
+        RefPtr<WebView> pageClient;
+        WebPageProxyIdentifier page;
+        bool abortOnLoad { true };
+        // Whether the page has loaded once (a timeout then means that it
+        // needs interaction), and how many navigations of its main frame have
+        // started: one started by the page as it loaded postpones its load.
+        bool loaded { false };
+        unsigned navigations { 0 };
+        CompletionHandler<void(std::expected<String, WebExtensionError>&&)> completion;
+    };
+    Vector<HiddenAuthFlowHaiku> m_hiddenAuthFlowsHaiku;
+#endif
+
     String m_storageDirectory;
 
 #if PLATFORM(COCOA)
     RetainPtr<NSMutableDictionary> m_state;
-#elif ENABLE(2022_GLIB_API)
+#elif (ENABLE(2022_GLIB_API) && !USE(SUMMIT_EXTENSIONS))
     GRefPtr<GKeyFile> m_state;
+#elif USE(SUMMIT_EXTENSIONS)
+    RefPtr<JSON::Object> m_state;
+    RefPtr<NativePermissionChangeHandler> m_nativePermissionChangeHandler;
+    uint64_t m_nativePermissionChangeHandlerGeneration { 0 };
+    RefPtr<ExtensionActionPopupHaiku> m_nativeActionPopup;
+    RefPtr<NativeActionChangeHandler> m_nativeActionChangeHandler;
+    uint64_t m_nativeActionChangeHandlerGeneration { 0 };
 #endif
     Vector<Ref<API::Error>> m_errors;
 
@@ -1213,6 +1735,15 @@ private:
 
     RefPtr<API::ContentWorld> m_contentScriptWorld;
 
+#if USE(SUMMIT_EXTENSIONS)
+    bool m_nativePermissionStateInitialized { false };
+    bool m_nativeGrantedPermissionsWereSet { false };
+    bool m_nativeGrantedPatternsWereSet { false };
+    bool m_nativePermissionTransaction { false };
+    uint64_t m_nativePermissionRevocationGeneration { 0 };
+    PermissionsSet m_nativeRemovedPermissionsBeforeLoad;
+    Vector<std::pair<Ref<WebExtensionMatchPattern>, EqualityOnly>> m_nativeRemovedPatternsBeforeLoad;
+#endif
     PermissionsMap m_grantedPermissions;
     PermissionsMap m_deniedPermissions;
 
@@ -1240,6 +1771,17 @@ private:
     EventListenerTypeCountedSet m_backgroundContentEventListeners;
     EventListenerTypeFrameMap m_eventListenerFrames;
 
+#if USE(SUMMIT_EXTENSIONS)
+    HashMap<WebExtensionEventListenerType, WeakFrameCountedSet> m_blockingWebRequestListenerFramesHaiku;
+    // Blocking listeners of a non-persistent background (event page): its
+    // unloading keeps them, the next request wakes it (#372).
+    HashSet<WebExtensionEventListenerType> m_wakeableBlockingWebRequestListenersHaiku;
+    WebExtensionLoadPurposeHaiku m_nativeLoadPurpose { WebExtensionLoadPurposeHaiku::UserInitiated };
+    String m_nativeInstallationIdentifier;
+    uint64_t m_nativeInstallationOrder { 0 };
+    WebExtensionPrivacySettingsHaiku m_nativePrivacySettings;
+    uint64_t m_nativePrivacyGeneration { 0 };
+#endif
     bool m_shouldFireStartupEvent { false };
     InstallReason m_installReason { InstallReason::None };
     String m_previousVersion;
@@ -1259,9 +1801,19 @@ private:
 #endif
 
     const RetainPtr<_WKWebExtensionContextDelegate> m_delegate;
-#elif ENABLE(2022_GLIB_API)
+#elif (ENABLE(2022_GLIB_API) && !USE(SUMMIT_EXTENSIONS))
     GRefPtr<WebKitWebView> m_backgroundWebView;
     GWeakPtr<WebKitWebExtensionContext> m_delegate;
+#elif USE(SUMMIT_EXTENSIONS)
+    RefPtr<WebPageProxy> m_backgroundWebView;
+    RefPtr<WebView> m_backgroundPageClient;
+#if ENABLE(WK_WEB_EXTENSIONS_OFFSCREEN)
+    // chrome.offscreen: at most one hidden extension document, owned like the background page.
+    RefPtr<WebPageProxy> m_offscreenWebView;
+    RefPtr<WebView> m_offscreenPageClient;
+    Variant<std::monostate, Ref<ProcessThrottlerActivity>, Ref<ProcessActivityGroup>> m_offscreenWebViewActivity;
+    Vector<CompletionHandler<void(std::expected<void, WebExtensionError>&&)>> m_offscreenDocumentLoadCompletionHandlers;
+#endif
 #endif
     Variant<std::monostate, Ref<ProcessThrottlerActivity>, Ref<ProcessActivityGroup>> m_backgroundWebViewActivity;
     RefPtr<API::Error> m_backgroundContentLoadError;
@@ -1270,6 +1822,23 @@ private:
 
     std::unique_ptr<RunLoop::Timer> m_unloadBackgroundWebViewTimer;
     MonotonicTime m_lastBackgroundPortActivityTime;
+#if USE(SUMMIT_EXTENSIONS)
+    MonotonicTime m_lastBackgroundActivityHaiku;
+    HashMap<uint64_t, MonotonicTime> m_backgroundTasksHaiku;
+    uint64_t m_lastBackgroundTaskHaiku { 0 };
+    // runtime.onSuspend was sent; an event before the unload cancels it.
+    bool m_backgroundSuspendPendingHaiku { false };
+    uint64_t m_backgroundSuspendGenerationHaiku { 0 };
+    std::unique_ptr<RunLoop::Timer> m_idleMonitorTimerHaiku;
+    Seconds m_idleDetectionIntervalHaiku { 60_s };
+    String m_idleStateHaiku;
+    struct AuthTokenHaiku {
+        String token;
+        Vector<String> scopes;
+        WallTime expiry;
+    };
+    Vector<AuthTokenHaiku> m_authTokensHaiku;
+#endif
     MonotonicTime m_backgroundContentLoadStartTime;
     bool m_backgroundContentIsLoaded { false };
     bool m_backgroundContentHasLoadedOnce { false };
@@ -1284,6 +1853,7 @@ private:
     HashMap<Ref<WebExtensionMatchPattern>, UserScriptVector> m_injectedScriptsPerPatternMap;
     HashMap<Ref<WebExtensionMatchPattern>, UserStyleSheetVector> m_injectedStyleSheetsPerPatternMap;
 
+    uint64_t m_registeredContentScriptsGeneration { 0 };
     HashMap<String, Ref<WebExtensionDynamicScripts::WebExtensionRegisteredScript>> m_registeredScriptsMap;
     RefPtr<WebExtensionRegisteredScriptsSQLiteStore> m_registeredContentScriptsStorage;
 
@@ -1294,21 +1864,44 @@ private:
     WeakHashMap<WebExtensionWindow, Ref<WebExtensionAction>> m_actionWindowMap;
     WeakHashMap<WebExtensionTab, Ref<WebExtensionAction>> m_actionTabMap;
     RefPtr<WebExtensionAction> m_defaultAction;
+#if USE(SUMMIT_EXTENSIONS)
+    WeakHashMap<WebExtensionTab, Ref<WebExtensionAction>> m_pageActionTabMap;
+    RefPtr<WebExtensionAction> m_defaultPageAction;
+    String m_pendingActionClickDataHaiku;
+#endif
 
 #if ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
     WeakHashMap<WebExtensionWindow, Ref<WebExtensionSidebar>> m_sidebarWindowMap;
     WeakHashMap<WebExtensionTab, Ref<WebExtensionSidebar>> m_sidebarTabMap;
     WeakHashMap<WebPageProxy, WeakPtr<WebExtensionSidebar>> m_sidebarPageMap;
+#endif // ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
+#if USE(SUMMIT_EXTENSIONS)
+    WeakHashMap<WebPageProxy, DevToolsPageHaiku> m_devToolsPagesHaiku;
+    HashMap<uint64_t, DevToolsPanelHaiku> m_devToolsPanelsHaiku;
+#endif
+#if ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
     RefPtr<WebExtensionSidebar> m_defaultSidebar;
     WebExtensionActionClickBehavior m_actionClickBehavior { WebExtensionActionClickBehavior::OpenPopup };
 #endif // ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
 
     PortCountedSet m_ports;
-    PageProxyIdentifierPortMap m_pagePortMap;
+    WebExtensionPagePortMap m_pagePortMap;
     PortQueuedMessageMap m_portQueuedMessages;
+#if USE(SUMMIT_EXTENSIONS)
+    HashMap<WebExtensionPortChannelIdentifier, PortBridgeHaiku> m_portBridgesHaiku;
+#endif
     NativePortMap m_nativePortMap;
 
     mutable WindowIdentifierMap m_windowMap;
+#if USE(SUMMIT_EXTENSIONS)
+    HashMap<uint64_t, WebExtensionWindowIdentifier> m_nativeWindowEventIdentifiers;
+    // The public identity last reported for each registered page, kept until
+    // its removal event: the wrapper itself may already have been pruned.
+    HashMap<WebPageProxyIdentifier, std::pair<WebExtensionTabIdentifier, WebExtensionWindowIdentifier>> m_nativeTabEventIdentifiers;
+    // The tab groups this extension may see, as last reported (JSON), for
+    // tabGroups.onRemoved after their window closed.
+    HashMap<int32_t, String> m_nativeTabGroupsHaiku;
+#endif
     mutable WindowIdentifierVector m_windowOrderVector;
     mutable std::optional<WebExtensionWindowIdentifier> m_focusedWindowIdentifier;
 
@@ -1324,6 +1917,30 @@ private:
     bool m_populatedCommands { false };
 
     String m_declarativeNetRequestContentRuleListFilePath;
+#if USE(SUMMIT_EXTENSIONS)
+    uint64_t m_nativeDNRLoadGeneration { 0 };
+    RefPtr<API::ContentRuleList> m_nativeDNRRules;
+    String m_nativeDNRRuleFile;
+    // The rules of each tab that session rules name (tabIds, excludedTabIds),
+    // for its pages instead of m_nativeDNRRules (null: no rules apply there).
+    HashMap<double, RefPtr<API::ContentRuleList>> m_nativeDNRTabRules;
+    Vector<String> m_nativeDNRTabRuleFiles;
+    size_t m_nativeDNRStaticRuleCount { 0 };
+    // Rules with a regexFilter, for MAX_NUMBER_OF_REGEX_RULES (counted per kind, as in Chrome).
+    HashSet<double> m_sessionRegexRulesIDsHaiku;
+    HashSet<double> m_dynamicRegexRulesIDsHaiku;
+    // The rules that matched in the last five minutes (getMatchedRules).
+    struct DeclarativeNetRequestMatchHaiku {
+        double ruleIdentifier;
+        String rulesetIdentifier;
+        WebExtensionTabIdentifier tabIdentifier;
+        URL url;
+        WallTime timeStamp;
+    };
+    Deque<DeclarativeNetRequestMatchHaiku> m_declarativeNetRequestMatchesHaiku;
+    // getMatchedRules was called: the rules report their matches from then on.
+    bool m_declarativeNetRequestReportsMatchesHaiku { false };
+#endif
     DeclarativeNetRequestMatchedRuleVector m_matchedRules;
     RefPtr<WebExtensionDeclarativeNetRequestSQLiteStore> m_declarativeNetRequestDynamicRulesStore;
     RefPtr<WebExtensionDeclarativeNetRequestSQLiteStore> m_declarativeNetRequestSessionRulesStore;
@@ -1331,6 +1948,9 @@ private:
     HashSet<double> m_sessionRulesIDs;
     HashSet<double> m_dynamicRulesIDs;
 
+#if USE(SUMMIT_EXTENSIONS)
+    HashMap<String, WTF::UUID> m_menuClickHandlerIdentifiers;
+#endif
     MenuItemMap m_menuItems;
     MenuItemVector m_mainMenuItems;
 
@@ -1353,9 +1973,11 @@ private:
         String argument;
     };
 
+#if !USE(SUMMIT_EXTENSIONS)
     size_t m_testMessageListenersCount { 0 };
     size_t m_testStartedListenersCount { 0 };
     size_t m_testFinishedListenersCount { 0 };
+#endif
 
     Deque<TestMessage> m_testMessageQueue;
     Deque<TestMessage> m_testStartedQueue;

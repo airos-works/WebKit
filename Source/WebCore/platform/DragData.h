@@ -29,6 +29,9 @@
 #include <WebCore/DragActions.h>
 #include <WebCore/IntPoint.h>
 #include <WebCore/PageIdentifier.h>
+#if PLATFORM(HAIKU)
+#include <WebCore/PasteboardCustomData.h>
+#endif
 #include <wtf/Forward.h>
 #include <wtf/HashMap.h>
 #include <wtf/OptionSet.h>
@@ -54,6 +57,9 @@ namespace WebCore {
 class SelectionData;
 }
 typedef WebCore::SelectionData* DragDataRef;
+#elif PLATFORM(HAIKU)
+class BMessage;
+typedef class BMessage* DragDataRef;
 #else
 typedef void* DragDataRef;
 #endif
@@ -89,6 +95,13 @@ public:
 
 #if PLATFORM(COCOA)
     WEBCORE_EXPORT DragData(const String& dragStorageName, const IntPoint& clientPosition, const IntPoint& globalPosition, const Vector<String>&, Vector<String>&& /* promisedFileMIMETypes */, OptionSet<DragOperation>, OptionSet<DragApplicationFlags> = { }, OptionSet<DragDestinationAction> = anyDragDestinationAction(), std::optional<PageIdentifier> pageID = std::nullopt);
+#endif
+#if PLATFORM(HAIKU)
+    // Native drag contents travel by value, including across web processes.
+    WEBCORE_EXPORT DragData(const IntPoint& clientPosition, const IntPoint& globalPosition, const Vector<String>& fileNames, const PasteboardCustomData&, OptionSet<DragOperation>, OptionSet<DragApplicationFlags> = { }, OptionSet<DragDestinationAction> = anyDragDestinationAction(), std::optional<PageIdentifier> pageID = std::nullopt);
+#endif
+#if PLATFORM(HAIKU)
+    const PasteboardCustomData& haikuData() const LIFETIME_BOUND { return m_haikuData; }
 #endif
     // This constructor should used only by WebKit2 IPC because DragData
     // is initialized by the decoder and not in the constructor.
@@ -157,6 +170,9 @@ private:
 #endif
 #if PLATFORM(WIN)
     DragDataMap m_dragDataMap;
+#endif
+#if PLATFORM(HAIKU)
+    PasteboardCustomData m_haikuData;
 #endif
     bool m_disallowFileAccess { false };
 };

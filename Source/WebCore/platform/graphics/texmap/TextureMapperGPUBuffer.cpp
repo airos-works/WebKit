@@ -27,6 +27,9 @@
 
 #include "config.h"
 #include "TextureMapperGPUBuffer.h"
+#if USE(SUMMIT)
+#include "GLContext.h"
+#endif
 
 namespace WebCore {
 
@@ -35,6 +38,9 @@ TextureMapperGPUBuffer::TextureMapperGPUBuffer(size_t size, Type type, Usage usa
     , m_target((type == Type::Vertex) ? GL_ARRAY_BUFFER : GL_ELEMENT_ARRAY_BUFFER)
     , m_usage((usage == Usage::Dynamic) ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW)
 {
+#if USE(SUMMIT)
+    m_contextState = GLContext::currentState();
+#endif
     if (!size)
         return;
 
@@ -51,6 +57,10 @@ TextureMapperGPUBuffer::TextureMapperGPUBuffer(size_t size, Type type, Usage usa
 
 TextureMapperGPUBuffer::~TextureMapperGPUBuffer()
 {
+#if USE(SUMMIT)
+    if (m_contextState && !m_contextState->canDeleteResources())
+        return;
+#endif
     if (m_id) {
         glDeleteBuffers(1, &m_id);
         m_id = 0;

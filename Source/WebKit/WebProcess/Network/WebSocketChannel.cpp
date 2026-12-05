@@ -50,6 +50,9 @@
 #include <WebCore/WorkerLoaderProxy.h>
 #include <WebCore/WorkerThread.h>
 #include <wtf/CheckedArithmetic.h>
+#include <wtf/HashSet.h>
+#include <wtf/MainThread.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/URLParser.h>
 #include <wtf/text/MakeString.h>
 
@@ -98,6 +101,15 @@ Ref<NetworkSendQueue> WebSocketChannel::createMessageQueue(ScriptExecutionContex
     });
 }
 
+#if USE(SUMMIT_EXTENSIONS)
+static HashSet<WebSocketChannel*>& liveChannelsHaiku()
+{
+    static NeverDestroyed<HashSet<WebSocketChannel*>> channels;
+    return channels;
+}
+
+#endif
+
 WebSocketChannel::WebSocketChannel(WebPageProxyIdentifier webPageProxyID, ScriptExecutionContext& context, WebSocketChannelClient& client, IsInitiatedByWorker isInitiatedByWorker, RefPtr<IPC::Connection>&& connection)
     : m_context(context)
     , m_connection(WTF::move(connection))
@@ -109,7 +121,29 @@ WebSocketChannel::WebSocketChannel(WebPageProxyIdentifier webPageProxyID, Script
     , m_isInitiatedByWorker(isInitiatedByWorker)
 {
     WebProcess::singleton().webSocketChannelManager().addChannel(*this);
+#if USE(SUMMIT_EXTENSIONS)
+    if (isMainRunLoop())
+        liveChannelsHaiku().add(this);
+#endif
 }
+
+#if USE(SUMMIT_EXTENSIONS)
+bool WebSocketChannel::isOpenOrConnectingForOrigin(const URL& origin) const
+{
+    RefPtr context = m_context.get();
+    return context && !m_url.isNull() && !m_isClosing && protocolHostAndPortAreEqual(context->url(), origin);
+}
+
+bool hasOpenWebSocketChannelForOriginHaiku(const URL& origin)
+{
+    ASSERT(isMainRunLoop());
+    for (auto* channel : liveChannelsHaiku()) {
+        if (channel->isOpenOrConnectingForOrigin(origin))
+            return true;
+    }
+    return false;
+}
+#endif
 
 WebSocketChannel::~WebSocketChannel()
 {
@@ -128,6 +162,10 @@ WebSocketChannel::~WebSocketChannel()
     removeMessageReceiverIfNeeded();
 
     WebProcess::singleton().webSocketChannelManager().removeChannel(*this);
+#if USE(SUMMIT_EXTENSIONS)
+    if (isMainRunLoop())
+        liveChannelsHaiku().remove(this);
+#endif
 }
 
 void WebSocketChannel::addMessageReceiverIfNeeded(ScriptExecutionContextIdentifier workerContextIdentifier)

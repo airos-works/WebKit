@@ -33,6 +33,8 @@
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "TrackSizingAlgorithm.h"
 #include "TrackSizingFunctions.h"
+#include <memory>
+#include <wtf/HashMap.h>
 
 namespace WebCore::Layout {
 
@@ -97,17 +99,35 @@ GridItemSizingFunctions GridItemSizingFunctions::inlineAxis(const IntegrationUti
 
 GridItemSizingFunctions GridItemSizingFunctions::blockAxis(const GridFormattingContext& formattingContext)
 {
+    // Both block-axis intrinsic contribution paths currently lay out the item at
+    // the same inline constraint and return its automatic block size. Track
+    // sizing queries each path for an auto row, so keep that result only for
+    // this invocation of the track sizing algorithm. A later grid layout gets
+    // a new cache, and a changed column size has a different constraint.
+    struct CachedContribution {
+        LayoutUnit inlineAxisConstraint;
+        MarginBoxSize value { MarginBoxSize::zeroSized() };
+    };
+    auto contributions = std::make_shared<HashMap<const PlacedGridItem*, CachedContribution>>();
+    auto blockContribution = [&formattingContext, contributions](const PlacedGridItem& gridItem, LayoutUnit inlineAxisConstraint) {
+        auto iterator = contributions->find(&gridItem);
+        if (iterator != contributions->end() && iterator->value.inlineAxisConstraint == inlineAxisConstraint)
+            return iterator->value.value;
+        auto value = GridLayoutUtils::blockAxisMinContentContribution(gridItem, inlineAxisConstraint, formattingContext);
+        contributions->set(&gridItem, CachedContribution { inlineAxisConstraint, value });
+        return value;
+    };
     return {
         // The row pass runs after the columns are sized, so the grid area inline size is always definite.
-        [&formattingContext](const ContentContributionItem& contentContributionItem) {
+        [blockContribution](const ContentContributionItem& contentContributionItem) {
             auto gridAreaInlineSize = contentContributionItem.oppositeAxisConstraint;
             ASSERT(gridAreaInlineSize);
-            return GridLayoutUtils::blockAxisMinContentContribution(contentContributionItem.gridItem, *gridAreaInlineSize, formattingContext);
+            return blockContribution(contentContributionItem.gridItem, *gridAreaInlineSize);
         },
-        [&formattingContext](const ContentContributionItem& contentContributionItem) {
+        [blockContribution](const ContentContributionItem& contentContributionItem) {
             auto gridAreaInlineSize = contentContributionItem.oppositeAxisConstraint;
             ASSERT(gridAreaInlineSize);
-            return GridLayoutUtils::blockAxisMaxContentContribution(contentContributionItem.gridItem, *gridAreaInlineSize, formattingContext);
+            return blockContribution(contentContributionItem.gridItem, *gridAreaInlineSize);
         },
         // This mirrors GridLayoutUtils::blockMinimumSize(), but is evaluated while track sizing is in
         // progress: the available space is not yet known, so it is absent for the automatic minimum size

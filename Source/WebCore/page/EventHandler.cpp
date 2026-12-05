@@ -2628,10 +2628,9 @@ bool EventHandler::swallowAnyClickEvent(const PlatformMouseEvent& platformMouseE
 
     bool swallowed = false;
     RefPtr clickCaptureElement = std::exchange(m_clickCaptureElement, nullptr);
-    if (clickCaptureElement) {
-        updateMouseEventTargetNode(eventName, nodeToClick.get(), platformMouseEvent, FireMouseOverOut::Yes);
+    if (clickCaptureElement)
         swallowed = !dispatchAnyClickEvent(eventName, clickCaptureElement.get(), m_clickCount, platformMouseEvent);
-    } else if (nodeToClick)
+    else if (nodeToClick)
         swallowed = !dispatchMouseEvent(eventName, nodeToClick.get(), m_clickCount, platformMouseEvent, FireMouseOverOut::No);
 
     // Prefer nodeToClick for didDispatchClickEvent since it represents the actual click location.
@@ -3164,10 +3163,8 @@ void EventHandler::pointerCaptureElementDidChange(Element* element)
     if (element && m_clickNode)
         m_clickCaptureElement = element;
 
-    // Since `updateMouseEventTargetNode` will dispatch boundary events, call it only when
-    // pointer capture is received. When capture is released, the PointerCaptureController
-    // already handles the appropriate boundary events (pointerout and pointerleave from
-    // the captured element).
+    // On acquisition, send boundary events before gotpointercapture. On release,
+    // the mouse event in progress restores the hit-tested target.
     if (element)
         updateMouseEventTargetNode(eventNames().gotpointercaptureEvent, element, m_lastPlatformMouseEvent, FireMouseOverOut::Yes);
 }
@@ -3238,7 +3235,7 @@ static RefPtr<Element> getElementOrAncestorElementForNode(Node* targetNode)
     return targetElement;
 }
 
-void EventHandler::updateMouseEventTargetNode(const AtomString& eventType, Node* targetNode, const PlatformMouseEvent& platformMouseEvent, FireMouseOverOut fireMouseOverOut)
+void EventHandler::updateMouseEventTargetNode(const AtomString& eventType, Node* targetNode, const PlatformMouseEvent& platformMouseEvent, FireMouseOverOut fireMouseOverOut, DispatchPointerBoundaryEvents dispatchPointerBoundaryEvents)
 {
     Ref frame = m_frame.get();
     RefPtr<Element> targetElement;
@@ -3309,16 +3306,17 @@ void EventHandler::updateMouseEventTargetNode(const AtomString& eventType, Node*
                 enteredElementsChain.shrink(enteredElementsChain.size() - i);
             }
 
+            auto sendPointer = dispatchPointerBoundaryEvents == DispatchPointerBoundaryEvents::Yes ? Element::ShouldDispatchPointerEvent::Yes : Element::ShouldDispatchPointerEvent::No;
             if (auto lastElementUnderMouse = m_lastElementUnderMouse)
-                lastElementUnderMouse->dispatchMouseEvent(platformMouseEvent, eventNames.mouseoutEvent, 0, m_elementUnderMouse);
+                lastElementUnderMouse->dispatchMouseEvent(platformMouseEvent, eventNames.mouseoutEvent, 0, m_elementUnderMouse, IsSyntheticClick::No, sendPointer);
 
             for (auto& chain : borrow(leftElementsChain)) {
                 if (hasCapturingMouseLeaveListener || chain->hasEventListeners(eventNames.pointerleaveEvent) || chain->hasEventListeners(eventNames.mouseleaveEvent))
-                    chain->dispatchMouseEvent(platformMouseEvent, eventNames.mouseleaveEvent, 0, m_elementUnderMouse);
+                    chain->dispatchMouseEvent(platformMouseEvent, eventNames.mouseleaveEvent, 0, m_elementUnderMouse, IsSyntheticClick::No, sendPointer);
             }
 
             if (auto elementUnderMouse = m_elementUnderMouse)
-                elementUnderMouse->dispatchMouseEvent(platformMouseEvent, eventNames.mouseoverEvent, 0, m_lastElementUnderMouse);
+                elementUnderMouse->dispatchMouseEvent(platformMouseEvent, eventNames.mouseoverEvent, 0, m_lastElementUnderMouse, IsSyntheticClick::No, sendPointer);
 
             for (auto& weakChain : borrow(enteredElementsChain).get() | std::views::reverse) {
                 RefPtr chain = weakChain;
@@ -3327,7 +3325,7 @@ void EventHandler::updateMouseEventTargetNode(const AtomString& eventType, Node*
 
                 if ((hasCapturingMouseEnterListener || chain->hasEventListeners(eventNames.pointerenterEvent) || chain->hasEventListeners(eventNames.mouseenterEvent))
                     && !isElementAnAncestorOfLastElementUnderMouse(chain.get())) {
-                    chain->dispatchMouseEvent(platformMouseEvent, eventNames.mouseenterEvent, 0, m_lastElementUnderMouse);
+                    chain->dispatchMouseEvent(platformMouseEvent, eventNames.mouseenterEvent, 0, m_lastElementUnderMouse, IsSyntheticClick::No, sendPointer);
                 }
             }
 
@@ -3519,7 +3517,31 @@ bool EventHandler::dispatchMouseEvent(const AtomString& eventType, Node* targetN
         if (RefPtr window = frame->window())
             window->updateLastUserClickEvent(platformMouseEvent.modifiers());
     }
-    updateMouseEventTargetNode(eventType, targetNode, platformMouseEvent, fireMouseOverOut);
+    auto dispatchPointerBoundaryEvents = DispatchPointerBoundaryEvents::Yes;
+    RefPtr<Node> mouseTarget = targetNode;
+#if ENABLE(POINTER_RAW_UPDATE)
+    RefPtr document = frame->document();
+    RefPtr rawTarget = m_capturingMouseEventsElement ? m_capturingMouseEventsElement : getElementOrAncestorElementForNode(targetNode);
+    if (RefPtr page = frame->page(); !m_dispatchingFakeMouseMove && page && rawTarget && document == &rawTarget->document()) {
+        auto& controller = page->pointerCaptureController();
+        if (RefPtr rawEvent = controller.rawUpdateForMouseEvent(*rawTarget, platformMouseEvent, eventType)) {
+            if (fireMouseOverOut == FireMouseOverOut::Yes)
+                controller.dispatchMousePointerBoundaryEvents(m_lastElementUnderMouse.get(), rawTarget.get(), platformMouseEvent);
+            if (rawTarget->isConnected() && &rawTarget->document() == document.get())
+                controller.dispatchEvent(*rawEvent, rawTarget.get());
+            // Capture and hit testing for the following pointermove reflect changes
+            // made by the raw listener. Mouse boundary events still follow below.
+            if (document != frame->document() || !frame->view())
+                return true;
+            mouseTarget = prepareMouseEvent(hoverTimerHitType, platformMouseEvent).targetNode();
+            RefPtr nextTarget = m_capturingMouseEventsElement ? m_capturingMouseEventsElement : getElementOrAncestorElementForNode(mouseTarget.get());
+            if (fireMouseOverOut == FireMouseOverOut::Yes)
+                controller.dispatchMousePointerBoundaryEvents(rawTarget.get(), nextTarget.get(), platformMouseEvent);
+            dispatchPointerBoundaryEvents = DispatchPointerBoundaryEvents::No;
+        }
+    }
+#endif
+    updateMouseEventTargetNode(eventType, mouseTarget.get(), platformMouseEvent, fireMouseOverOut, dispatchPointerBoundaryEvents);
 
     bool isMouseDownEvent = eventType == eventNames().mousedownEvent;
 
@@ -3537,6 +3559,7 @@ bool EventHandler::dispatchMouseEvent(const AtomString& eventType, Node* targetN
 
     if (elementUnderMouse) {
         auto shouldDispatchPointerEvent = didRetargetToMouseMoveTargetOverride ? Element::ShouldDispatchPointerEvent::No : Element::ShouldDispatchPointerEvent::Yes;
+        bool hadMouseCapture = eventType == eventNames().mouseupEvent && m_capturingMouseEventsElement;
         auto [eventIsDispatched, eventIsDefaultPrevented] = elementUnderMouse->dispatchMouseEvent(platformMouseEvent, eventType, clickCount, nullptr, IsSyntheticClick::No, shouldDispatchPointerEvent);
         m_mouseMoveTargetOverride = nullptr;
         m_capturesDragging = CapturesDragging::InabilityReason::Unknown;
@@ -3545,6 +3568,12 @@ bool EventHandler::dispatchMouseEvent(const AtomString& eventType, Node* targetN
                 m_capturesDragging = CapturesDragging::InabilityReason::MousePressIsCancelled;
             else if (eventType == eventNames().mousemoveEvent)
                 m_capturesDragging = CapturesDragging::InabilityReason::MouseMoveIsCancelled;
+        }
+        // A pointerup listener can change what lies under the pointer. Restore hover after
+        // implicit release even when the button sequence does not generate a click.
+        if (hadMouseCapture && !m_capturingMouseEventsElement && frame->document() && frame->view()) {
+            auto releasedMouseEvent = prepareMouseEvent(hoverTimerHitType, platformMouseEvent);
+            updateMouseEventTargetNode(eventNames().mousemoveEvent, protect(releasedMouseEvent.targetNode()).get(), platformMouseEvent, FireMouseOverOut::Yes);
         }
         if (eventIsDispatched == Element::EventIsDispatched::No)
             return false;
@@ -4319,6 +4348,9 @@ void EventHandler::fakeMouseMoveEventTimerFired()
 
     auto modifiers = PlatformKeyboardEvent::currentStateOfModifierKeys();
     PlatformMouseEvent fakeMouseMoveEvent(*m_lastKnownMousePosition, m_lastKnownMouseGlobalPosition, std::unexpected { MouseButtonState::None }, PlatformEvent::Type::MouseMoved, 0, modifiers, MonotonicTime::now(), 0, SyntheticClickType::NoTap, MouseEventInputSource::Default);
+#if ENABLE(POINTER_RAW_UPDATE)
+    SetForScope dispatchingFakeMouseMove { m_dispatchingFakeMouseMove, true };
+#endif
     auto result = mouseMoved(fakeMouseMoveEvent);
     if (auto remoteUserInputEventData = result.remoteUserInputEventData()) {
         if (RefPtr page = frame->page())
@@ -5292,7 +5324,9 @@ bool EventHandler::defaultKeyboardScrollEventHandler(KeyboardEvent& event, Scrol
 
 void EventHandler::defaultPageUpDownEventHandler(KeyboardEvent& event)
 {
-#if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+    // On Haiku these keys are editing commands only in editable text
+    // (EditingCommandsHaiku.h); elsewhere they scroll here, as on GTK.
+#if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN) || USE(SUMMIT)
     ASSERT(event.type() == eventNames().keydownEvent);
 
     if (event.ctrlKey() || event.metaKey() || event.altKey() || event.shiftKey())
@@ -5308,7 +5342,9 @@ void EventHandler::defaultPageUpDownEventHandler(KeyboardEvent& event)
 
 void EventHandler::defaultHomeEndEventHandler(KeyboardEvent& event)
 {
-#if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+    // On Haiku these keys are editing commands only in editable text
+    // (EditingCommandsHaiku.h); elsewhere they scroll here, as on GTK.
+#if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN) || USE(SUMMIT)
     ASSERT(event.type() == eventNames().keydownEvent);
 
     if (event.ctrlKey() || event.metaKey() || event.altKey() || event.shiftKey())
@@ -5814,8 +5850,13 @@ std::expected<bool, RemoteFrameGeometryTransformer> EventHandler::handleTouchEve
                     targetEventHandler->m_touchPressElementWasRemoved = false;
                 }
             }
+#if PLATFORM(WPE) && USE(SUMMIT)
+            // Without touch or pointer listeners, the touch still gets a
+            // target: its pointerdown and pointerup are dispatched below.
+#else
             if (!doc->hasTouchEventHandlers())
                 continue;
+#endif
             m_originatingTouchPointTargets.set(touchPointTargetKey, element);
             touchTarget = element;
         } else if (pointState == PlatformTouchPoint::TouchReleased || pointState == PlatformTouchPoint::TouchCancelled) {
@@ -5837,8 +5878,19 @@ std::expected<bool, RemoteFrameGeometryTransformer> EventHandler::handleTouchEve
         if (!touchTargetNode)
             continue;
         Ref document = touchTargetNode->document();
+#if PLATFORM(WPE) && USE(SUMMIT)
+        // A tap is an interaction for Event Timing (performance.interactionCount,
+        // INP) whether or not the page listens: as in Chrome and Safari, touches
+        // fire pointerdown, pointerup and pointercancel without listeners too.
+        // Moves need a listener (one makes hasTouchEventHandlers() true), so
+        // scrolling does not hit-test every touch move for nobody.
+        bool pointerEventsOnly = !document->hasTouchEventHandlers();
+        if (pointerEventsOnly && pointState != PlatformTouchPoint::TouchPressed && pointState != PlatformTouchPoint::TouchReleased && pointState != PlatformTouchPoint::TouchCancelled)
+            continue;
+#else
         if (!document->hasTouchEventHandlers())
             continue;
+#endif
         RefPtr targetFrame = document->frame();
         if (!targetFrame)
             continue;
@@ -5863,6 +5915,10 @@ std::expected<bool, RemoteFrameGeometryTransformer> EventHandler::handleTouchEve
         Ref page = *document->page();
         page->pointerCaptureController().dispatchEventForTouchAtIndex(
             *pointerTarget, event, index, !index, *document->windowProxy(), { 0, 0 });
+#endif
+#if PLATFORM(WPE) && USE(SUMMIT)
+        if (pointerEventsOnly)
+            continue;
 #endif
 
         // pagePoint should always be relative to the target elements containing frame.

@@ -158,6 +158,11 @@ inline void ComputedStyleBase::setHasDisplayAffectedByAnimations()
     SET_NESTED(m_nonInheritedData, miscData, hasDisplayAffectedByAnimations, true);
 }
 
+inline void ComputedStyleBase::setHasBackdropRootAnimation()
+{
+    SET_NESTED(m_nonInheritedData, miscData, hasBackdropRootAnimation, true);
+}
+
 inline void ComputedStyleBase::setTransformStyleForcedToFlat(bool b)
 {
     SET_NESTED(m_nonInheritedData, rareData, transformStyleForcedToFlat, static_cast<unsigned>(b));

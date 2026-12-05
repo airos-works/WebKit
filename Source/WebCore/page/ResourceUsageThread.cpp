@@ -109,6 +109,12 @@ void ResourceUsageThread::recomputeCollectionMode()
     for (auto& pair : m_observers.values())
         mode = static_cast<ResourceUsageCollectionMode>(mode | pair.first);
 
+#if OS(HAIKU)
+    // A memory observer may keep the sampler alive between CPU recordings.
+    // Do not average that unrecorded interval into the first new CPU sample.
+    if ((mode & CPU) && !(m_collectionMode & CPU))
+        m_resetCPUSample.store(true);
+#endif
     m_collectionMode = mode;
 }
 

@@ -33,6 +33,12 @@
 #include "StructureCreateInlines.h"
 #include "JSWebAssemblyException.h"
 #include "WasmTag.h"
+#if USE(SUMMIT)
+#include "JSString.h"
+#include <cstdio>
+#include <cstdlib>
+#include <wtf/text/StringBuilder.h>
+#endif
 
 namespace JSC {
 
@@ -89,6 +95,37 @@ void Exception::finishCreation(VM& vm, StackCaptureAction action)
         vm.interpreter.getStackTrace(this, stackTrace, 0, Options::exceptionStackTraceLimit());
     m_stack = WTF::move(stackTrace);
     vm.heap.reportExtraMemoryAllocated(this, m_stack.sizeInBytes());
+#if USE(SUMMIT)
+    // SUMMIT_JS_THROW_TRACE=N: every Nth exception thrown in this process,
+    // with its value and where it was thrown (pages that throw thousands).
+    // An exception a catch clause takes captures no stack of its own: the
+    // Error's stack (where it was made) is printed then.
+    static const unsigned traceEvery = [] {
+        const char* value = getenv("SUMMIT_JS_THROW_TRACE");
+        return value ? static_cast<unsigned>(strtoul(value, nullptr, 10)) : 0u;
+    }();
+    if (traceEvery) [[unlikely]] {
+        static unsigned thrown;
+        if (!(++thrown % traceEvery)) {
+            String name = "value"_s;
+            String value;
+            const Vector<StackFrame>* stack = &m_stack;
+            if (auto* error = dynamicDowncast<ErrorInstance>(m_value.get())) {
+                name = error->sanitizedNameString(error->realm());
+                value = error->sanitizedMessageString(error->realm());
+                if (stack->isEmpty() && error->stackTrace())
+                    stack = error->stackTrace();
+            } else if (m_value.get().isString())
+                value = asString(m_value.get())->tryGetValue();
+            fprintf(stderr, "Summit throw: %u thrown, %s: %s\n", thrown, makeUTF8CString(name).legacyCStringPointer(), makeUTF8CString(value.left(120)).legacyCStringPointer());
+            for (size_t i = 0; i < stack->size() && i < 24; ++i) {
+                StringBuilder frame;
+                stack->at(i).appendTo(vm, frame);
+                fprintf(stderr, "Summit throw:   %s\n", makeUTF8CString(frame.toString().left(200)).legacyCStringPointer());
+            }
+        }
+    }
+#endif
 }
 
 const Vector<StackFrame>& Exception::stackForReporting(VM& vm)

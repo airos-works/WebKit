@@ -2124,8 +2124,10 @@ void FastStringifier<CharType, bufferMode>::append(JSValue value)
                 // It's possible the UTF-16 string is actually Latin-1. We try to avoid that but bailing out here is _way_ more expensive if it does sometimes happen.
                 bool success = WTF::appendEscapedJSONStringContent(output, string.data.span16());
                 if (!success) [[unlikely]] {
+                    // Summit (#287): the dynamic Latin-1 pass reports a late 16-bit string too, so
+                    // the caller can retry with the UTF-16 fast stringifier instead of the generic one.
                     if constexpr (bufferMode == BufferMode::DynamicBuffer)
-                        recordFailure(FailureReason::Unknown, "16-bit string, "_s);
+                        recordFailure(FailureReason::Found16BitLate, "16-bit string, "_s);
                     else
                         recordFailure(m_length < (m_capacity / 2) ? FailureReason::Found16BitEarly : FailureReason::Found16BitLate, "16-bit string, "_s);
                     return;
@@ -2354,6 +2356,14 @@ static NEVER_INLINE String stringify(JSGlobalObject& globalObject, JSValue value
         } else if (failureReason == FailureReason::BufferFull && !triedLatin1DynamicBuffer) {
             failureReason = std::nullopt;
             if (String result = FastStringifier<Latin1Character, BufferMode::DynamicBuffer>::stringify(globalObject, value, replacer, space, failureReason); !result.isNull())
+                return result;
+        }
+        // Summit (#287): a 16-bit string found late in a Latin-1 pass used to send the whole
+        // operation to the generic Stringifier, which costs several fast passes. The output so
+        // far is mostly written, so the UTF-16 retry goes straight to the growable buffer.
+        if (failureReason == FailureReason::Found16BitLate) {
+            failureReason = std::nullopt;
+            if (String result = FastStringifier<char16_t, BufferMode::DynamicBuffer>::stringify(globalObject, value, replacer, space, failureReason); !result.isNull())
                 return result;
         }
     }

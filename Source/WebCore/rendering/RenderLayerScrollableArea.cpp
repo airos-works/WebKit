@@ -266,9 +266,20 @@ void RenderLayerScrollableArea::setScrollPosition(const ScrollPosition& position
     scrollToOffset(scrollOffsetFromPosition(position), options);
 }
 
+static ScrollOffset offsetForScrollableAxes(ScrollOffset offset, const ScrollOffset& origin, const Style::ComputedStyle& style)
+{
+    // A clipped axis stays at scroll position zero, which can have a nonzero offset in RTL.
+    if (style.overflowX() == Overflow::Clip)
+        offset.setX(origin.x());
+    if (style.overflowY() == Overflow::Clip)
+        offset.setY(origin.y());
+    return offset;
+}
+
 ScrollOffset RenderLayerScrollableArea::clampScrollOffset(const ScrollOffset& scrollOffset) const
 {
-    return scrollOffset.constrainedBetween(minimumScrollOffset(), maximumScrollOffset());
+    auto offset = scrollOffset.constrainedBetween(minimumScrollOffset(), maximumScrollOffset());
+    return offsetForScrollableAxes(offset, scrollOrigin(), m_layer.renderer().style());
 }
 
 bool RenderLayerScrollableArea::requestScrollToPosition(const ScrollPosition& position, const ScrollPositionChangeOptions& options)
@@ -315,6 +326,7 @@ ScrollOffset RenderLayerScrollableArea::scrollToOffset(const ScrollOffset& scrol
 {
     ScrollOffset clampedScrollOffset = options.clamping == ScrollClamping::Clamped ? clampScrollOffset(scrollOffset) : scrollOffset;
     ScrollOffset snappedOffset = ceiledIntPoint(scrollAnimator().scrollOffsetAdjustedForSnapping(clampedScrollOffset, options.snapPointSelectionMethod));
+    snappedOffset = offsetForScrollableAxes(snappedOffset, scrollOrigin(), m_layer.renderer().style());
     auto snappedPosition = scrollPositionFromOffset(snappedOffset);
 
     // The scrolling tree applies originalScrollDelta without snapping, so send the snapped position instead.
@@ -364,7 +376,8 @@ void RenderLayerScrollableArea::scrollTo(const ScrollPosition& position)
             computeScrollDimensions();
     }
 
-    if (m_scrollPosition == newPosition && scrollAnimationStatus() == ScrollAnimationStatus::NotAnimating) {
+    bool positionChanged = m_scrollPosition != newPosition;
+    if (!positionChanged && scrollAnimationStatus() == ScrollAnimationStatus::NotAnimating) {
         // FIXME: Nothing guarantees we get a scrollTo() with an unchanged position at the end of a user gesture.
         // The ScrollingCoordinator probably needs to message the main thread when a gesture ends.
         if (requiresScrollPositionReconciliation()) {
@@ -449,8 +462,8 @@ void RenderLayerScrollableArea::scrollTo(const ScrollPosition& position)
         }
     }
 
-    // Schedule the scroll and scroll-related DOM events.
-    if (RefPtr element = renderer.element()) {
+    // An animation sample can round to the current position, including at a scroll limit.
+    if (RefPtr element = renderer.element(); positionChanged && element) {
         setIsAwaitingScrollend(true);
         protect(element->document())->addPendingScrollEventTarget(*element, ScrollEventType::Scroll);
     }
@@ -553,7 +566,7 @@ bool RenderLayerScrollableArea::canUseCompositedScrolling() const
 
 void RenderLayerScrollableArea::setScrollOffset(const ScrollOffset& offset)
 {
-    scrollTo(scrollPositionFromOffset(offset));
+    scrollTo(scrollPositionFromOffset(offsetForScrollableAxes(offset, scrollOrigin(), m_layer.renderer().style())));
 }
 
 std::optional<ScrollingNodeID> RenderLayerScrollableArea::scrollingNodeID() const
@@ -1359,7 +1372,7 @@ std::optional<ScrollbarUpdateScope> RenderLayerScrollableArea::updateScrollInfoA
         // Layout may cause us to be at an invalid scroll position. In this case we need
         // to pull our scroll offsets back to the max (or push them up to the min).
         auto scrollOffset = this->scrollOffset();
-        if (scrollOffset != minimumScrollOffset()) {
+        if (scrollOffset != minimumScrollOffset() || !scrollPosition().isZero()) {
             auto clampedScrollOffset = clampScrollOffset(scrollOffset);
             if (clampedScrollOffset != scrollOffset)
                 scrollToOffset(clampedScrollOffset);

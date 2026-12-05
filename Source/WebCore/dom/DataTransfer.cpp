@@ -217,7 +217,7 @@ String DataTransfer::getDataForItem(Document& document, const String& type) cons
             });
         }
 
-        if (lowercaseType == textHTMLContentTypeAtom() && DeprecatedGlobalSettings::customPasteboardDataEnabled()) {
+        if (lowercaseType == textHTMLContentTypeAtom() && usesCustomPasteboardData()) {
             // If the pasteboard contains files and the page requests 'text/html', we only read from rich text types to prevent file
             // paths from leaking (e.g. from plain text data on the pasteboard) since we sanitize cross-origin markup. However, if
             // custom pasteboard data is disabled, then we can't ensure that the markup we deliver is sanitized, so we fall back to
@@ -231,9 +231,20 @@ String DataTransfer::getDataForItem(Document& document, const String& type) cons
     return readStringFromPasteboard(document, lowercaseType, WebContentReadingPolicy::AnyType);
 }
 
+bool DataTransfer::usesCustomPasteboardData() const
+{
+#if USE(SUMMIT)
+    // Native drags preserve origin-tagged custom data independently of the
+    // system clipboard, whose custom-data API is not yet implemented.
+    if (forDrag())
+        return true;
+#endif
+    return DeprecatedGlobalSettings::customPasteboardDataEnabled();
+}
+
 String DataTransfer::readStringFromPasteboard(Document& document, const String& lowercaseType, WebContentReadingPolicy policy) const
 {
-    if (!DeprecatedGlobalSettings::customPasteboardDataEnabled())
+    if (!usesCustomPasteboardData())
         return m_pasteboard->readString(lowercaseType);
 
     // StaticPasteboard is only used to stage data written by websites before being committed to the system pasteboard.
@@ -247,6 +258,12 @@ String DataTransfer::readStringFromPasteboard(Document& document, const String& 
         return { };
 
     if (!is<StaticPasteboard>(*m_pasteboard) && lowercaseType == textHTMLContentTypeAtom()) {
+#if USE(SUMMIT)
+        // Haiku's pasteboard does not implement WebContentMarkupReader.
+        // Apply the same sanitizer to HTML arriving through a native drag.
+        if (forDrag())
+            return sanitizeMarkup(m_pasteboard->readString(lowercaseType), &document);
+#endif
         if (!document.frame())
             return { };
         WebContentMarkupReader reader { protect(document.frame()).releaseNonNull() };
@@ -283,14 +300,14 @@ String DataTransfer::getData(Document& document, const String& type) const
 
 bool DataTransfer::shouldSuppressGetAndSetDataToAvoidExposingFilePaths() const
 {
-    if (!forFileDrag() && !DeprecatedGlobalSettings::customPasteboardDataEnabled())
+    if (!forFileDrag() && !usesCustomPasteboardData())
         return false;
     return m_pasteboard->fileContentState() == Pasteboard::FileContentState::MayContainFilePaths;
 }
 
 bool DataTransfer::allowsFileAccess() const
 {
-#if PLATFORM(COCOA)
+#if PLATFORM(COCOA) || USE(SUMMIT)
     return !forDrag() || forFileDrag();
 #elif PLATFORM(GTK) || PLATFORM(WPE)
     // File drag access is disabled until https://webkit.org/b/271957 is resolved for GTK/WPE ports.
@@ -321,7 +338,7 @@ void DataTransfer::setDataFromItemList(Document& document, const String& type, c
     ASSERT(canWriteData());
 
     auto& pasteboard = downcast<StaticPasteboard>(*m_pasteboard);
-    if (!DeprecatedGlobalSettings::customPasteboardDataEnabled()) {
+    if (!usesCustomPasteboardData()) {
         pasteboard.writeString(type, data);
         return;
     }
@@ -391,7 +408,7 @@ Vector<String> DataTransfer::types(Document& document, AddFilesType addFilesType
         return { };
     
     bool hideFilesType = !canWriteData() && !allowsFileAccess();
-    if (!DeprecatedGlobalSettings::customPasteboardDataEnabled()) {
+    if (!usesCustomPasteboardData()) {
         auto types = m_pasteboard->typesForLegacyUnsafeBindings();
         ASSERT(!types.contains("Files"_s));
         if (!hideFilesType && m_pasteboard->fileContentState() != Pasteboard::FileContentState::NoFileOrImageData && addFilesType == AddFilesType::Yes)
@@ -420,7 +437,7 @@ Vector<String> DataTransfer::types(Document& document, AddFilesType addFilesType
 
         if (safeTypes.contains("text/uri-list"_s))
             types.append("text/uri-list"_s);
-        if (safeTypes.contains(textHTMLContentTypeAtom()) && DeprecatedGlobalSettings::customPasteboardDataEnabled())
+        if (safeTypes.contains(textHTMLContentTypeAtom()) && usesCustomPasteboardData())
             types.append(textHTMLContentTypeAtom());
         return types;
     }
@@ -526,7 +543,7 @@ void DataTransfer::commitToPasteboard(Pasteboard& nativePasteboard)
     }
 
     auto customData = staticPasteboard.takeCustomData();
-    if (DeprecatedGlobalSettings::customPasteboardDataEnabled()) {
+    if (usesCustomPasteboardData()) {
         customData.setOrigin(m_originIdentifier);
         nativePasteboard.writeCustomData({ customData });
         return;

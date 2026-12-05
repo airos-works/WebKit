@@ -26,6 +26,11 @@
 #include "config.h"
 #include "WebInspectorBackendClient.h"
 
+#if PLATFORM(HAIKU)
+#include <cstdlib>
+#include <cstring>
+#endif
+
 #include "DrawingArea.h"
 #include "EmulationManager.h"
 #include "MessageSenderInlines.h"
@@ -162,11 +167,33 @@ void WebInspectorBackendClient::didResizeMainFrame(LocalFrame*)
         inspector->updateDockingAvailability();
 }
 
+#if PLATFORM(HAIKU)
+// The page is painted without a layer tree (NonCompositedFrameRenderer):
+// compositing is off, or SUMMIT_COORDINATED_COMPOSITING=0 turned it off, as
+// DrawingAreaCoordinatedGraphics decides. The highlight's page overlay is
+// then never drawn; WebPage::drawRect draws the highlight instead.
+static bool paintsWithoutCompositingHaiku(WebPage& page)
+{
+    static const bool compositingOff = [] {
+        const char* value = getenv("SUMMIT_COORDINATED_COMPOSITING");
+        return value && !strcmp(value, "0");
+    }();
+    return compositingOff || !page.corePage()->settings().acceleratedCompositingEnabled();
+}
+#endif
+
 void WebInspectorBackendClient::highlight()
 {
     RefPtr page = m_page.get();
     if (!page)
         return;
+
+#if PLATFORM(HAIKU)
+    if (paintsWithoutCompositingHaiku(*page)) {
+        page->drawingArea()->setNeedsDisplay();
+        return;
+    }
+#endif
 
     if (!page->corePage()->settings().acceleratedCompositingEnabled()) {
 #if PLATFORM(GTK) || PLATFORM(WIN) || PLATFORM(PLAYSTATION) || PLATFORM(WPE)
@@ -200,6 +227,13 @@ void WebInspectorBackendClient::hideHighlight()
     RefPtr page = m_page.get();
     if (!page)
         return;
+
+#if PLATFORM(HAIKU)
+    if (paintsWithoutCompositingHaiku(*page)) {
+        page->drawingArea()->setNeedsDisplay();
+        return;
+    }
+#endif
 
 #if PLATFORM(GTK) || PLATFORM(WIN) || PLATFORM(PLAYSTATION) || PLATFORM(WPE)
     if (!page->corePage()->settings().acceleratedCompositingEnabled()) {

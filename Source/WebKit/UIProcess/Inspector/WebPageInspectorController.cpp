@@ -111,6 +111,30 @@ void WebPageInspectorController::init()
     addTarget(PageInspectorTargetProxy::create(protect(m_inspectedPage), pageTargetId, Inspector::InspectorTargetType::Page));
 }
 
+#if PLATFORM(HAIKU)
+void WebPageInspectorController::mainFrameProcessExitedHaiku()
+{
+    Vector<String> pageTargets;
+    for (auto& [identifier, target] : m_targets) {
+        if (target->type() == Inspector::InspectorTargetType::Page)
+            pageTargets.append(identifier);
+    }
+    for (auto& identifier : pageTargets)
+        removeTarget(identifier);
+}
+
+void WebPageInspectorController::mainFrameProcessRelaunchedHaiku()
+{
+    // The first web page is the one init() made a target for.
+    if (!std::exchange(m_launchedHaiku, true))
+        return;
+    // A target made for a process that ended while it launched is replaced.
+    mainFrameProcessExitedHaiku();
+    String pageTargetId = PageInspectorTarget::toTargetID(m_inspectedPage->webPageIDInMainFrameProcess());
+    addTarget(PageInspectorTargetProxy::create(protect(m_inspectedPage), pageTargetId, Inspector::InspectorTargetType::Page));
+}
+#endif
+
 void WebPageInspectorController::pageClosed()
 {
     m_debuggerPauseCoordinator = nullptr;

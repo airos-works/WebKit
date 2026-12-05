@@ -260,6 +260,13 @@ void ResourceLoader::start()
         return;
     }
 
+#if PLATFORM(HAIKU) && ENABLE(PDFJS)
+    if (m_request.url().protocolIs("webkit-pdfjs-viewer"_s)) {
+        loadPDFJSResourceHaiku();
+        return;
+    }
+#endif
+
 #if USE(SOUP)
     if (m_request.url().protocolIs("resource"_s) || isPDFJSResourceLoad()) {
         loadGResource();
@@ -430,7 +437,7 @@ void ResourceLoader::willSendRequestInternal(ResourceRequest&& request, const Re
     RefPtr page = frameLoader ? frameLoader->frame().page() : nullptr;
     RefPtr documentLoader = m_documentLoader;
     if (!redirectResponse.isNull() && frameLoader && page && userContentProvider && documentLoader) {
-        auto results = userContentProvider->processContentRuleListsForLoad(*page, request.url(), m_resourceType, *documentLoader, redirectResponse.url());
+        auto results = userContentProvider->processContentRuleListsForLoad(*page, request.url(), m_resourceType, *documentLoader, redirectResponse.url(), request.httpMethod());
         bool shouldBlock = results.shouldBlock();
         Vector<String> blockingIdentifiers;
         if (shouldBlock) {
@@ -921,7 +928,18 @@ bool ResourceLoader::canAuthenticateAgainstProtectionSpace(const ProtectionSpace
 }
 
 #endif
-    
+
+#if PLATFORM(HAIKU) && !USE(CURL)
+
+bool ResourceLoader::didReceiveInvalidCertificate(ResourceHandle* handle,
+    const BCertificate& certificate, const char* message)
+{
+    CertificateInfo info(certificate);
+    return frameLoader()->notifier().didReceiveInvalidCertificate(this, info, message);
+}
+
+#endif
+
 #if PLATFORM(IOS_FAMILY)
 
 RetainPtr<CFDictionaryRef> ResourceLoader::connectionProperties(ResourceHandle*)

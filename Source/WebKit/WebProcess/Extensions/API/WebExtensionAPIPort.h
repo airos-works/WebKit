@@ -31,14 +31,11 @@
 #include "Protected.h"
 #include "WebExtensionAPIEvent.h"
 #include "WebExtensionAPIObject.h"
+#include "WebExtensionMessage.h"
 #include "WebExtensionMessageSenderParameters.h"
 #include "WebExtensionPortChannelIdentifier.h"
 #include "WebPageProxyIdentifier.h"
 #include <wtf/WeakPtr.h>
-
-OBJC_CLASS NSDictionary;
-OBJC_CLASS NSObject;
-OBJC_CLASS NSString;
 
 namespace WebKit {
 
@@ -46,7 +43,6 @@ class WebExtensionAPIPort : public WebExtensionAPIObject, public JSWebExtensionW
     WEB_EXTENSION_DECLARE_JS_WRAPPER_CLASS(WebExtensionAPIPort, port, port);
 
 public:
-#if PLATFORM(COCOA)
     using PortSet = HashSet<Ref<WebExtensionAPIPort>>;
 
     static PortSet get(WebExtensionPortChannelIdentifier);
@@ -56,23 +52,26 @@ public:
     std::optional<WebPageProxyIdentifier> owningPageProxyIdentifier() const { return m_owningPageProxyIdentifier; }
     const std::optional<WebExtensionMessageSenderParameters>& senderParameters() const LIFETIME_BOUND { return m_senderParameters; }
 
-    void postMessage(WebFrame&, const WebExtensionMessage&, NSString **outExceptionString);
+    void postMessage(WebFrame&, const WebExtensionMessage&, String& outExceptionString);
     void disconnect();
+#if USE(SUMMIT_EXTENSIONS)
+    // The UI process's reason, if any, becomes the port's error (runtime.lastError).
+    void fireDisconnectEventIfNeeded(const std::optional<String>& errorMessage = std::nullopt);
+#else
     void fireDisconnectEventIfNeeded();
+#endif
 
     // Both ends of a port use the format its opener chose. Native ports always carry JSON.
     bool usesStructuredCloneMessageSerialization() const { return m_usesStructuredCloneMessageSerialization && targetContentWorldType() != WebExtensionContentWorldType::Native; }
 
     bool isDisconnected() const { return m_disconnected; }
-#endif
     bool isQuarantined() const { return !m_channelIdentifier; }
     void setUsesStructuredCloneMessageSerialization(bool usesStructuredClone) { m_usesStructuredCloneMessageSerialization = usesStructuredClone; }
 
-#if PLATFORM(COCOA)
-    NSString *name();
+    String name();
     JSValueRef sender(JSContextRef);
 
-    JSValue *error();
+    JSValueRef error(JSContextRef);
     void setError(JSContextRef, JSValueRef);
 
     WebExtensionAPIEvent& onMessage() LIFETIME_BOUND;
@@ -86,7 +85,6 @@ public:
 
         remove();
     }
-#endif
 
 private:
     friend class WebExtensionContextProxy;
@@ -146,9 +144,7 @@ private:
     void add();
     void remove();
 
-#if PLATFORM(COCOA)
     void fireMessageEventIfNeeded(const WebExtensionMessage&, bool userGesture);
-#endif
 
     WebExtensionContentWorldType m_targetContentWorldType;
     Markable<WebPageProxyIdentifier> m_owningPageProxyIdentifier;
@@ -157,6 +153,7 @@ private:
 
     String m_name;
     Protected<JSValueRef> m_error;
+    std::optional<String> m_errorMessage;
     std::optional<WebExtensionMessageSenderParameters> m_senderParameters;
     bool m_usesStructuredCloneMessageSerialization { false };
 

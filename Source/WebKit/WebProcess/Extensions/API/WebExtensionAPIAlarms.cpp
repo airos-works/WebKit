@@ -37,6 +37,9 @@
 #include "WebExtensionConstants.h"
 #include "WebExtensionContextMessages.h"
 #include "WebExtensionContextProxy.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include "WebExtensionPackageFamily.h"
+#endif
 #include "WebExtensionUtilities.h"
 #include "WebProcess.h"
 #include <wtf/DateMath.h>
@@ -110,11 +113,15 @@ void WebExtensionAPIAlarms::createAlarm(const String& name, RefPtr<JSON::Value> 
             initialInterval = repeatInterval;
     }
 
+#if !USE(SUMMIT_EXTENSIONS)
+    // Summit: the UI process applies Chrome's minimum, as it knows whether
+    // the package is unpacked (WebExtensionContext::alarmsCreate).
     if (!extensionContext().inTestingMode()) {
         // Enforce a minimum interval outside of testing.
         initialInterval = std::max(initialInterval, webExtensionMinimumAlarmInterval);
         repeatInterval = repeatInterval ? std::max(repeatInterval, webExtensionMinimumAlarmInterval) : 0_s;
     }
+#endif
 
     String alarmName = !name.isEmpty() ? name : infoName;
 

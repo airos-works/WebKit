@@ -1,0 +1,26 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// chrome.userScripts (Tampermonkey, Violentmonkey):
+// https://developer.chrome.com/docs/extensions/reference/api/userScripts
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIUserScripts {
+
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumExecutionWorld] readonly attribute any ExecutionWorld;
+
+    [RaisesStringException, ImplementedAs=registerScripts] void register([JSONValue=Array] any scripts, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, ImplementedAs=updateScripts] void update([JSONValue=Array] any scripts, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, ImplementedAs=unregisterScripts] void unregister([Optional, JSONValue] any filter, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getScripts([Optional, JSONValue] any filter, [Optional, CallbackHandler] function callback);
+
+    [RaisesStringException] void configureWorld([JSONValue] any properties, [Optional, CallbackHandler] function callback);
+    void resetWorldConfiguration([Optional] DOMString worldId, [Optional, CallbackHandler] function callback);
+    void getWorldConfigurations([Optional, CallbackHandler] function callback);
+
+    [RaisesStringException] void execute([JSONValue] any injection, [Optional, CallbackHandler] function callback);
+
+};

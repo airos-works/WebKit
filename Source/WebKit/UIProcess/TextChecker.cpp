@@ -28,7 +28,7 @@
 #include "config.h"
 #include "TextChecker.h"
 
-#if !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WPE)
+#if !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WPE) && !PLATFORM(HAIKU)
 #include "TextCheckerState.h"
 #include <WebCore/NotImplemented.h>
 

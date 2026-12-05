@@ -26,7 +26,7 @@
 #include "config.h"
 #include "WebPageProxy.h"
 
-#if ENABLE(VIDEO) && USE(GSTREAMER) && ENABLE(SPEECH_SYNTHESIS)
+#if ENABLE(VIDEO) && (USE(GSTREAMER) || PLATFORM(HAIKU)) && ENABLE(SPEECH_SYNTHESIS)
 
 #include "MessageSenderInlines.h"
 #include "WebPageMessages.h"
@@ -79,4 +79,4 @@ void WebPageProxy::Internals::voicesDidChange()
 
 } // namespace WebKit
 
-#endif // ENABLE(VIDEO) && USE(GSTREAMER) && ENABLE(SPEECH_SYNTHESIS)
+#endif // ENABLE(VIDEO) && (USE(GSTREAMER) || PLATFORM(HAIKU)) && ENABLE(SPEECH_SYNTHESIS)

@@ -39,6 +39,10 @@ public:
     bool elementMatches(Element&) const final;
     bool isRootedAtTreeScope() const final { return true; }
 
+    // Summit (#290): true when no label in the tree scope can label the owner, so the list is
+    // empty without walking the whole tree scope.
+    bool isDefinitelyEmpty() const;
+
 private:
     explicit LabelsNodeList(HTMLElement&);
 };

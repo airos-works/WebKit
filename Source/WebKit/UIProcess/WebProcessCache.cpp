@@ -36,10 +36,22 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
 
+#if PLATFORM(HAIKU)
+#include "AuxiliaryProcessMessages.h"
+#include "MemoryPressureMonitorHaiku.h"
+#include <cstdlib>
+#include <cstring>
+#endif
+
 #define WEBPROCESSCACHE_RELEASE_LOG(fmt, ...) RELEASE_LOG(ProcessSwapping, "%p - [PID=%d] WebProcessCache::" fmt, this, ##__VA_ARGS__)
 #define WEBPROCESSCACHE_RELEASE_LOG_ERROR(fmt, ...) RELEASE_LOG_ERROR(ProcessSwapping, "%p - [PID=%d] WebProcessCache::" fmt, this, ##__VA_ARGS__)
 
 namespace WebKit {
+
+#if OS(HAIKU)
+// A web process left for its size (WebProcessPool.cpp, #168).
+bool isBloatedProcessHaiku(const WebProcessProxy&);
+#endif
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(WebProcessCache);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(WebProcessCache::CachedProcess);
@@ -47,6 +59,12 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(WebProcessCache::CachedProcess);
 #if PLATFORM(COCOA)
 Seconds WebProcessCache::cachedProcessLifetime { 30_min };
 Seconds WebProcessCache::clearingDelayAfterApplicationResignsActive { 5_min };
+#elif PLATFORM(HAIKU)
+// Haiku can neither suspend a cached process nor compress what it holds, so
+// it is kept two minutes, not five: most sites come back within seconds, and
+// the 150-400 MiB a process keeps went to no one the other three minutes.
+Seconds WebProcessCache::cachedProcessLifetime { 2_min };
+Seconds WebProcessCache::clearingDelayAfterApplicationResignsActive = cachedProcessLifetime;
 #else
 Seconds WebProcessCache::cachedProcessLifetime { 5_min };
 Seconds WebProcessCache::clearingDelayAfterApplicationResignsActive = cachedProcessLifetime;
@@ -54,6 +72,32 @@ Seconds WebProcessCache::clearingDelayAfterApplicationResignsActive = cachedProc
 
 int WebProcessCache::capacityOverride { -1 };
 static Seconds cachedProcessSuspensionDelay { 30_s };
+
+#if PLATFORM(HAIKU)
+// Other platforms suspend a cached process after cachedProcessSuspensionDelay,
+// and it gives back memory as it suspends. Haiku cannot suspend one, so after
+// the same delay (a site is often taken back within seconds) the process
+// drops its caches as under critical memory pressure. After 15 sites on the
+// laptop the cached processes held 515 MiB less (2751 -> 2236 MiB in all web
+// processes), and a new tab to a released python.org still showed its page
+// in 50-54 ms, against 155 ms in a new process. SUMMIT_WEBPROCESS_CACHE_RELEASE=0
+// turns it off.
+static void releaseMemoryOfCachedProcessLaterHaiku(WebProcessProxy& process)
+{
+    static const bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_WEBPROCESS_CACHE_RELEASE");
+        return !value || std::strcmp(value, "0");
+    }();
+    if (!enabled)
+        return;
+    RunLoop::mainSingleton().dispatchAfter(cachedProcessSuspensionDelay, [weakProcess = WeakPtr { process }] {
+        RefPtr process = weakProcess.get();
+        if (!process || !process->isInProcessCache())
+            return;
+        process->send(Messages::AuxiliaryProcess::DidReceiveMemoryPressureEvent(true), 0);
+    });
+}
+#endif
 
 void WebProcessCache::setCachedProcessSuspensionDelayForTesting(Seconds delay)
 {
@@ -92,6 +136,16 @@ void WebProcessCache::deref() const
 
 bool WebProcessCache::canCacheProcess(WebProcessProxy& process) const
 {
+#if OS(HAIKU)
+    if (MemoryPressureMonitor::isMemoryTight()) {
+        WEBPROCESSCACHE_RELEASE_LOG("canCacheProcess: Not caching process because memory is tight", process.processID());
+        return false;
+    }
+    if (isBloatedProcessHaiku(process)) {
+        WEBPROCESSCACHE_RELEASE_LOG("canCacheProcess: Not caching process because it was left for its size", process.processID());
+        return false;
+    }
+#endif
     if (!process.isEligibleForWebProcessCache()) {
         WEBPROCESSCACHE_RELEASE_LOG("canCacheProcess: Not caching process because WebProcessProxy does not allow it", process.processID());
         return false;
@@ -175,6 +229,8 @@ bool WebProcessCache::addProcess(Ref<CachedProcess>&& cachedProcess)
 
 #if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
         cachedProcess->startSuspensionTimer();
+#elif PLATFORM(HAIKU)
+    releaseMemoryOfCachedProcessLaterHaiku(process);
 #endif
 
     if (auto& origin = process->coopCacheOrigin()) {
@@ -421,6 +477,25 @@ void WebProcessCache::updateCapacity(WebProcessPool& processPool)
         m_capacity = capacityOverride;
     } else {
         unsigned maxProcesses = 32;
+#if PLATFORM(HAIKU)
+        // Haiku neither suspends cached processes nor has them give back
+        // memory, so each one keeps what its page left (about 160 MiB on
+        // average over 15 common sites, 400 MiB for GitHub) until it expires
+        // after five minutes. One per 2 GB of memory, at most 8: most of the
+        // gain is in the last few sites. SUMMIT_WEBPROCESS_CACHE=<n> (n > 1)
+        // allows n, and 0 turns the cache off (WebViewContextHaiku).
+        maxProcesses = 8;
+        unsigned megabytesPerProcess = 2048;
+        if (const char* value = std::getenv("SUMMIT_WEBPROCESS_CACHE")) {
+            int requested = std::atoi(value);
+            if (requested > 1) {
+                maxProcesses = std::min(requested, 32);
+                megabytesPerProcess = 256;
+            }
+        }
+#else
+        unsigned megabytesPerProcess = 256;
+#endif
 #if PLATFORM(IOS_FAMILY)
         if (!processPool.hasUsedSiteIsolation())
             maxProcesses = 10;
@@ -434,7 +509,7 @@ void WebProcessCache::updateCapacity(WebProcessPool& processPool)
             WEBPROCESSCACHE_RELEASE_LOG("updateCapacity: Cache is disabled because device does not have enough RAM", 0);
         } else {
             // Allow 4 processes in the cache per GB of RAM, up to maxProcesses.
-            m_capacity = std::min<unsigned>(memorySize / (256 * MB), maxProcesses);
+            m_capacity = std::min<unsigned>(memorySize / (megabytesPerProcess * MB), maxProcesses);
             WEBPROCESSCACHE_RELEASE_LOG("updateCapacity: Cache has a capacity of %u processes", 0, capacity());
         }
     }

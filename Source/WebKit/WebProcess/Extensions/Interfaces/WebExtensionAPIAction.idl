@@ -66,27 +66,38 @@ dictionary WebExtensionActionOpenPopupOptions {
 [
     Conditional=WK_WEB_EXTENSIONS,
     MainWorldOnly,
+    UseCPPAPI,
     ReturnsPromiseWhenCallbackIsOmitted,
 ] interface WebExtensionAPIAction {
 
-    [RaisesStringException] void getTitle([Optional, NSDictionary=NullAllowed] any details, [Optional, CallbackHandler] function callback);
-    [RaisesStringException] void setTitle([NSDictionary=NullAllowed] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getTitle([Optional, JSONValue=NullAllowed] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void setTitle([JSONValue=NullAllowed] any details, [Optional, CallbackHandler] function callback);
 
-    [RaisesException] void getBadgeText([Optional, NSDictionary=NullAllowed] any details, [Optional, CallbackHandler] function callback);
-    [RaisesException] void setBadgeText([NSDictionary=NullAllowed] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, Dynamic] void getBadgeText([Optional, JSONValue=NullAllowed] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, Dynamic] void setBadgeText([JSONValue=NullAllowed] any details, [Optional, CallbackHandler] function callback);
 
-    [RaisesException] void getBadgeBackgroundColor([Optional, NSDictionary=NullAllowed] any details, [Optional, CallbackHandler] function callback);
-    [RaisesException] void setBadgeBackgroundColor([NSDictionary=NullAllowed] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, Dynamic] void getBadgeBackgroundColor([Optional, JSONValue=NullAllowed] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, Dynamic] void setBadgeBackgroundColor([JSONValue=NullAllowed] any details, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException, Dynamic] void getBadgeTextColor([Optional, JSONValue=NullAllowed] any details, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException, Dynamic] void setBadgeTextColor([JSONValue=NullAllowed] any details, [Optional, CallbackHandler] function callback);
+    // Chrome's { isOnToolbar }: whether the button is pinned to the toolbar.
+    [Platform=SUMMIT, Dynamic] void getUserSettings([Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, Dynamic] readonly attribute WebExtensionAPIEvent onUserSettingsChanged;
+    // pageAction's own (Chrome MV2 and Firefox; isShown Firefox's).
+    [Platform=SUMMIT, Dynamic, RaisesStringException, NeedsScriptContext] void show([ValuesAllowed] any tabId, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, Dynamic, RaisesStringException, NeedsScriptContext] void hide([ValuesAllowed] any tabId, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, Dynamic, RaisesStringException] void isShown([JSONValue=NullAllowed] any details, [Optional, CallbackHandler] function callback);
 
-    [RaisesException] void enable([Optional, NSObject=NullAllowed] any details, [Optional, CallbackHandler] function callback);
-    [RaisesException] void disable([Optional, NSObject=NullAllowed] any details, [Optional, CallbackHandler] function callback);
-    [RaisesException] void isEnabled([Optional, NSObject=NullAllowed] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsScriptContext, Dynamic] void enable([Optional, ValuesAllowed] any tabId, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsScriptContext, Dynamic] void disable([Optional, ValuesAllowed] any tabId, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, Dynamic] void isEnabled([Optional, JSONValue=NullAllowed] any details, [Optional, CallbackHandler] function callback);
 
-    [RaisesException, NeedsFrame] void setIcon([NSDictionary=NullAllowed] any details, [Optional, CallbackHandler] function callback);
 
-    [RaisesException] void setPopup([NSDictionary=NullAllowed] any details, [Optional, CallbackHandler] function callback);
-    [RaisesException] void getPopup([Optional, NSDictionary=NullAllowed] any details, [Optional, CallbackHandler] function callback);
-    [RaisesException, NeedsPageIdentifier] void openPopup([Optional, NSDictionary=NullAllowed] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsFrame, NeedsScriptContext] void setIcon([ValuesAllowed] any details, [Optional, CallbackHandler] function callback);
+
+    [RaisesStringException] void setPopup([JSONValue=NullAllowed] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getPopup([Optional, JSONValue=NullAllowed] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier] void openPopup([Optional, JSONValue=NullAllowed] any options, [Optional, CallbackHandler] function callback);
 
     readonly attribute WebExtensionAPIEvent onClicked;
 

@@ -33,6 +33,7 @@
 #include "config.h"
 #include "OffscreenCanvasRenderingContext2D.h"
 
+#include "AdvancedPrivacyProtections.h"
 #if ENABLE(OFFSCREEN_CANVAS)
 
 #include "CSSFontSelector.h"
@@ -123,6 +124,12 @@ void OffscreenCanvasRenderingContext2D::setFont(const String& newFont)
     fontDescription.setUsedSize(DefaultFontSize);
     carryOverKerningAndTextRendering(fontDescription);
     fontDescription.setComputedLocale(effectiveLanguage());
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #323): only the fonts every Summit
+    // has, in workers too.
+    if (context->advancedPrivacyProtections().contains(AdvancedPrivacyProtections::FingerprintingProtections))
+        fontDescription.setShouldAllowUserInstalledFonts(AllowUserInstalledFonts::No);
+#endif
 
     if (auto fontCascade = Style::resolveForUnresolvedFont(*unresolvedFont, WTF::move(fontDescription), context)) {
         ASSERT(context->cssFontSelector());

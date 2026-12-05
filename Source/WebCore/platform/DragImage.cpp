@@ -116,7 +116,7 @@ IntPoint DragImage::platformAdjustDragImageHotSpot(const IntPoint& hotSpot, cons
 
 #endif
 
-#if !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WIN) && !(PLATFORM(WPE) && ENABLE(DRAG_SUPPORT))
+#if !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WIN) && !(PLATFORM(WPE) && ENABLE(DRAG_SUPPORT)) && !(PLATFORM(HAIKU) && USE(SKIA))
 
 IntSize DragImage::size() const
 {

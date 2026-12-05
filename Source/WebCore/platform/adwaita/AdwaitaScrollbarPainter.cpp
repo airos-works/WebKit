@@ -96,7 +96,9 @@ void paint(GraphicsContext& graphicsContext, const IntRect& damageRect, const St
         graphicsContext.beginTransparencyLayer(opacity);
     }
 
-    int thumbSize = scrollbarSize - scrollbarBorderSize - horizThumbMargin * 2;
+    int trackThickness = scrollbar.orientation == ScrollbarOrientation::Vertical ? rect.width() : rect.height();
+    int thumbSize = std::min<int>(scrollbarSize - scrollbarBorderSize - horizThumbMargin * 2, std::max(1, trackThickness - 2));
+    int thumbInset = (trackThickness - thumbSize + 1) / 2;
 
     if (!scrollbar.usesOverlayScrollbars) {
         graphicsContext.fillRect(rect, scrollbarBackgroundColor);
@@ -117,13 +119,13 @@ void paint(GraphicsContext& graphicsContext, const IntRect& damageRect, const St
         IntRect trough = rect;
         if (scrollbar.orientation == ScrollbarOrientation::Vertical) {
             if (scrollbar.shouldPlaceVerticalScrollbarOnLeft)
-                trough.move(scrollbarSize - (scrollbarSize / 2 + thumbSize / 2) - scrollbarBorderSize, vertThumbMargin);
+                trough.move(thumbInset - scrollbarBorderSize, vertThumbMargin);
             else
-                trough.move(scrollbarSize - (scrollbarSize / 2 + thumbSize / 2), vertThumbMargin);
+                trough.move(thumbInset, vertThumbMargin);
             trough.setWidth(thumbSize);
             trough.setHeight(rect.height() - vertThumbMargin * 2);
         } else {
-            trough.move(vertThumbMargin, scrollbarSize - (scrollbarSize / 2 + thumbSize / 2));
+            trough.move(vertThumbMargin, thumbInset);
             trough.setWidth(rect.width() - vertThumbMargin * 2);
             trough.setHeight(thumbSize);
         }
@@ -156,11 +158,11 @@ void paint(GraphicsContext& graphicsContext, const IntRect& damageRect, const St
             if (scrollbar.shouldPlaceVerticalScrollbarOnLeft)
                 thumb.move(horizOverlayThumbMargin, thumbPos + vertThumbMargin);
             else
-                thumb.move(scrollbarSize - overlayThumbSize - horizOverlayThumbMargin, thumbPos + vertThumbMargin);
+                thumb.move(trackThickness - overlayThumbSize - horizOverlayThumbMargin, thumbPos + vertThumbMargin);
             thumb.setWidth(overlayThumbSize);
             thumb.setHeight(thumbLen - vertThumbMargin * 2);
         } else {
-            thumb.move(thumbPos + vertThumbMargin, scrollbarSize - overlayThumbSize - horizOverlayThumbMargin);
+            thumb.move(thumbPos + vertThumbMargin, trackThickness - overlayThumbSize - horizOverlayThumbMargin);
             thumb.setWidth(thumbLen - vertThumbMargin * 2);
             thumb.setHeight(overlayThumbSize);
         }
@@ -169,13 +171,13 @@ void paint(GraphicsContext& graphicsContext, const IntRect& damageRect, const St
 
         if (scrollbar.orientation == ScrollbarOrientation::Vertical) {
             if (scrollbar.shouldPlaceVerticalScrollbarOnLeft)
-                thumb.move(scrollbarSize - (scrollbarSize / 2 + thumbSize / 2) - scrollbarBorderSize, thumbPos + vertThumbMargin);
+                thumb.move(thumbInset - scrollbarBorderSize, thumbPos + vertThumbMargin);
             else
-                thumb.move(scrollbarSize - (scrollbarSize / 2 + thumbSize / 2), thumbPos + vertThumbMargin);
+                thumb.move(thumbInset, thumbPos + vertThumbMargin);
             thumb.setWidth(thumbSize);
             thumb.setHeight(thumbLen - vertThumbMargin * 2);
         } else {
-            thumb.move(thumbPos + vertThumbMargin, scrollbarSize - (scrollbarSize / 2 + thumbSize / 2));
+            thumb.move(thumbPos + vertThumbMargin, thumbInset);
             thumb.setWidth(thumbLen - vertThumbMargin * 2);
             thumb.setHeight(thumbSize);
         }

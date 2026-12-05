@@ -47,6 +47,10 @@ JSValueRef WebExtensionAPIExtensionTypes::executionWorld(JSContextRef context)
     return makeEnumObject(context, {
         { "ISOLATED"_s, "ISOLATED"_s },
         { "MAIN"_s, "MAIN"_s },
+#if USE(SUMMIT_EXTENSIONS)
+        // Chrome's extensionTypes.ExecutionWorld has the userScripts world too.
+        { "USER_SCRIPT"_s, "USER_SCRIPT"_s },
+#endif
     });
 }
 

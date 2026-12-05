@@ -26,7 +26,7 @@
 #include "config.h"
 #include "MockHidConnection.h"
 
-#if ENABLE(WEB_AUTHN) && PLATFORM(COCOA)
+#if ENABLE(WEB_AUTHN) && (PLATFORM(COCOA) || PLATFORM(HAIKU))
 
 #include "Logging.h"
 #include <WebCore/AuthenticatorGetInfoResponse.h>
@@ -34,11 +34,13 @@
 #include <WebCore/FidoConstants.h>
 #include <WebCore/Pin.h>
 #include <WebCore/WebAuthenticationConstants.h>
-#include <wtf/BlockPtr.h>
 #include <wtf/Borrow.h>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/RunLoop.h>
+#if !PLATFORM(HAIKU)
+#include <wtf/BlockPtr.h>
 #include <wtf/darwin/DispatchExtras.h>
+#endif
 #include <wtf/text/Base64.h>
 
 namespace WebKit {
@@ -84,6 +86,24 @@ auto MockHidConnection::sendSync(const Vector<uint8_t>& data) -> DataSent
 void MockHidConnection::send(Vector<uint8_t>&& data, DataSentCallback&& callback)
 {
     ASSERT(isInitialized());
+#if PLATFORM(HAIKU)
+    // No dispatch queues here: the next turn of the main run loop is as
+    // asynchronous as a real device's completion.
+    RunLoop::mainSingleton().dispatch([weakThis = WeakPtr { *this }, data = WTF::move(data), callback = WTF::move(callback)]() mutable {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis) {
+            callback(DataSent::No);
+            return;
+        }
+
+        protectedThis->assembleRequest(WTF::move(data));
+
+        auto sent = DataSent::Yes;
+        if (protectedThis->stagesMatch() && protectedThis->m_configuration.hid->error == Mock::HidError::DataNotSent)
+            sent = DataSent::No;
+        callback(sent);
+    });
+#else
     auto task = makeBlockPtr([weakThis = WeakPtr { *this }, data = WTF::move(data), callback = WTF::move(callback)]() mutable {
         ASSERT(!RunLoop::isMain());
         RunLoop::mainSingleton().dispatch([weakThis, data = WTF::move(data), callback = WTF::move(callback)]() mutable {
@@ -102,6 +122,7 @@ void MockHidConnection::send(Vector<uint8_t>&& data, DataSentCallback&& callback
         });
     });
     dispatch_async(globalDispatchQueueSingleton(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), task.get());
+#endif
 }
 
 void MockHidConnection::registerDataReceivedCallbackInternal()
@@ -286,6 +307,16 @@ void MockHidConnection::feedReports()
             message = FidoHidMessage::create(m_currentChannel, FidoHidDeviceCommand::kCbor, { static_cast<uint8_t>(CtapDeviceResponseCode::kCtap2ErrUnsupportedOption) });
         else {
             ASSERT(!m_configuration.hid->payloadBase64.isEmpty());
+#if PLATFORM(HAIKU)
+            // The configuration comes from SUMMIT_WEBAUTHN_MOCK_HID, not a
+            // layout test: a request it has no answer for gets an error
+            // (CTAP2_ERR_OTHER) instead of reading past its payloads.
+            if (m_configuration.hid->payloadBase64.isEmpty() || !base64Decode(m_configuration.hid->payloadBase64[0])) {
+                if (!m_configuration.hid->payloadBase64.isEmpty())
+                    m_configuration.hid->payloadBase64.removeAt(0);
+                m_configuration.hid->payloadBase64.insert(0, m_configuration.hid->isU2f ? "bwA="_s : "fw=="_s);
+            }
+#endif
             auto payload = base64Decode(borrow(m_configuration.hid->payloadBase64)[0]);
             m_configuration.hid->payloadBase64.removeAt(0);
             if (!m_configuration.hid->isU2f)
@@ -383,4 +414,4 @@ void MockHidConnection::validateExpectedCommandsCompleted()
 
 } // namespace WebKit
 
-#endif // ENABLE(WEB_AUTHN) && PLATFORM(COCOA)
+#endif // ENABLE(WEB_AUTHN) && (PLATFORM(COCOA) || PLATFORM(HAIKU))

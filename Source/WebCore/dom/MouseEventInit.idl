@@ -33,6 +33,7 @@ dictionary MouseEventInit : EventModifierInit {
     short button = 0;
     unsigned short buttons = 0;
     EventTarget? relatedTarget = null;
+    [Conditional=CANVAS_HIT_REGIONS] DOMString? region = null;
 
     // FIXME: non-standard.
     double movementX = 0;

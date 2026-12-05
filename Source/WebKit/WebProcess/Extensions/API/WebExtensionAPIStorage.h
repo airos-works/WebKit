@@ -31,6 +31,7 @@
 #include "JSWebExtensionWrappable.h"
 #include "WebExtensionAPIObject.h"
 #include "WebExtensionAPIStorageArea.h"
+#include <wtf/JSONValues.h>
 
 namespace WebKit {
 
@@ -40,11 +41,16 @@ class WebExtensionAPIStorage : public WebExtensionAPIObject, public JSWebExtensi
     WEB_EXTENSION_DECLARE_JS_WRAPPER_CLASS(WebExtensionAPIStorage, storage, storage);
 
 public:
+#if USE(SUMMIT_EXTENSIONS)
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    RefPtr<JSON::Object> enumAccessLevel();
+#endif
     bool isPropertyAllowed(const ASCIILiteral& propertyName, WebPage*);
 
     WebExtensionAPIStorageArea& local() LIFETIME_BOUND;
     WebExtensionAPIStorageArea& session() LIFETIME_BOUND;
     WebExtensionAPIStorageArea& sync() LIFETIME_BOUND;
+    WebExtensionAPIStorageArea& managed() LIFETIME_BOUND;
 
     WebExtensionAPIEvent& onChanged() LIFETIME_BOUND;
 
@@ -56,6 +62,7 @@ private:
     const RefPtr<WebExtensionAPIStorageArea> m_local;
     const RefPtr<WebExtensionAPIStorageArea> m_session;
     const RefPtr<WebExtensionAPIStorageArea> m_sync;
+    const RefPtr<WebExtensionAPIStorageArea> m_managed;
 
     const RefPtr<WebExtensionAPIEvent> m_onChanged;
 };

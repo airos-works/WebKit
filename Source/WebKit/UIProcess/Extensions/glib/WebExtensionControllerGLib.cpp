@@ -20,7 +20,8 @@
 #include "config.h"
 #include "WebExtensionController.h"
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+// Summit WebExtensions (WPE) has its own, in haiku/WebExtensionControllerHaiku.cpp and haiku/WebExtensionControllerAPITestHaiku.cpp.
+#if ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)
 
 #include <WebCore/NotImplemented.h>
 
@@ -68,4 +69,4 @@ void WebExtensionController::testFinished(String&&, bool, String&&, const String
 
 } // namespace WebKit
 
-#endif // ENABLE(WK_WEB_EXTENSIONS)
+#endif // ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS)

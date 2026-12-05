@@ -466,10 +466,11 @@ RefPtr<LinkPreloadResourceClient> LinkLoader::preloadIfNeeded(const LinkLoadPara
 
 void LinkLoader::prefetchIfNeeded(const LinkLoadParameters& params, Document& document)
 {
-    if (!params.href.isValid() || !document.frame())
+    // A parsed link can outlive a preference change. Check again when starting
+    // the request, rather than relying on its cached rel classification.
+    if (!document.settings().linkPrefetchEnabled() || !params.href.isValid() || !document.frame())
         return;
 
-    ASSERT(document.settings().linkPrefetchEnabled());
     std::optional<ResourceLoadPriority> priority;
     CachedResource::Type type = CachedResource::Type::LinkPrefetch;
 
@@ -491,8 +492,12 @@ void LinkLoader::prefetchIfNeeded(const LinkLoadParameters& params, Document& do
     options.nonce = params.nonce;
     if (auto result = protect(document.cachedResourceLoader())->requestLinkResource(type, CachedResourceRequest(ResourceRequest { document.encodingParseURL(params.href.string()) }, options, priority)))
         m_cachedLinkResource = WTF::move(result.value());
-    else
+    else {
         m_cachedLinkResource = nullptr;
+#if USE(SUMMIT)
+        triggerError();
+#endif
+    }
     if (RefPtr cachedLinkResource = m_cachedLinkResource)
         cachedLinkResource->addClient(*this);
 }

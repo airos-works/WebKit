@@ -28,6 +28,9 @@ struct WebKit::WebExtensionContextParameters {
 
     URL baseURL;
     String uniqueIdentifier;
+#if USE(SUMMIT_EXTENSIONS)
+    std::optional<WebKit::ContentWorldIdentifier> contentScriptWorldIdentifier;
+#endif
     HashSet<String> unsupportedAPIs;
 
     HashMap<String, WallTime> grantedPermissions;
@@ -43,7 +46,7 @@ struct WebKit::WebExtensionContextParameters {
     PAL::SessionID defaultSessionID;
 
     std::optional<WebCore::PageIdentifier> backgroundPageIdentifier;
-#if ENABLE(INSPECTOR_EXTENSIONS)
+#if ENABLE(INSPECTOR_EXTENSIONS) || USE(SUMMIT_EXTENSIONS)
     Vector<WebKit::WebExtensionPageIdentifierTuple> inspectorPageIdentifiers;
     Vector<WebKit::WebExtensionPageIdentifierTuple> inspectorBackgroundPageIdentifiers;
 #endif

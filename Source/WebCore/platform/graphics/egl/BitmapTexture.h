@@ -58,13 +58,17 @@ typedef void *EGLImage;
 
 namespace WebCore {
 
+#if PLATFORM(HAIKU)
+class GLContextState;
+#endif
+
 class GraphicsLayer;
 class NativeImage;
 enum class TextureMapperFlags : uint16_t;
 
 class BitmapTexture final : public ThreadSafeRefCounted<BitmapTexture> {
 public:
-    enum class Flags : uint8_t {
+    enum class Flags : uint16_t {
         SupportsAlpha = 1 << 0,
 #if USE(GBM)
         BackedByDMABuf = 1 << 1,
@@ -74,12 +78,31 @@ public:
         UseBGRALayout = 1 << 4,
         NearestFiltering = 1 << 5,
         ExternalOESRenderTarget = 1 << 6,
+#if PLATFORM(HAIKU)
+        // One byte a pixel (GL_LUMINANCE, read as .r): a plane of a YUV
+        // picture, never a render target.
+        SingleChannel = 1 << 7,
+        // Two bytes a pixel (GL_RG, read as .rg): the interleaved Cb/Cr
+        // plane of an NV12 picture, never a render target.
+        TwoChannel = 1 << 8,
+#endif
     };
 
     static Ref<BitmapTexture> create(const IntSize& size, OptionSet<Flags> flags = { })
     {
         return adoptRef(*new BitmapTexture(size, flags));
     }
+
+#if PLATFORM(HAIKU)
+    // A texture whose GL storage (allocatedSize) is larger than the size it
+    // is used at: BitmapTexturePool hands these out to the callers that
+    // sample only the used part (tiles, intermediate surfaces), so that a
+    // size changed by a pixel or two reuses a texture instead of making one.
+    static Ref<BitmapTexture> createHaiku(const IntSize& size, const IntSize& allocatedSize, OptionSet<Flags> flags = { })
+    {
+        return adoptRef(*new BitmapTexture(size, flags, allocatedSize));
+    }
+#endif
 
 #if !PLATFORM(PLAYSTATION)
     static Ref<BitmapTexture> create(EGLImage image, const IntSize& size, OptionSet<Flags> flags = { })
@@ -95,11 +118,24 @@ public:
     OptionSet<Flags> flags() const { return m_flags; }
     bool isOpaque() const { return !m_flags.contains(Flags::SupportsAlpha); }
 
+#if PLATFORM(HAIKU)
+    // Whether the current context can have TwoChannel textures: OpenGL ES 3,
+    // or ES 2 with EXT_texture_rg. One driver for the process; asked once.
+    // SUMMIT_VIDEO_RG_TEXTURES=0 says no.
+    static bool supportsTwoChannelHaiku();
+    bool belongsToCurrentContextHaiku() const;
+    bool hasLostContextHaiku() const;
+#endif
     uint32_t id() const { return m_id; }
 
     void updateContents(const void* srcData, const IntRect& targetRect, const IntPoint& sourceOffset, int bytesPerLine, PixelFormat);
 
     void reset(const IntSize&, OptionSet<Flags> = { });
+#if PLATFORM(HAIKU)
+    // As reset(), but keeps the storage when the size fits in it (the
+    // texture is then used at a part of its storage; see createHaiku()).
+    void resetWithinAllocationHaiku(const IntSize&, OptionSet<Flags> = { });
+#endif
 
 #if USE(TEXTURE_MAPPER)
     void updateContents(NativeImage*, const IntRect&, const IntPoint& offset);
@@ -128,12 +164,21 @@ public:
 #if USE(GBM)
     MemoryMappedGPUBuffer* memoryMappedGPUBuffer() const LIFETIME_BOUND { return m_memoryMappedGPUBuffer.get(); }
     IntSize allocatedSize() const;
+#elif PLATFORM(HAIKU)
+    IntSize allocatedSize() const { return m_allocatedSizeHaiku; }
 #else
     IntSize allocatedSize() const { return m_size; }
 #endif
 
 private:
+#if PLATFORM(HAIKU)
+    RefPtr<GLContextState> m_contextState;
+#endif
+#if PLATFORM(HAIKU)
+    BitmapTexture(const IntSize&, OptionSet<Flags>, const IntSize& allocatedSize = { });
+#else
     BitmapTexture(const IntSize&, OptionSet<Flags>);
+#endif
 #if !PLATFORM(PLAYSTATION)
     BitmapTexture(EGLImage, const IntSize&, OptionSet<Flags>);
 #endif
@@ -144,6 +189,9 @@ private:
 #endif
 
     void determineRenderTargetAndBinding();
+#if PLATFORM(HAIKU)
+    void resetHaiku(const IntSize&, OptionSet<Flags>, bool keepsLargerAllocation);
+#endif
 
     unsigned textureFormat() const;
     void createTexture();
@@ -154,6 +202,10 @@ private:
 
     OptionSet<Flags> m_flags;
     IntSize m_size;
+#if PLATFORM(HAIKU)
+    // The GL storage's size: m_size, or larger (see createHaiku()).
+    IntSize m_allocatedSizeHaiku;
+#endif
     unsigned m_id { 0 };
     unsigned m_renderTarget { 0 };
     unsigned m_binding { 0 };

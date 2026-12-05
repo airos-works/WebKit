@@ -31,6 +31,9 @@
 #include <WebCore/IntRect.h>
 #include <wtf/Lock.h>
 #include <wtf/Noncopyable.h>
+#if PLATFORM(HAIKU) && USE(TEXTURE_MAPPER)
+#include <wtf/Condition.h>
+#endif
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
 #include <wtf/WorkerPool.h>
@@ -72,6 +75,12 @@ public:
     static unsigned numberOfPaintingThreads();
 
     const sk_sp<GrContextThreadSafeProxy>& threadSafeGrContext() const;
+#if USE(SUMMIT)
+    // The compositor's Skia context after its GL context was lost (main thread; tiles painting meanwhile keep the
+    // old one). Null with the TextureMapper compositor (air/OS), whose tiles are painted with each painting
+    // thread's own Skia GL context.
+    void setThreadSafeGrContextSummit(sk_sp<GrContextThreadSafeProxy>&&);
+#endif
 
     void didStartRenderingUpdate(uint64_t renderingUpdateID) { m_currentRenderingUpdate = renderingUpdateID; }
     void didFinishRenderingUpdate();
@@ -109,7 +118,17 @@ private:
         Ref<SkiaRecordingResult> recording;
         IntRect tileRect;
         IntRect dirtyRect;
+#if PLATFORM(HAIKU)
+        // A CPU tile whose replay drew nothing keeps no texture, but a mask
+        // layer's does: a mask hides where it is transparent.
+        bool mayHaveNoTexture { true };
+#endif
     };
+
+#if USE(SUMMIT)
+    void postPaintingTaskSummit();
+    void paintTaskSummit(PaintingTask&&);
+#endif
 
     const std::unique_ptr<SkiaPaintingEngine> m_paintingEngine;
     Lock m_paintingTaskQueueLock;
@@ -117,6 +136,16 @@ private:
     uint64_t m_currentRenderingUpdate { 0 };
     uint64_t m_nextTaskSequence { 0 };
     bool m_paintingTaskQueueNeedsUpdate { false };
+#if USE(SUMMIT)
+    // Pool tasks painting this manager's queue (postPaintingTaskSummit()), and how many may.
+    unsigned m_paintingRunnersSummit WTF_GUARDED_BY_LOCK(m_paintingTaskQueueLock) { 0 };
+    unsigned m_maxPaintingRunnersSummit { 1 };
+#endif
+#if PLATFORM(HAIKU) && USE(TEXTURE_MAPPER)
+    // GPU tiles are painted on the process's pool (SkiaPaintingEngine::gpuPaintingWorkerPoolHaiku()),
+    // which outlives this manager: its destructor waits until none of its pool tasks runs.
+    Condition m_paintingRunnersConditionHaiku;
+#endif
 
     // Keep the worker pool as last member to ensure it's destroyed first.
     const Ref<WorkerPool> m_paintingWorkerPool;

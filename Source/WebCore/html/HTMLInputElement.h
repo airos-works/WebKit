@@ -203,6 +203,7 @@ public:
     // We should not call this for types with no string value such as CHECKBOX and RADIO.
     bool isValidValue(StringView) const;
     bool hasDirtyValue() const { return !m_valueIfDirty.isNull(); }
+    bool dirtyCheckedness() const { return m_dirtyCheckednessFlag; } // Summit (#284)
 
     String placeholder() const;
 

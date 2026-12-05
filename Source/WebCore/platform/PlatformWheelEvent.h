@@ -177,13 +177,17 @@ public:
     bool isGestureContinuation() const; // The fingers-down part of the gesture excluding momentum.
     bool shouldResetLatching() const;
     bool isEndOfMomentumScroll() const;
-    bool isMomentumEvent() const;
 #else
     bool useLatchedEventElement() const { return false; }
 #endif
 
     PlatformWheelEventPhase phase() const { return m_phase; }
     PlatformWheelEventPhase momentumPhase() const { return m_momentumPhase; }
+#if ENABLE(ASYNC_SCROLLING) || ENABLE(KINETIC_SCROLLING)
+    bool isMomentumEvent() const { return momentumPhase() != PlatformWheelEventPhase::None && momentumPhase() != PlatformWheelEventPhase::WillBegin; }
+#else
+    bool isMomentumEvent() const { return false; }
+#endif
 
 #if ENABLE(KINETIC_SCROLLING)
     bool isGestureStart() const;
@@ -255,8 +259,6 @@ inline bool PlatformWheelEvent::isEndOfMomentumScroll() const
 {
     return m_phase == PlatformWheelEventPhase::None && m_momentumPhase == PlatformWheelEventPhase::Ended;
 }
-
-inline bool PlatformWheelEvent::isMomentumEvent() const { return momentumPhase() != PlatformWheelEventPhase::None && momentumPhase() != PlatformWheelEventPhase::WillBegin; }
 
 #endif // ENABLE(ASYNC_SCROLLING)
 

@@ -35,6 +35,7 @@
 #include "Editor.h"
 #include "EventLoop.h"
 #include "EventTargetInterfaces.h"
+#include "FrameDestructionObserverInlines.h"
 #include "FrameInlines.h"
 #include "JSBlob.h"
 #include "JSClipboardItem.h"
@@ -74,6 +75,25 @@ static bool documentHasTransientActivation(const Document& document)
     RefPtr window = document.window();
     return window && window->hasTransientActivation();
 }
+
+#if PLATFORM(HAIKU) || USE(SUMMIT_EXTENSIONS)
+// Summit: a page whose settings let script paste without asking (an
+// extension's page with the clipboardRead permission) reads the clipboard
+// without a click too, as extension pages with clipboardRead do in Chrome
+// and Firefox. Web pages never have both settings.
+static bool documentMayReadClipboard(const Document& document)
+{
+    if (documentHasTransientActivation(document))
+        return true;
+    RefPtr frame = document.frame();
+    return frame && frame->settings().javaScriptCanAccessClipboard() && frame->settings().domPasteAllowed();
+}
+#else
+static bool documentMayReadClipboard(const Document& document)
+{
+    return documentHasTransientActivation(document);
+}
+#endif
 
 static bool shouldProceedWithClipboardWrite(const LocalFrame& frame)
 {
@@ -129,7 +149,7 @@ void Clipboard::readText(Ref<DeferredPromise>&& promise)
 {
     RefPtr frame = this->frame();
     RefPtr document = frame ? frame->document() : nullptr;
-    if (!document || !documentHasTransientActivation(*document)) {
+    if (!document || !documentMayReadClipboard(*document)) {
         promise->reject(ExceptionCode::NotAllowedError);
         return;
     }
@@ -195,7 +215,7 @@ void Clipboard::read(Ref<DeferredPromise>&& promise)
 {
     RefPtr frame = this->frame();
     RefPtr document = frame ? frame->document() : nullptr;
-    if (!document || !documentHasTransientActivation(*document)) {
+    if (!document || !documentMayReadClipboard(*document)) {
         m_activeSession = std::nullopt;
         promise->reject(ExceptionCode::NotAllowedError);
         return;
@@ -216,6 +236,12 @@ void Clipboard::read(Ref<DeferredPromise>&& promise)
         reject();
         return;
     }
+
+#if PLATFORM(HAIKU)
+    // Summit: Haiku's Pasteboard has no change count (always 0), so a kept
+    // session would answer every later read() with the first read's items.
+    m_activeSession = std::nullopt;
+#endif
 
     if (!m_activeSession || m_activeSession->changeCount != changeCountAtStart) {
         auto allInfo = pasteboard->allPasteboardItemInfo();

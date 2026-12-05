@@ -1,0 +1,15 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// A resource of the inspected page (inspectedWindow.getResources,
+// onResourceAdded): its content from the page's inspector.
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPIDevToolsResourceHaiku {
+    readonly attribute DOMString url;
+    readonly attribute DOMString type;
+    [NeedsPageIdentifier] void getContent([Optional, CallbackHandler] function callback);
+    [RaisesStringException, NeedsPageIdentifier] void setContent(DOMString content, boolean commit, [Optional, CallbackHandler] function callback);
+};

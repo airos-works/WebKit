@@ -43,7 +43,17 @@ public:
     unsigned long long totalSize();
 
     std::optional<size_t> read(char*, size_t);
+    // Back to the start, so curl can send the body again (an HTTP/2 stream the
+    // server refused, a 307/308 redirect). A streamed body cannot be.
+    bool rewind();
     unsigned long long totalReadSize() { return m_totalReadSize; }
+
+    // A body that is a ReadableStream (fetch upload streaming, #178): it has
+    // no known length, and a read can find no bytes yet (wouldBlock) before
+    // the page sends more.
+    WEBCORE_EXPORT PendingStreamState* pendingStream() const;
+    bool isPendingStream() const { return pendingStream(); }
+    bool wouldBlock() const { return m_wouldBlock; }
 
 private:
     std::optional<size_t> readFromFile(const FormDataElement::EncodedFileData&, char*, size_t);
@@ -60,6 +70,7 @@ private:
 
     FileSystem::FileHandle m_fileHandle;
     size_t m_dataOffset { 0 };
+    bool m_wouldBlock { false };
 };
 
 } // namespace WebCore

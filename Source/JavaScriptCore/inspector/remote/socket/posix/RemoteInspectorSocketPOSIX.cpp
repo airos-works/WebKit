@@ -29,6 +29,7 @@
 #if ENABLE(REMOTE_INSPECTOR)
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -87,6 +88,11 @@ std::optional<PlatformSocketType> listen(UTF8CStringView addressStr, uint16_t po
     }
 
     error = setsockopt(fdListen, SOL_SOCKET, SO_REUSEPORT, &enabled, sizeof(enabled));
+#if OS(HAIKU)
+    // Haiku's sockets may refuse SO_REUSEPORT; SO_REUSEADDR is enough for
+    // WebDriver's one listener and the browser's automation socket.
+    error = 0;
+#endif
     if (error < 0) {
         LOG_ERROR("setsockopt() SO_REUSEPORT, errno = %d", errno);
         ::close(fdListen);
@@ -115,7 +121,10 @@ std::optional<PlatformSocketType> listen(UTF8CStringView addressStr, uint16_t po
         return std::nullopt;
     }
 
-    error = ::listen(fdListen, 1);
+    // Room for a few connections waiting to be accepted: WebDriver clients open one per command,
+    // and with a backlog of 1 a second connection arriving before the first is accepted can be
+    // refused (#274).
+    error = ::listen(fdListen, SOMAXCONN);
     if (error < 0) {
         LOG_ERROR("listen() failed, errno = %d", errno);
         ::close(fdListen);
@@ -125,17 +134,52 @@ std::optional<PlatformSocketType> listen(UTF8CStringView addressStr, uint16_t po
     return fdListen;
 }
 
+static thread_local int lastAcceptError;
+
 std::optional<PlatformSocketType> accept(PlatformSocketType socket)
 {
     struct sockaddr_in address = { };
 
-    socklen_t len = sizeof(struct sockaddr_in);
-    int fd = ::accept(socket, (struct sockaddr*) &address, &len);
-    if (fd >= 0)
+    int fd;
+    do {
+        socklen_t len = sizeof(struct sockaddr_in);
+        fd = ::accept(socket, (struct sockaddr*) &address, &len);
+    } while (fd < 0 && errno == EINTR);
+    if (fd >= 0) {
+        lastAcceptError = 0;
         return fd;
+    }
 
-    LOG_ERROR("accept(inet) error (errno = %d)", errno);
+    lastAcceptError = errno;
+    LOG_ERROR("accept(inet) error (errno = %d)", lastAcceptError);
     return std::nullopt;
+}
+
+bool lastAcceptFailureIsTransient()
+{
+    // The errors accept(2) can report for one pending connection, after which the listening
+    // socket still works. Closing the listener for them (as for a broken one) refuses every
+    // connection until it is bound again (#274).
+    switch (lastAcceptError) {
+    case EAGAIN:
+#if EWOULDBLOCK != EAGAIN
+    case EWOULDBLOCK:
+#endif
+    case EINTR:
+    case ECONNABORTED:
+    case ECONNRESET:
+    case EPROTO:
+    case ENETDOWN:
+    case ENETUNREACH:
+    case EHOSTUNREACH:
+    case ENOBUFS:
+    case ENOMEM:
+    case EMFILE:
+    case ENFILE:
+        return true;
+    default:
+        return false;
+    }
 }
 
 std::optional<std::array<PlatformSocketType, 2>> createPair()
@@ -160,12 +204,14 @@ bool setup(PlatformSocketType socket)
         return false;
     }
 
-    if (setsockopt(socket, SOL_SOCKET, SO_RCVBUF, &BufferSize, sizeof(BufferSize))) {
+    // An int, as POSIX has it: Haiku refuses the size_t constant's 8 bytes.
+    const int bufferSize = BufferSize;
+    if (setsockopt(socket, SOL_SOCKET, SO_RCVBUF, &bufferSize, sizeof(bufferSize))) {
         LOG_ERROR("setsockopt(SO_RCVBUF) error (errno = %d)", errno);
         return false;
     }
 
-    if (setsockopt(socket, SOL_SOCKET, SO_SNDBUF, &BufferSize, sizeof(BufferSize))) {
+    if (setsockopt(socket, SOL_SOCKET, SO_SNDBUF, &bufferSize, sizeof(bufferSize))) {
         LOG_ERROR("setsockopt(SO_SNDBUF) error (errno = %d)", errno);
         return false;
     }
@@ -180,6 +226,11 @@ bool isValid(PlatformSocketType socket)
 
 bool isListening(PlatformSocketType socket)
 {
+#if OS(HAIKU)
+    // Haiku's getsockopt() accepts SO_ACCEPTCONN without filling it in, and
+    // only sockets made by listen() are asked.
+    return isValid(socket);
+#endif
     int out;
     socklen_t outSize = sizeof(out);
     if (getsockopt(socket, SOL_SOCKET, SO_ACCEPTCONN, &out, &outSize) != -1)

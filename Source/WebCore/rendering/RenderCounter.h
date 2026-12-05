@@ -43,6 +43,10 @@ public:
     static void rendererStyleChanged(RenderElement&, const Style::ComputedStyle* oldStyle, const Style::ComputedStyle& newStyle);
 
     void updateCounter();
+
+    // The text of a counter in the alternative text of `content` (`content: ... / counter(x)`), as a
+    // RenderCounter in the generated content of pseudoElementRenderer would show it.
+    static String altTextForCounter(RenderElement& pseudoElementRenderer, const Style::Content::Counter&);
     bool canBeSelectionLeaf() const final { return false; }
 
 private:
@@ -53,6 +57,7 @@ private:
     String originalText() const override;
 
     Ref<CSSRegisteredCounterStyle> counterStyle() const;
+    static String counterText(CounterNode*, const Style::Content::Counter&, CSSRegisteredCounterStyle&, WritingMode);
 
     Style::Content::Counter m_counter;
     SingleThreadWeakPtr<CounterNode> m_counterNode;

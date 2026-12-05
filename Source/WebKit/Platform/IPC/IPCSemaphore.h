@@ -30,6 +30,10 @@
 #include <wtf/Lock.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/Seconds.h>
+#if OS(HAIKU)
+#include <wtf/RefPtr.h>
+namespace WebCore { class SharedMemory; }
+#endif
 #include <wtf/TZoneMallocInlines.h>
 
 #if PLATFORM(COCOA)
@@ -82,6 +86,9 @@ public:
     UnixFileDescriptor duplicateDescriptor() const;
 #if OS(LINUX)
     explicit operator bool() const { return !!m_fd && m_state; }
+#elif OS(HAIKU)
+    explicit operator bool() const;
+    static bool isValidDescriptor(const UnixFileDescriptor&);
 #else
     explicit operator bool() const { return !!m_fd; }
 #endif
@@ -97,6 +104,8 @@ private:
     semaphore_t m_semaphore { SEMAPHORE_NULL };
 #elif OS(WINDOWS)
     Win32Handle m_semaphoreHandle;
+#elif OS(HAIKU)
+    RefPtr<WebCore::SharedMemory> m_memory;
 #elif USE(UNIX_DOMAIN_SOCKETS)
     UnixFileDescriptor m_fd;
 #if OS(LINUX)

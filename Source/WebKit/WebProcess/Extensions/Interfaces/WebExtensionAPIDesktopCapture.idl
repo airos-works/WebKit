@@ -1,0 +1,20 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.desktopCapture (Summit #393).
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    UseCPPAPI,
+] interface WebExtensionAPIDesktopCapture {
+
+    [RaisesStringException] double chooseDesktopMedia([ValuesAllowed] any sources, [Optional, ValuesAllowed] any targetTab, [Optional, CallbackHandler] function callback);
+    void cancelChooseDesktopMedia(double desktopMediaRequestId);
+    [ImplementedAs=desktopCaptureSourceTypes] readonly attribute any DesktopCaptureSourceType;
+    [ImplementedAs=systemAudioPreferences] readonly attribute any SystemAudioPreferenceEnum;
+    [ImplementedAs=selfCapturePreferences] readonly attribute any SelfCapturePreferenceEnum;
+    [ImplementedAs=windowAudioPreferences] readonly attribute any WindowAudioPreferenceEnum;
+
+};

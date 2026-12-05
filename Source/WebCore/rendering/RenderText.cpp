@@ -1617,7 +1617,7 @@ unsigned RenderText::countRenderedCharacterOffsetsUntil(unsigned offset) const
 enum class OffsetType { Character, Caret };
 static bool containsOffset(const RenderText& text, unsigned offset, OffsetType type)
 {
-    for (auto [box, orderCache] = InlineIterator::firstTextBoxInLogicalOrderFor(text); box; box = InlineIterator::nextTextBoxInLogicalOrder(box, orderCache)) {
+    for (auto [box, orderCache] = InlineIterator::firstTextBoxInLogicalOrderFor(text, offset); box; box = InlineIterator::nextTextBoxInLogicalOrder(box, orderCache)) {
         auto start = box->start();
         if (offset < start)
             return false;

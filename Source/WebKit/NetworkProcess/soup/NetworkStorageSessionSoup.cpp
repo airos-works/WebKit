@@ -44,6 +44,7 @@
 #include <wtf/DateMath.h>
 #include <wtf/MainThread.h>
 #include <wtf/NeverDestroyed.h>
+#include <wtf/SetForScope.h>
 #include <wtf/Vector.h>
 #include <wtf/glib/GLibExtras.h>
 #include <wtf/glib/GUniquePtr.h>
@@ -126,6 +127,39 @@ void NetworkStorageSession::cookiesDidChange(NetworkStorageSession* session, Sou
 {
     if (session->m_cookieObserverHandler)
         session->m_cookieObserverHandler();
+#if USE(SUMMIT_COOKIE_CHANGES)
+    // As cookies.onChanged tells them: a replaced cookie goes ("overwrite")
+    // before its successor comes; one deleted through this session (the
+    // cookie APIs, clearing data) is "explicit"; one that went past its
+    // expiry date is "expired"; any other removal is an already expired
+    // cookie written over it (Set-Cookie or document.cookie with a past
+    // date): "expired_overwrite".
+    if (session->m_cookieChangesHandler) {
+        auto hasExpired = [](SoupCookie* cookie) {
+            auto* expires = soup_cookie_get_expires(cookie);
+            if (!expires)
+                return false;
+            GDateTime* now = g_date_time_new_now_utc();
+            bool expired = g_date_time_compare(expires, now) <= 0;
+            g_date_time_unref(now);
+            return expired;
+        };
+        Vector<CookieChange> changes;
+        auto removal = [&] {
+            if (newCookie)
+                return CookieChangeCause::Overwrite;
+            if (session->m_deletingCookieExplicitlySummit)
+                return CookieChangeCause::Explicit;
+            return hasExpired(oldCookie) ? CookieChangeCause::Expired : CookieChangeCause::ExpiredOverwrite;
+        };
+        if (oldCookie)
+            changes.append({ Cookie(oldCookie), true, removal() });
+        if (newCookie)
+            changes.append({ Cookie(newCookie), false, CookieChangeCause::Explicit });
+        if (!changes.isEmpty())
+            session->m_cookieChangesHandler(WTF::move(changes));
+    }
+#endif
 
 #if HAVE(COOKIE_CHANGE_LISTENER_API)
     if (session->m_cookieChangeObservers.isEmpty())
@@ -173,6 +207,23 @@ void NetworkStorageSession::setCookieStorage(GRefPtr<SoupCookieJar>&& jar)
     }
 #endif
 }
+
+// Deletions this session makes, which its jar's "changed" signal reports
+// while they are made.
+void NetworkStorageSession::deleteCookieExplicitlySummit(SoupCookieJar* jar, SoupCookie* cookie) const
+{
+#if USE(SUMMIT_COOKIE_CHANGES)
+    SetForScope deleting { m_deletingCookieExplicitlySummit, true };
+#endif
+    soup_cookie_jar_delete_cookie(jar, cookie);
+}
+
+#if USE(SUMMIT_COOKIE_CHANGES)
+void NetworkStorageSession::setCookieChangesHandler(Function<void(Vector<CookieChange>&&)>&& handler)
+{
+    m_cookieChangesHandler = WTF::move(handler);
+}
+#endif
 
 void NetworkStorageSession::setCookieObserverHandler(Function<void ()>&& handler)
 {
@@ -542,7 +593,7 @@ void NetworkStorageSession::replaceCookies(const Vector<Cookie>& cookies)
 void NetworkStorageSession::deleteCookie(const Cookie& cookie, CompletionHandler<void()>&& completionHandler)
 {
     GUniquePtr<SoupCookie> targetCookie(cookie.toSoupCookie());
-    soup_cookie_jar_delete_cookie(cookieStorage(), targetCookie.get());
+    deleteCookieExplicitlySummit(cookieStorage(), targetCookie.get());
     completionHandler();
 }
 
@@ -562,7 +613,7 @@ void NetworkStorageSession::deleteCookie(const URL&, const URL& url, const Strin
     for (GSList* iter = cookies.get(); iter; iter = g_slist_next(iter)) {
         SoupCookie* cookie = static_cast<SoupCookie*>(iter->data);
         if (!wasDeleted && cookieName == UTF8CStringView::unsafeFromUTF8(soup_cookie_get_name(cookie))) {
-            soup_cookie_jar_delete_cookie(jar, cookie);
+            deleteCookieExplicitlySummit(jar, cookie);
             wasDeleted = true;
         }
     }
@@ -575,7 +626,7 @@ void NetworkStorageSession::deleteAllCookies(CompletionHandler<void()>&& complet
     CookieList cookies(soup_cookie_jar_all_cookies(cookieJar));
     for (GSList* item = cookies.get(); item; item = g_slist_next(item)) {
         auto* cookie = static_cast<SoupCookie*>(item->data);
-        soup_cookie_jar_delete_cookie(cookieJar, cookie);
+        deleteCookieExplicitlySummit(cookieJar, cookie);
     }
 
 #if HAVE(COOKIE_CHANGE_LISTENER_API)
@@ -612,7 +663,7 @@ void NetworkStorageSession::deleteCookiesForHostnames(std::span<const String> ho
                 continue;
 
             if (soup_cookie_domain_matches(cookie, hostNameString.legacyCStringPointer()))
-                soup_cookie_jar_delete_cookie(cookieJar, cookie);
+                deleteCookieExplicitlySummit(cookieJar, cookie);
         }
     }
     completionHandler();

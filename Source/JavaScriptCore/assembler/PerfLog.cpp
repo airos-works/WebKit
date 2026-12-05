@@ -168,7 +168,16 @@ PerfLog::PerfLog()
 {
     {
         m_file = FileSystem::createDumpFile(makeString("jit-"_s, ProfilerSupport::getCurrentThreadID(), "-"_s, WTF::getCurrentProcessID()), ".dump"_s, String { Options::jitDumpDirectory() });
+#if OS(HAIKU)
+        // A directory that is not there (JSC_jitDumpDirectory is often set
+        // by hand) ends the dump, not the process.
+        if (!m_file) {
+            WTFLogAlways("JITDump: cannot create a dump file in %s; no JIT code is recorded", Options::jitDumpDirectory() ? reinterpret_cast<const char*>(Options::jitDumpDirectory()) : "/tmp");
+            return;
+        }
+#else
         RELEASE_ASSERT(m_file);
+#endif
 
         if (Options::useIRDump())
             m_irDumpDirectory = UTF8CString { Options::irDumpDirectory() };
@@ -195,6 +204,10 @@ PerfLog::PerfLog()
 
 void PerfLog::write(const AbstractLocker&, std::span<const uint8_t> data)
 {
+#if OS(HAIKU)
+    if (!m_file)
+        return;
+#endif
     auto result = m_file.write(data);
     RELEASE_ASSERT(result && *result == data.size());
 }

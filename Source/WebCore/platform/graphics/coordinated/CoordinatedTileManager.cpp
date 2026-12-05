@@ -44,6 +44,10 @@
 #if USE(SKIA)
 #include "SkiaPaintingEngine.h"
 #include "SkiaRecordingResult.h"
+#if USE(SUMMIT)
+#include <cstdlib>
+#include <cstring>
+#endif
 #elif USE(CAIRO)
 #include "CairoPaintingContext.h"
 #include "CairoPaintingEngine.h"
@@ -58,7 +62,12 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(CoordinatedTileManager);
 
 static bool canPerformAcceleratedRendering()
 {
+#if PLATFORM(HAIKU)
+    // Where GPU tiles were measured to be faster (SUMMIT_GPU_TILES).
+    return SkiaPaintingEngine::paintsTilesOnGPUHaiku();
+#else
     return ProcessCapabilities::canUseAcceleratedBuffers() && PlatformDisplay::sharedDisplay().skiaGLContext();
+#endif
 }
 
 unsigned CoordinatedTileManager::numberOfPaintingThreads()
@@ -67,7 +76,20 @@ unsigned CoordinatedTileManager::numberOfPaintingThreads()
     static unsigned numberOfThreads = 0;
 
     std::call_once(onceFlag, [] {
+#if PLATFORM(HAIKU)
+        // The shared-memory compositor leaves layout and script work on the
+        // WebProcess main thread. On the 32-logical-core workstation two tile
+        // painters avoided the severe Speedometer stalls seen with eight
+        // (October). On 6 Nov four kept Speedometer level (8.45, 7.89 against
+        // 8.02, 8.48 with two) and raised MotionMark 344 -> 371, whose Design
+        // test is bound by tile painting (six: 390, Speedometer 7.9): a
+        // quarter of the logical cores, two to four. The Pi and the ROCK 5
+        // keep two.
+        numberOfThreads = std::max(2, std::min(4, WTF::numberOfProcessorCores() / 4));
+        numberOfThreads = std::min<unsigned>(numberOfThreads, std::max(1, WTF::numberOfProcessorCores() / 2));
+#else
         numberOfThreads = std::max(1, std::min(8, WTF::numberOfProcessorCores() / 2)); // By default, use half the CPU cores, capped at 8.
+#endif
 
         const char* envString = getenv("WEBKIT_SKIA_TILE_PAINTING_THREADS");
         if (!envString)
@@ -87,6 +109,14 @@ unsigned CoordinatedTileManager::numberOfPaintingThreads()
 
 static Ref<WorkerPool> createWorkerPool()
 {
+#if PLATFORM(HAIKU) && USE(TEXTURE_MAPPER)
+    // GPU tiles are painted with each painting thread's own Skia GL context,
+    // on the process's pool of GPU painting threads.
+    if (canPerformAcceleratedRendering()) {
+        if (RefPtr pool = SkiaPaintingEngine::gpuPaintingWorkerPoolHaiku())
+            return pool.releaseNonNull();
+    }
+#endif
     return WorkerPool::create("SkiaWorker"_s, CoordinatedTileManager::numberOfPaintingThreads());
 }
 
@@ -97,8 +127,17 @@ std::unique_ptr<CoordinatedTileManager> CoordinatedTileManager::create(sk_sp<GrC
 
 CoordinatedTileManager::CoordinatedTileManager(sk_sp<GrContextThreadSafeProxy>&& threadSafeGrContext)
     : m_paintingEngine(SkiaPaintingEngine::create(WTF::move(threadSafeGrContext)))
+#if PLATFORM(HAIKU) && USE(TEXTURE_MAPPER)
+    , m_maxPaintingRunnersSummit(std::max(1u, canPerformAcceleratedRendering() ? SkiaPaintingEngine::numberOfGPUPaintingThreads() : numberOfPaintingThreads()))
+#elif USE(SUMMIT)
+    , m_maxPaintingRunnersSummit(std::max(1u, numberOfPaintingThreads()))
+#endif
     , m_paintingWorkerPool(createWorkerPool())
 {
+#if USE(TEXTURE_MAPPER)
+    // The TextureMapper compositor's GL context is not Skia's: its tiles are recorded and replayed without one.
+    ASSERT(!m_paintingEngine->threadSafeGrContext());
+#endif
 }
 
 CoordinatedTileManager::~CoordinatedTileManager()
@@ -115,12 +154,29 @@ CoordinatedTileManager::~CoordinatedTileManager()
             task.layer->didPaintTile();
         }
     }
+
+#if PLATFORM(HAIKU) && USE(TEXTURE_MAPPER)
+    // The pool may be the process's, which goes on without this manager: its
+    // tasks for this one find the queue empty now, and finish.
+    Locker locker { m_paintingTaskQueueLock };
+    m_paintingRunnersConditionHaiku.wait(m_paintingTaskQueueLock, [&] {
+        assertIsHeld(m_paintingTaskQueueLock);
+        return !m_paintingRunnersSummit;
+    });
+#endif
 }
 
 const sk_sp<GrContextThreadSafeProxy>& CoordinatedTileManager::threadSafeGrContext() const
 {
     return m_paintingEngine->threadSafeGrContext();
 }
+
+#if USE(SUMMIT)
+void CoordinatedTileManager::setThreadSafeGrContextSummit(sk_sp<GrContextThreadSafeProxy>&& threadSafeGrContext)
+{
+    m_paintingEngine->setThreadSafeGrContextSummit(WTF::move(threadSafeGrContext));
+}
+#endif
 
 Ref<SkiaRecordingResult> CoordinatedTileManager::record(const GraphicsLayerCoordinated& layer, const IntRect& recordRect, bool contentsOpaque, float contentsScale, unsigned dirtyTilesCount)
 {
@@ -139,7 +195,12 @@ Ref<CoordinatedTileBuffer> CoordinatedTileManager::scheduleReplay(const Graphics
         if (recording->renderingMode() == RenderingMode::Unaccelerated)
             return CoordinatedUnacceleratedTileBuffer::create(dirtyRect.size(), flags, distance, inScrollDirection, tileRenderingUpdateID);
 
+#if USE(TEXTURE_MAPPER)
+        // A texture of the dirty rect's size, painted with the painting thread's own Skia GL context.
+        return CoordinatedAcceleratedTileBuffer::create(dirtyRect.size(), flags, distance, inScrollDirection, tileRenderingUpdateID);
+#else
         return CoordinatedAcceleratedTileBuffer::create(threadSafeGrContext(), tileRect.size(), flags, distance, inScrollDirection, tileRenderingUpdateID);
+#endif
     }();
 
     Ref platformLayer = layer.coordinatedPlatformLayer();
@@ -156,10 +217,17 @@ Ref<CoordinatedTileBuffer> CoordinatedTileManager::scheduleReplay(const Graphics
         size_t position = std::upper_bound(m_paintingTaskQueue.begin(), m_paintingTaskQueue.end(), priority, [](auto& priority, auto& task) {
             return priority < task.priority;
         }) - m_paintingTaskQueue.begin();
+#if PLATFORM(HAIKU)
+        m_paintingTaskQueue.insert(position, { WTF::move(priority), WTF::move(platformLayer), buffer.copyRef(), recording.copyRef(), tileRect, dirtyRect, !layer.isMaskLayer() });
+#else
         m_paintingTaskQueue.insert(position, { WTF::move(priority), WTF::move(platformLayer), buffer.copyRef(), recording.copyRef(), tileRect, dirtyRect });
+#endif
     }
     WTFEndSignpost(this, QueueTilePaintingTask);
 
+#if USE(SUMMIT)
+    postPaintingTaskSummit();
+#else
     m_paintingWorkerPool->postTask([this] {
         auto task = [&] -> std::optional<PaintingTask> {
             Locker locker { m_paintingTaskQueueLock };
@@ -188,8 +256,84 @@ Ref<CoordinatedTileBuffer> CoordinatedTileManager::scheduleReplay(const Graphics
         else
             task->layer->didPaintPreRenderedTile();
     });
+#endif
     return buffer;
 }
+
+#if USE(SUMMIT)
+// A pool task paints the queue's tasks, in priority order, until none is left, and another is started only while
+// fewer run than the pool has threads: each started task wakes a worker (ParkingLot), and with one task per tile
+// that was 5 % of the web process's main thread in MotionMark on the ROCK 5, hundreds of wakeups a frame; on
+// Android the main thread waited on the pool's lock against the waking workers in Speedometer on the Find N2.
+// SUMMIT_TILE_JOB_RUNNERS=0: one pool task per tile, as upstream.
+void CoordinatedTileManager::postPaintingTaskSummit()
+{
+    static const bool drains = [] {
+        const char* value = getenv("SUMMIT_TILE_JOB_RUNNERS");
+        return !value || strcmp(value, "0");
+    }();
+
+    {
+        Locker locker { m_paintingTaskQueueLock };
+        if (drains && m_paintingRunnersSummit >= m_maxPaintingRunnersSummit)
+            return;
+        ++m_paintingRunnersSummit;
+    }
+
+    m_paintingWorkerPool->postTask([this] {
+        while (true) {
+            std::optional<PaintingTask> task;
+            {
+                Locker locker { m_paintingTaskQueueLock };
+                // Decided under the lock: a task queued after this sees one runner fewer and starts another.
+                if (m_paintingTaskQueue.isEmpty()) {
+                    --m_paintingRunnersSummit;
+#if PLATFORM(HAIKU) && USE(TEXTURE_MAPPER)
+                    m_paintingRunnersConditionHaiku.notifyAll();
+#endif
+                    return;
+                }
+                task = m_paintingTaskQueue.takeLast();
+            }
+
+            paintTaskSummit(WTF::move(*task));
+
+            if (!drains) {
+                Locker locker { m_paintingTaskQueueLock };
+                --m_paintingRunnersSummit;
+#if PLATFORM(HAIKU) && USE(TEXTURE_MAPPER)
+                m_paintingRunnersConditionHaiku.notifyAll();
+#endif
+                return;
+            }
+        }
+    });
+}
+
+void CoordinatedTileManager::paintTaskSummit(PaintingTask&& task)
+{
+    switch (task.buffer->beginPainting()) {
+    case CoordinatedTileBuffer::BeginPaintingResult::Cancelled:
+        return;
+    case CoordinatedTileBuffer::BeginPaintingResult::Failed:
+        break;
+    case CoordinatedTileBuffer::BeginPaintingResult::Started:
+#if PLATFORM(HAIKU)
+        m_paintingEngine->replay(task.buffer, task.recording, task.tileRect, task.dirtyRect, task.mayHaveNoTexture);
+#else
+        m_paintingEngine->replay(task.buffer, task.recording, task.tileRect, task.dirtyRect);
+#endif
+        break;
+    }
+
+    // FIXME: pass tileRenderingUpdateID to didPaintTile() when we support starting next rendering
+    // update while waiting for previous composition.
+    if (auto tileRenderingUpdateID = task.buffer->completePainting())
+        task.layer->didPaintTile();
+    else
+        task.layer->didPaintPreRenderedTile();
+}
+#endif
 
 void CoordinatedTileManager::didFinishRenderingUpdate()
 {

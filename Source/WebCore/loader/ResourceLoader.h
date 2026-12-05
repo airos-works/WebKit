@@ -132,6 +132,11 @@ public:
 #if USE(PROTECTION_SPACE_AUTH_CALLBACK)
     virtual bool canAuthenticateAgainstProtectionSpace(const ProtectionSpace&);
 #endif
+
+#if PLATFORM(HAIKU) && !USE(CURL)
+    bool didReceiveInvalidCertificate(ResourceHandle*, const BCertificate&, const char*) override;
+#endif
+
     virtual void receivedCancellation(const AuthenticationChallenge&);
 
 #if USE(QUICK_LOOK)
@@ -238,6 +243,9 @@ private:
 
 #if USE(SOUP)
     void loadGResource();
+#endif
+#if PLATFORM(HAIKU) && ENABLE(PDFJS)
+    void loadPDFJSResourceHaiku();
 #endif
 
     ResourceRequest m_request;

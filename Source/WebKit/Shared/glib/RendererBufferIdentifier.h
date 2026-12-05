@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if USE(ACCELERATED_SURFACE)
+#if USE(ACCELERATED_SURFACE) || PLATFORM(HAIKU)
 
 #include <wtf/ObjectIdentifier.h>
 
@@ -36,4 +36,4 @@ using RendererBufferIdentifier = AtomicObjectIdentifier<RendererBufferIdentifier
 
 } // namespace WebKit
 
-#endif // USE(ACCELERATED_SURFACE)
+#endif // USE(ACCELERATED_SURFACE) || PLATFORM(HAIKU)

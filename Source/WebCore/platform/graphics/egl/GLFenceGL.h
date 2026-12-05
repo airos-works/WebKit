@@ -22,10 +22,15 @@
 #if HAVE(GL_FENCE)
 
 #include "GLFence.h"
+#include <wtf/RefPtr.h>
 
 typedef struct __GLsync* GLsync;
 
 namespace WebCore {
+
+#if USE(SUMMIT)
+class GLContextState;
+#endif
 
 class GLFenceGL final : public GLFence {
 public:
@@ -34,6 +39,9 @@ public:
     virtual ~GLFenceGL();
 
 private:
+#if USE(SUMMIT)
+    RefPtr<GLContextState> m_contextState;
+#endif
     void clientWait() override;
     void serverWait() override;
 

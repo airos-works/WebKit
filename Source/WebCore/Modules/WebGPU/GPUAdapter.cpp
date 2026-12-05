@@ -56,6 +56,19 @@ GPUAdapter::GPUAdapter(Ref<WebGPU::Adapter>&& backing, Ref<WebGPUIntegration>&& 
 {
 }
 
+#if USE(SUMMIT)
+GPUAdapter::GPUAdapter(Ref<WebGPU::Adapter>&& backing, Ref<WebGPUIntegration>&& gpu, bool hidesInfo)
+    : m_hidesInfo(hidesInfo)
+    , m_backing(WTF::move(backing))
+    , m_gpu(WTF::move(gpu))
+    , m_adapterInfo(m_backing->info())
+    , m_features(GPUSupportedFeatures::create(m_backing->features()))
+    , m_limits(GPUSupportedLimits::create(WebGPUSupportedLimits::create(m_backing->limits())))
+    , m_info(GPUAdapterInfo::create(infoName(), m_adapterInfo.subgroupMinSize, m_adapterInfo.subgroupMaxSize))
+{
+}
+#endif
+
 Ref<GPUSupportedFeatures> GPUAdapter::features() const
 {
     return m_features;
@@ -299,7 +312,13 @@ void GPUAdapter::requestDevice(ScriptExecutionContext& scriptExecutionContext, c
                 promise.reject(Exception(ExceptionCode::OperationError));
             else {
                 auto queueLabel = deviceDescriptor->defaultQueue.label;
-                Ref<GPUDevice> gpuDevice = GPUDevice::create(scriptExecutionContextRef.ptr(), WTF::move(*device), protectedThis->m_gpu.copyRef(), WTF::move(label), deviceDescriptor ? WTF::move(queueLabel) : ""_s, GPUAdapterInfo::create(protectedThis->name(), protectedThis->m_info->subgroupMinSize(), protectedThis->m_info->subgroupMaxSize()));
+                Ref<GPUDevice> gpuDevice = GPUDevice::create(scriptExecutionContextRef.ptr(), WTF::move(*device), protectedThis->m_gpu.copyRef(), WTF::move(label), deviceDescriptor ? WTF::move(queueLabel) : ""_s, GPUAdapterInfo::create(
+#if USE(SUMMIT)
+                    protectedThis->infoName(),
+#else
+                    protectedThis->name(),
+#endif
+                    protectedThis->m_info->subgroupMinSize(), protectedThis->m_info->subgroupMaxSize()));
                 gpuDevice->suspendIfNeeded();
                 promise.resolve(WTF::move(gpuDevice));
             }

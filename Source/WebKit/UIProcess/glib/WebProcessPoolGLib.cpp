@@ -34,6 +34,10 @@
 #include "WebMemoryPressureHandler.h"
 #include "WebProcessCreationParameters.h"
 #include "WebProcessMessages.h"
+#if USE(SUMMIT) && PLATFORM(WPE)
+#include "ScriptTrackingPrivacyFilter.h"
+#include "SummitFingerprinting.h"
+#endif
 #include <WebCore/PlatformDisplay.h>
 #include <WebCore/SystemSettings.h>
 #include <wtf/FileSystem.h>
@@ -178,6 +182,11 @@ void WebProcessPool::platformInitialize(NeedsGlobalStaticInitialization)
 
 void WebProcessPool::platformInitializeWebProcess(const WebProcessProxy& process, WebProcessCreationParameters& parameters)
 {
+#if USE(SUMMIT) && PLATFORM(WPE)
+    // Known fingerprinting scripts (Summit #323, #350),
+    // webkit_summit_fingerprinting_set_script_hosts().
+    parameters.scriptTrackingPrivacyRules = summitFingerprintingScriptRules();
+#endif
 #if ENABLE(WPE_PLATFORM)
     bool usingWPEPlatformAPI = WKWPE::isUsingWPEPlatformAPI();
     if (usingWPEPlatformAPI && !m_availableInputDevicesSignalID) {

@@ -37,15 +37,25 @@ public:
     const SVGLengthValue& y() const LIFETIME_BOUND { return m_y->currentValue(); }
     const SVGLengthValue& width() const LIFETIME_BOUND { return m_width->currentValue(); }
     const SVGLengthValue& height() const LIFETIME_BOUND { return m_height->currentValue(); }
+#if USE(SUMMIT)
+    const SVGLengthValue& rx() const LIFETIME_BOUND { return m_rx ? m_rx->currentValue() : defaultRadius(SVGLengthMode::Width); }
+    const SVGLengthValue& ry() const LIFETIME_BOUND { return m_ry ? m_ry->currentValue() : defaultRadius(SVGLengthMode::Height); }
+#else
     const SVGLengthValue& rx() const LIFETIME_BOUND { return m_rx->currentValue(); }
     const SVGLengthValue& ry() const LIFETIME_BOUND { return m_ry->currentValue(); }
+#endif
 
     SVGAnimatedLength& xAnimated() LIFETIME_BOUND { return m_x; }
     SVGAnimatedLength& yAnimated() LIFETIME_BOUND { return m_y; }
     SVGAnimatedLength& widthAnimated() LIFETIME_BOUND { return m_width; }
     SVGAnimatedLength& heightAnimated() LIFETIME_BOUND { return m_height; }
+#if USE(SUMMIT)
+    SVGAnimatedLength& rxAnimated() LIFETIME_BOUND { return ensureRadius(m_rx, SVGLengthMode::Width); }
+    SVGAnimatedLength& ryAnimated() LIFETIME_BOUND { return ensureRadius(m_ry, SVGLengthMode::Height); }
+#else
     SVGAnimatedLength& rxAnimated() LIFETIME_BOUND { return m_rx; }
     SVGAnimatedLength& ryAnimated() LIFETIME_BOUND { return m_ry; }
+#endif
 
     using PropertyRegistry = SVGPropertyOwnerRegistry<SVGRectElement, SVGGeometryElement>;
 
@@ -66,8 +76,21 @@ private:
     const Ref<SVGAnimatedLength> m_y { SVGAnimatedLength::create(this, SVGLengthMode::Height) };
     const Ref<SVGAnimatedLength> m_width { SVGAnimatedLength::create(this, SVGLengthMode::Width) };
     const Ref<SVGAnimatedLength> m_height { SVGAnimatedLength::create(this, SVGLengthMode::Height) };
+#if USE(SUMMIT)
+    // The corner radii are made when something needs them as properties: an
+    // rx/ry attribute, script (rect.rx), an animation. Most rectangles have
+    // neither, and these were 4 of the 12 allocations of every <rect> (#298).
+    // An untouched radius reads as the default value without making it.
+    friend class SVGRectRadiusAccessor;
+    static const SVGLengthValue& defaultRadius(SVGLengthMode);
+    SVGAnimatedLength& ensureRadius(RefPtr<SVGAnimatedLength>&, SVGLengthMode);
+
+    RefPtr<SVGAnimatedLength> m_rx;
+    RefPtr<SVGAnimatedLength> m_ry;
+#else
     const Ref<SVGAnimatedLength> m_rx { SVGAnimatedLength::create(this, SVGLengthMode::Width) };
     const Ref<SVGAnimatedLength> m_ry { SVGAnimatedLength::create(this, SVGLengthMode::Height) };
+#endif
 };
 
 } // namespace WebCore

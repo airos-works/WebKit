@@ -1,0 +1,16 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// devtools, for an extension's devtools_page and the panels it creates
+// (Summit's own developer tools window shows the panels).
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPIDevToolsHaiku {
+    readonly attribute WebExtensionAPIDevToolsInspectedWindowHaiku inspectedWindow;
+    readonly attribute WebExtensionAPIDevToolsNetworkHaiku network;
+    readonly attribute WebExtensionAPIDevToolsPanelsHaiku panels;
+    readonly attribute WebExtensionAPIDevToolsRecorderHaiku recorder;
+    readonly attribute WebExtensionAPIDevToolsPerformanceHaiku performance;
+};

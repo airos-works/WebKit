@@ -31,6 +31,11 @@
 #include "WebCookieJar.h"
 #include "WebProcess.h"
 #include <WebCore/Cookie.h>
+#if USE(CURL)
+#include "NetworkStorageSession.h"
+#include <WebCore/CookieJarDB.h>
+#include <WebCore/HTTPCookieAcceptPolicy.h>
+#endif
 #include <wtf/Borrow.h>
 #include <wtf/text/StringBuilder.h>
 
@@ -42,7 +47,16 @@ WebCookieCache::~WebCookieCache() = default;
 
 bool WebCookieCache::isSupported()
 {
-#if HAVE(COOKIE_CHANGE_LISTENER_API)
+#if HAVE(COOKIE_CHANGE_LISTENER_API) && USE(CURL)
+    // First-party document.cookie reads are answered here instead of with a
+    // synchronous message to the network process and an SQL query there
+    // (#207). SUMMIT_COOKIE_CACHE=0 sends every read to the network process.
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_COOKIE_CACHE");
+        return !value || strcmp(value, "0");
+    }();
+    return enabled;
+#elif HAVE(COOKIE_CHANGE_LISTENER_API)
     return true;
 #else
     return false;
@@ -171,7 +185,40 @@ void WebCookieCache::pruneCacheIfNecessary()
         clearForHost(*m_hostsWithInMemoryStorage.random());
 }
 
-#if !PLATFORM(COCOA) && !USE(SOUP)
+#if USE(CURL)
+NetworkStorageSession& WebCookieCache::inMemoryStorageSession() LIFETIME_BOUND
+{
+    if (!m_inMemoryStorageSession) {
+        // No Alt-Svc directory: this session never makes requests. The jar it
+        // starts with names the profile's cookie file but is replaced before
+        // anything opens it.
+        m_inMemoryStorageSession = makeUnique<NetworkStorageSession>(WebProcess::singleton().sessionID());
+        m_inMemoryStorageSession->setCookieDatabase(makeUniqueRef<CookieJarDB>(":memory:"_s));
+
+        auto policy = CookieAcceptPolicy::OnlyFromMainDocumentDomain;
+        switch (WebProcess::singleton().ensureNetworkProcessConnection().cookieAcceptPolicy()) {
+        case HTTPCookieAcceptPolicy::AlwaysAccept:
+            policy = CookieAcceptPolicy::Always;
+            break;
+        case HTTPCookieAcceptPolicy::Never:
+            policy = CookieAcceptPolicy::Never;
+            break;
+        case HTTPCookieAcceptPolicy::OnlyFromMainDocumentDomain:
+            policy = CookieAcceptPolicy::OnlyFromMainDocumentDomain;
+            break;
+        case HTTPCookieAcceptPolicy::ExclusivelyFromMainDocumentDomain:
+            policy = CookieAcceptPolicy::ExclusivelyFromMainDocumentDomain;
+            break;
+        }
+        m_inMemoryStorageSession->setCookieAcceptPolicy(policy);
+    }
+    return *m_inMemoryStorageSession;
+}
+
+void WebCookieCache::setOptInCookiePartitioningEnabled(bool)
+{
+}
+#elif !PLATFORM(COCOA) && !USE(SOUP)
 NetworkStorageSession& WebCookieCache::inMemoryStorageSession() LIFETIME_BOUND
 {
     ASSERT_NOT_IMPLEMENTED_YET();

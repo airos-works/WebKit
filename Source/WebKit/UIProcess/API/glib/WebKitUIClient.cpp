@@ -47,6 +47,10 @@
 #include <wtf/glib/GWeakPtr.h>
 #include <wtf/glib/RunLoopSourcePriority.h>
 
+#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM)
+#include <wpe/wpe-platform.h>
+#endif
+
 #if PLATFORM(GTK)
 #include "Display.h"
 #include "GtkUtilities.h"
@@ -233,6 +237,15 @@ private:
             g_signal_handler_disconnect(window, signalID);
 #endif
             return;
+        }
+#elif PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && USE(SUMMIT)
+        // window.resizeTo() and WebDriver's Set Window Rect: the toplevel decides
+        // (Summit for Android: only test windows take them, as air/OS's windows).
+        if (frame.width() > 0 && frame.height() > 0) {
+            if (auto* view = webkit_web_view_get_wpe_view(m_webView)) {
+                if (auto* toplevel = wpe_view_get_toplevel(view))
+                    wpe_toplevel_resize(toplevel, frame.width(), frame.height());
+            }
         }
 #endif // PLATFORM(GTK)
 

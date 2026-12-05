@@ -28,9 +28,14 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/OptionSet.h>
 #include <wtf/Ref.h>
+#include <wtf/RefPtr.h>
 #include <wtf/text/AtomStringHash.h>
 
 namespace WebCore {
+
+#if USE(SUMMIT)
+class GLContextState;
+#endif
 
 #define TEXMAP_ATTRIBUTE_VARIABLES(macro) \
     macro(vertex) \
@@ -85,6 +90,15 @@ class TextureMapperShaderProgram : public RefCounted<TextureMapperShaderProgram>
 public:
     enum Option {
         TextureRGB       = 1L << 0,
+#if USE(SUMMIT)
+        // With TextureRGB: the texture needs no color conversion, or only
+        // red and blue swapped (BGRA data in an RGBA texture, as Skia's
+        // tiles are). Without them every pixel is multiplied by a 4x4 color
+        // matrix, which on the Cubie A7S's PowerVR doubled what a pixel of a
+        // tile cost.
+        TextureRGBIdentity = 1L << 1,
+        TextureBGRA      = 1L << 4,
+#endif
         SolidColor       = 1L << 2,
         Opacity          = 1L << 3,
         Antialiasing     = 1L << 5,
@@ -113,6 +127,7 @@ public:
         ToneMapPQ        = 1L << 28,
         ClampUVBounds    = 1L << 29,
         TextureExternalOESYUV = 1L << 30,
+        MirrorBlurEdges  = 1U << 31,
     };
 
     enum class VariableID {
@@ -134,6 +149,9 @@ public:
     void setMatrix(GLuint, const TransformationMatrix&);
 
 private:
+#if USE(SUMMIT)
+    RefPtr<GLContextState> m_contextState;
+#endif
     TextureMapperShaderProgram(const String& vertexShaderSource, const String& fragmentShaderSource);
 
     GLuint m_vertexShader;

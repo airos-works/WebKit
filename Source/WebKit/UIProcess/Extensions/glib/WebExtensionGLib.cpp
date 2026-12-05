@@ -39,6 +39,8 @@ namespace WebKit {
 static constexpr auto generatedBackgroundPageFilename = "_generated_background_page.html"_s;
 static constexpr auto generatedBackgroundServiceWorkerFilename = "_generated_service_worker.js"_s;
 
+#if !USE(SUMMIT_EXTENSIONS)
+// Summit constructs extensions from a resource path (haiku/WebExtensionHaiku.cpp).
 WebExtension::WebExtension(GFile* resourcesFile, RefPtr<API::Error>& outError)
     : m_manifestJSON(JSON::Value::null())
 {
@@ -63,6 +65,8 @@ WebExtension::WebExtension(GFile* resourcesFile, RefPtr<API::Error>& outError)
         outError = m_errors.last().ptr();
     }
 }
+
+#endif // !USE(SUMMIT_EXTENSIONS)
 
 std::expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForPath(const String& originalPath, CacheResult cacheResult, SuppressNotFoundErrors suppressErrors, AllowInlineResourceURLs allowInlineResourceURLs)
 {

@@ -31,11 +31,25 @@
 
 namespace IPC {
 
+#if OS(HAIKU)
+// Messages up to 32 KB travel inline (MessagePacketHaiku.h); the 64 KB
+// default fifo would fill after a few, and a full socket is slow to wait on
+// (ConnectionHaiku.cpp). 128 KB is the most Haiku allows (#215).
+static void sizeSocketBuffersHaiku(std::array<int, 2>& sockets)
+{
+    const int size = 128 * 1024;
+    for (int socket : sockets) {
+        setsockopt(socket, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+        setsockopt(socket, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+    }
+}
+#endif
+
 SocketPair createPlatformConnection(int socketType, unsigned options)
 {
     std::array<int, 2> sockets;
 
-#if OS(LINUX)
+#if OS(LINUX) || OS(HAIKU)
     if ((options & SetCloexecOnServer) || (options & SetCloexecOnClient)) {
         RELEASE_ASSERT(socketpair(AF_UNIX, socketType | SOCK_CLOEXEC, 0, sockets.data()) != -1);
 
@@ -43,6 +57,9 @@ SocketPair createPlatformConnection(int socketType, unsigned options)
             RELEASE_ASSERT(unsetCloseOnExec(sockets[1]));
         if (!(options & SetCloexecOnClient))
             RELEASE_ASSERT(unsetCloseOnExec(sockets[0]));
+#if OS(HAIKU)
+        sizeSocketBuffersHaiku(sockets);
+#endif
 
         return { { sockets[0], UnixFileDescriptor::Adopt }, { sockets[1], UnixFileDescriptor::Adopt } };
     }
@@ -54,6 +71,9 @@ SocketPair createPlatformConnection(int socketType, unsigned options)
         RELEASE_ASSERT(setCloseOnExec(sockets[1]));
     if (options & SetCloexecOnClient)
         RELEASE_ASSERT(setCloseOnExec(sockets[0]));
+#if OS(HAIKU)
+    sizeSocketBuffersHaiku(sockets);
+#endif
 
     return { { sockets[0], UnixFileDescriptor::Adopt }, { sockets[1], UnixFileDescriptor::Adopt } };
 }

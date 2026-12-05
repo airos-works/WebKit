@@ -27,6 +27,9 @@
 
 #include "APIObject.h"
 #include <WebCore/Cookie.h>
+#if USE(SUMMIT_COOKIE_CHANGES)
+#include <WebCore/CookieChange.h>
+#endif
 #include <pal/SessionID.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/Forward.h>
@@ -57,6 +60,9 @@ class HTTPCookieStoreObserver : public RefCountedAndCanMakeWeakPtr<HTTPCookieSto
 public:
     virtual ~HTTPCookieStoreObserver() { }
     virtual void cookiesDidChange(HTTPCookieStore&) = 0;
+#if USE(SUMMIT_COOKIE_CHANGES)
+    virtual void cookiesDidChange(HTTPCookieStore& store, const Vector<WebCore::CookieChange>&) { cookiesDidChange(store); }
+#endif
 };
 
 class HTTPCookieStore final : public ObjectImpl<Object::Type::HTTPCookieStore> {
@@ -72,6 +78,11 @@ public:
     void cookiesForURL(WTF::URL&&, CompletionHandler<void(Vector<WebCore::Cookie>&&)>&&, RefPtr<WTF::WorkQueue> replyQueue = nullptr);
     void setCookies(Vector<WebCore::Cookie>&&, CompletionHandler<void()>&&);
     void deleteCookie(const WebCore::Cookie&, CompletionHandler<void()>&&);
+#if (PLATFORM(HAIKU) && USE(CURL)) || USE(SUMMIT_EXTENSIONS)
+    // Summit's cookies API: whether the store took the cookie, and the cookie as stored.
+    void setCookieWithResult(const WebCore::Cookie&, CompletionHandler<void(bool, std::optional<WebCore::Cookie>&&)>&&);
+    void deleteCookieWithResult(const WebCore::Cookie&, CompletionHandler<void(bool)>&&);
+#endif
     void deleteCookiesForHostnames(const Vector<WTF::String>&, CompletionHandler<void()>&&);
     
     void deleteAllCookies(CompletionHandler<void()>&&);
@@ -83,6 +94,13 @@ public:
     void unregisterObserver(HTTPCookieStoreObserver&);
 
     void cookiesDidChange();
+#if USE(SUMMIT_COOKIE_CHANGES)
+    void cookiesDidChange(const Vector<WebCore::CookieChange>&);
+#endif
+#if (PLATFORM(HAIKU) && USE(CURL)) || USE(SUMMIT_EXTENSIONS)
+    PAL::SessionID sessionID() const { return m_sessionID; }
+    bool hasObservers() const { return !m_observers.isEmptyIgnoringNullReferences(); }
+#endif
 
     void filterAppBoundCookies(Vector<WebCore::Cookie>&&, CompletionHandler<void(Vector<WebCore::Cookie>&&)>&&);
 

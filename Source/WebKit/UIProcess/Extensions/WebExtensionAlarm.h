@@ -34,6 +34,7 @@
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
 #include <wtf/RunLoop.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/WallTime.h>
 
 namespace WebKit {
 
@@ -58,6 +59,21 @@ public:
         schedule();
     }
 
+#if USE(SUMMIT_EXTENSIONS)
+    // A saved alarm, due at a time of the wall clock (restored at launch).
+    WebExtensionAlarm(String name, WallTime scheduledTime, Seconds repeatInterval, Function<void(WebExtensionAlarm&)>&& handler)
+        : m_parameters({ name, std::max(0_s, scheduledTime - WallTime::now()), repeatInterval, MonotonicTime::nan() })
+        , m_handler(WTF::move(handler))
+    {
+        ASSERT(!name.isNull());
+        scheduleAt(scheduledTime);
+    }
+
+    // When it fires next, by the wall clock, which runs on while the
+    // computer sleeps (the monotonic clock may not).
+    WallTime scheduledWallTime() const { return m_scheduledWallTime; }
+#endif
+
     const WebExtensionAlarmParameters& parameters() const LIFETIME_BOUND { return m_parameters; }
 
     const String& name() const LIFETIME_BOUND { return m_parameters.name; }
@@ -68,6 +84,11 @@ public:
 private:
     void schedule();
     void fire();
+#if USE(SUMMIT_EXTENSIONS)
+    void scheduleAt(WallTime);
+    void armTimer();
+    WallTime m_scheduledWallTime;
+#endif
 
     WebExtensionAlarmParameters m_parameters;
 

@@ -688,6 +688,14 @@ void ManualSlotAssignment::slotManualAssignmentDidChange(HTMLSlotElement& slot, 
     RenderTreeUpdater::tearDownRenderersAfterSlotChange(*shadowRootHost);
     shadowRootHost->invalidateStyleForSubtree();
 
+    // A dir=auto slot takes its direction from its assigned nodes.
+    if (slot.selfOrPrecedingNodesAffectDirAuto())
+        slot.updateEffectiveTextDirection();
+    for (Ref affectedSlot : affectedSlots) {
+        if (affectedSlot->selfOrPrecedingNodesAffectDirAuto())
+            affectedSlot->updateEffectiveTextDirection();
+    }
+
     if (!shadowRoot.shouldFireSlotchangeEvent())
         return;
 
@@ -711,6 +719,8 @@ void ManualSlotAssignment::didRemoveManuallyAssignedNode(HTMLSlotElement& slot, 
     ++m_slottableVersion;
     RenderTreeUpdater::tearDownRenderersAfterSlotChange(*shadowRootHost);
     shadowRootHost->invalidateStyleForSubtree();
+    if (slot.selfOrPrecedingNodesAffectDirAuto())
+        slot.updateEffectiveTextDirection();
     if (shadowRoot.shouldFireSlotchangeEvent())
         slot.enqueueSlotChangeEvent();
 }

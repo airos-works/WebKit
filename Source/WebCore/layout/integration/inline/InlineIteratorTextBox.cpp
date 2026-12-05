@@ -89,6 +89,15 @@ TextBoxIterator lineLeftmostTextBoxFor(const RenderText& text)
     return { };
 }
 
+TextBoxIterator textBoxForTextOffset(const RenderText& text, unsigned offset)
+{
+    if (offset && !text.needsVisualReordering()) {
+        if (CheckedPtr lineLayout = LayoutIntegration::LineLayout::containing(text))
+            return lineLayout->textBoxForTextOffset(text, offset);
+    }
+    return lineLeftmostTextBoxFor(text);
+}
+
 TextBox textBoxFor(const LayoutIntegration::InlineContent& content, const InlineDisplay::Box& box)
 {
     return textBoxFor(content, content.indexForBox(box));

@@ -29,8 +29,7 @@ partial interface mixin GlobalEventHandlers {
     attribute EventHandler onlostpointercapture;
     attribute EventHandler onpointerdown;
     attribute EventHandler onpointermove;
-    // FIXME: Implement this.
-    // [SecureContext] attribute EventHandler onpointerrawupdate;
+    [Conditional=POINTER_RAW_UPDATE, SecureContext] attribute EventHandler onpointerrawupdate;
     attribute EventHandler onpointerup;
     attribute EventHandler onpointercancel;
     attribute EventHandler onpointerover;

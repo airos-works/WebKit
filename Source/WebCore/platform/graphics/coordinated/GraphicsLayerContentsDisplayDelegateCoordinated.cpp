@@ -38,11 +38,17 @@ GraphicsLayerContentsDisplayDelegateCoordinated::~GraphicsLayerContentsDisplayDe
 
 void GraphicsLayerContentsDisplayDelegateCoordinated::setDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& displayBuffer)
 {
+#if USE(SUMMIT)
+    Locker locker { m_displayBufferLock };
+#endif
     m_displayBuffer = WTF::move(displayBuffer);
 }
 
 std::unique_ptr<CoordinatedPlatformLayerBuffer> GraphicsLayerContentsDisplayDelegateCoordinated::takeDisplayBuffer()
 {
+#if USE(SUMMIT)
+    Locker locker { m_displayBufferLock };
+#endif
     return WTF::move(m_displayBuffer);
 }
 
@@ -53,8 +59,18 @@ void GraphicsLayerContentsDisplayDelegateCoordinated::display(CoordinatedPlatfor
     assertIsHeld(layer.lock());
 #endif
 
+#if USE(SUMMIT)
+    std::unique_ptr<CoordinatedPlatformLayerBuffer> displayBuffer;
+    {
+        Locker locker { m_displayBufferLock };
+        displayBuffer = WTF::move(m_displayBuffer);
+    }
+    if (displayBuffer)
+        layer.setContentsBuffer(WTF::move(displayBuffer), WTF::move(dirtyRegion));
+#else
     if (m_displayBuffer)
         layer.setContentsBuffer(WTF::move(m_displayBuffer), WTF::move(dirtyRegion));
+#endif
 }
 
 } // namespace WebCore

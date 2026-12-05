@@ -1,0 +1,13 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    UseCPPAPI
+] interface WebExtensionAPIPrivacy {
+
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumIPHandlingPolicy] readonly attribute any IPHandlingPolicy;
+    readonly attribute WebExtensionAPIPrivacyCategory network;
+    readonly attribute WebExtensionAPIPrivacyCategory services;
+    readonly attribute WebExtensionAPIPrivacyCategory websites;
+};

@@ -60,6 +60,11 @@ bool MediaSourceInterfaceMainThread::isEnded() const
     return m_mediaSource->isEnded();
 }
 
+bool MediaSourceInterfaceMainThread::isPlaybackEnded() const
+{
+    return m_mediaSource->isPlaybackEnded();
+}
+
 MediaTime MediaSourceInterfaceMainThread::duration() const
 {
     return m_mediaSource->duration();

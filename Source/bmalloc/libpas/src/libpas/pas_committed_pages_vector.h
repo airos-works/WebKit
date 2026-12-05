@@ -55,7 +55,7 @@ static inline bool pas_committed_pages_vector_is_committed(pas_committed_pages_v
                                                            size_t page_index)
 {
     PAS_ASSERT(page_index < vector->size);
-#if PAS_OS(LINUX) || PAS_OS(WINDOWS)
+#if PAS_OS(LINUX) || PAS_OS(WINDOWS) || PAS_OS(HAIKU)
     return vector->raw_data[page_index];
 #else
     return vector->raw_data[page_index] & (MINCORE_REFERENCED |

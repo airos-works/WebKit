@@ -30,9 +30,14 @@
 #include "GLContext.h"
 #include "MIMETypeRegistry.h"
 #include "NativeImage.h"
+#if USE(JPEGXR)
+#include "JPEGXRCodec.h"
+#endif
 #include "PlatformDisplay.h"
 
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+#include <skia/core/SkBitmap.h>
+#include <skia/core/SkColorSpace.h>
 #include <skia/core/SkData.h>
 #include <skia/core/SkImage.h>
 #include <skia/core/SkStream.h>
@@ -130,6 +135,25 @@ Vector<uint8_t> platformEncodeData(const NativeImage& nativeImage, const String&
     auto image = nativeImage.platformImage();
     if (!image)
         return { };
+
+#if USE(JPEGXR)
+    if (equalLettersIgnoringASCIICase(mimeType, "image/vnd.ms-photo"_s) || equalLettersIgnoringASCIICase(mimeType, "image/jxr"_s)) {
+        if (image->width() <= 0 || image->height() <= 0 || image->width() > 16384 || image->height() > 16384
+            || static_cast<uint64_t>(image->width()) * image->height() > 64 * 1024 * 1024)
+            return { };
+        if (image->isTextureBacked() && !PlatformDisplay::sharedDisplay().skiaGLContext()->makeContextCurrent())
+            return { };
+        SkBitmap bitmap;
+        auto info = SkImageInfo::Make(image->width(), image->height(), kRGBA_8888_SkColorType,
+            kUnpremul_SkAlphaType, SkColorSpace::MakeSRGB());
+        if (!bitmap.tryAllocPixels(info) || !image->readPixels(nativeImage.grContext(), info,
+                bitmap.getPixels(), bitmap.rowBytes(), 0, 0))
+            return { };
+        auto encoded = encodeJPEGXR(unsafeMakeSpan(static_cast<const uint8_t*>(bitmap.getPixels()), bitmap.computeByteSize()),
+            image->width(), image->height(), bitmap.rowBytes(), quality);
+        return std::span<const uint8_t>(encoded);
+    }
+#endif
 
     if (image->isTextureBacked()) {
         auto data = encodeAcceleratedImage(nativeImage, mimeType, quality);

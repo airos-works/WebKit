@@ -32,11 +32,19 @@
 
 namespace WebCore {
 
-Ref<RTCEncodedVideoFrame> RTCEncodedVideoFrame::create(RTCEncodedVideoFrame& frame, const Options& options)
+ExceptionOr<Ref<RTCEncodedVideoFrame>> RTCEncodedVideoFrame::create(ScriptExecutionContext& context, RTCEncodedVideoFrame& frame, const Options& options)
 {
+    // A copy is made as a structured clone is: a frame that was written or
+    // whose data was transferred has nothing left to copy.
+    if (frame.isDetached())
+        return Exception { ExceptionCode::DataCloneError, "The frame was consumed or its data is detached"_s };
+
     auto rtcFrame = frame.serialize();
-    if (options.metadata)
-        rtcFrame->setOptions(*options.metadata);
+    if (options.metadata) {
+        auto& metadata = *options.metadata;
+        rtcFrame->setOptions(metadata);
+        setTimingOptions(context, rtcFrame, metadata.receiveTime, metadata.captureTime, metadata.senderCaptureTimeOffset);
+    }
     return create(WTF::move(rtcFrame));
 }
 
@@ -48,10 +56,18 @@ RTCEncodedVideoFrame::RTCEncodedVideoFrame(Ref<RTCRtpTransformableFrame>&& frame
 
 RTCEncodedVideoFrame::~RTCEncodedVideoFrame() = default;
 
-const RTCEncodedVideoFrame::Metadata& RTCEncodedVideoFrame::getMetadata()
+void RTCEncodedVideoFrame::willBeConsumed()
+{
+    // getMetadata() reads the platform frame on first use.
+    if (!m_metadata)
+        m_metadata = m_frame->videoMetadata();
+}
+
+const RTCEncodedVideoFrame::Metadata& RTCEncodedVideoFrame::getMetadata(ScriptExecutionContext& context)
 {
     if (!m_metadata)
         m_metadata = m_frame->videoMetadata();
+    readTiming(context, m_metadata->receiveTime, m_metadata->captureTime, m_metadata->senderCaptureTimeOffset);
     return *m_metadata;
 }
 

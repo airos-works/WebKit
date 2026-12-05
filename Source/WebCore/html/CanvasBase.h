@@ -132,6 +132,15 @@ public:
     void recordLastFillText(const String&);
 
     void setNoiseInjectionSalt(NoiseInjectionHashSalt salt) { m_canvasNoiseHashSalt = salt; }
+#if USE(SUMMIT)
+    // Fingerprinting protection's salt for this canvas (Summit #322).
+    std::optional<NoiseInjectionHashSalt> noiseInjectionSalt() const
+    {
+        if (!m_canvasNoiseHashSalt)
+            return std::nullopt;
+        return *m_canvasNoiseHashSalt;
+    }
+#endif
     bool havePendingCanvasNoiseInjection() const { return m_canvasNoiseInjection.haveDirtyRects(); }
 
     RefPtr<ImageBuffer> createImageForNoiseInjection() const;

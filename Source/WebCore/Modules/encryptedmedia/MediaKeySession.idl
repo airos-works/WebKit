@@ -32,6 +32,7 @@
     EnabledBySetting=EncryptedMediaAPIEnabled,
     ExportToWrappedFunction,
     DisabledByQuirk=hasBrokenEncryptedMediaAPISupport,
+    SecureContext,
     Exposed=Window
 ] interface MediaKeySession : EventTarget {
     readonly attribute DOMString sessionId;

@@ -75,6 +75,9 @@ private:
 
     bool didReceiveFunctionData(FunctionCodeIndex, const FunctionData&) final;
     void didFinishParsing() final;
+#if USE(SUMMIT)
+    void enqueuePendingFunctionsHaiku();
+#endif
     void didComplete() WTF_REQUIRES_LOCK(m_lock);
     void completeIfNecessary() WTF_REQUIRES_LOCK(m_lock);
     RefPtr<DeferredWorkTimer::Ticket> takeTicketIfActive();
@@ -87,6 +90,12 @@ private:
     std::optional<WebAssemblyCompileOptions> m_compileOptions WTF_GUARDED_BY_LOCK(m_lock);
     Lock m_lock;
     unsigned m_remainingCompilationRequests { 0 };
+#if USE(SUMMIT)
+    // Functions received but not yet given to the worklist (see didReceiveFunctionData).
+    uint32_t m_pendingFunctionStartHaiku { 0 };
+    unsigned m_pendingFunctionCountHaiku { 0 };
+    size_t m_pendingFunctionBytesHaiku { 0 };
+#endif
     ThreadSafeWeakPtr<DeferredWorkTimer::Ticket> m_ticket;
     const Ref<Wasm::ModuleInformation> m_info;
     StreamingParser m_parser;

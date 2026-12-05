@@ -39,6 +39,7 @@
 #include "JSMediaKeySystemAccess.h"
 #include "Logging.h"
 #include "MediaKeySystemRequest.h"
+#include "PermissionsPolicy.h"
 #include <JavaScriptCore/HeapCellInlines.h>
 #include <wtf/Borrow.h>
 #include <wtf/text/StringBuilder.h>
@@ -95,6 +96,12 @@ void NavigatorEME::requestMediaKeySystemAccess(Navigator& navigator, Document& d
     if (keySystem.isEmpty() || supportedConfigurations.isEmpty()) {
         infoLog(logger, identifier, "Rejected: empty keySystem(", keySystem.isEmpty(), ") or empty supportedConfigurations(", supportedConfigurations.isEmpty(), ")");
         promise->reject(ExceptionCode::TypeError);
+        return;
+    }
+
+    if (!document.isSecureContext()
+        || !PermissionsPolicy::isFeatureEnabled(PermissionsPolicy::Feature::EncryptedMedia, document)) {
+        promise->reject(Exception { ExceptionCode::SecurityError, "Encrypted media is not allowed in this document."_s });
         return;
     }
 

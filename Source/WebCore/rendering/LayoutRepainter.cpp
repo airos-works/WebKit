@@ -44,12 +44,22 @@ LayoutRepainter::LayoutRepainter(RenderElement& renderer, std::optional<CheckFor
     m_oldRects = m_renderer->rectsForRepaintingAfterLayout(m_repaintContainer, m_repaintOutlineBounds);
 }
 
+#if USE(SUMMIT)
+// In RenderBlock.cpp.
+bool summitItemLayoutComparesBoundsOnlyHaiku(const RenderElement&);
+#endif
+
 bool LayoutRepainter::repaintAfterLayout()
 {
     if (!m_checkForRepaint)
         return false;
 
     auto requiresFullRepaint = m_forceFullRepaint || m_renderer->selfNeedsLayout() ? RequiresFullRepaint::Yes : RequiresFullRepaint::No;
+#if USE(SUMMIT)
+    // Laid out only because its container asked: repainted, if at all, when the whole layout is done.
+    if (requiresFullRepaint == RequiresFullRepaint::Yes && !m_forceFullRepaint && summitItemLayoutComparesBoundsOnlyHaiku(m_renderer.get()))
+        return false;
+#endif
     // Outline bounds are not used if we're doing a full repaint.
     auto newRects = m_renderer->rectsForRepaintingAfterLayout(m_repaintContainer, (requiresFullRepaint == RequiresFullRepaint::Yes) ? RepaintOutlineBounds::No : m_repaintOutlineBounds);
     return m_renderer->repaintAfterLayoutIfNeeded(m_repaintContainer.get(), requiresFullRepaint, m_oldRects, newRects);

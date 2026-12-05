@@ -32,12 +32,19 @@ struct WebKit::WebExtensionWindowParameters {
 
     std::optional<Vector<WebKit::WebExtensionTabParameters>> tabs;
 
-#if PLATFORM(COCOA)
+#if PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS)
     std::optional<WebCore::DoubleRect> frame;
 #endif
 
     std::optional<bool> focused;
     std::optional<bool> privateBrowsing;
+#if USE(SUMMIT_EXTENSIONS)
+    std::optional<String> title;
+    std::optional<String> titlePreface;
+    std::optional<String> cookieStoreIdentifier;
+    std::optional<bool> allowScriptsToClose;
+    std::optional<bool> drawAttention;
+#endif
 };
 
 [Nested] enum class WebKit::WebExtensionWindow::PopulateTabs : bool;

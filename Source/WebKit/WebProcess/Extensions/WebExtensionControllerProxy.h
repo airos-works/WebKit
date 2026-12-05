@@ -37,6 +37,7 @@
 
 namespace WebCore {
 class DOMWrapperWorld;
+class ResourceError;
 }
 
 namespace WebKit {
@@ -75,8 +76,15 @@ public:
     void didStartProvisionalLoadForFrame(WebPage&, WebFrame&, const URL&);
     void didCommitLoadForFrame(WebPage&, WebFrame&, const URL&);
     void didFinishLoadForFrame(WebPage&, WebFrame&, const URL&);
+#if USE(SUMMIT_EXTENSIONS)
+    // #375: webNavigation.onErrorOccurred carries the error, and
+    // onDOMContentLoaded fires at the document's DOMContentLoaded.
+    void didFailLoadForFrame(WebPage&, WebFrame&, const URL&, const WebCore::ResourceError&);
+    void didFinishDocumentLoadForFrameHaiku(WebPage&, WebFrame&, const URL&);
+#else
     // FIXME: Include the error here.
     void didFailLoadForFrame(WebPage&, WebFrame&, const URL&);
+#endif
 
     NODELETE RefPtr<WebExtensionContextProxy> extensionContext(const String& uniqueIdentifier) const;
     RefPtr<WebExtensionContextProxy> extensionContext(const URL&) const;

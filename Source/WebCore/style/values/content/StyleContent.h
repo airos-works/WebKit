@@ -30,6 +30,7 @@
 #include <WebCore/StyleImageWrapper.h>
 #include <WebCore/StyleString.h>
 #include <WebCore/StyleValueTypes.h>
+#include <wtf/text/StringBuilder.h>
 
 namespace WebCore {
 
@@ -55,8 +56,6 @@ namespace Style {
 //    <leader()>
 //    <target>
 
-// MISSING from <alt-content>:
-//   <counter>
 
 struct ContentText {
     String text;
@@ -107,11 +106,14 @@ struct Content {
     using Glyph = ContentGlyph;
     using VisibleContentListItem = Variant<Text, Image, Counter, Quote, Glyph>;
     using VisibleContentList = SpaceSeparatedFixedVector<VisibleContentListItem>;
+    // Adjacent strings (and attr() values) are joined into one Text when the style is built.
+    using AltContentListItem = Variant<Text, Counter>;
+    using AltContentList = SpaceSeparatedFixedVector<AltContentListItem>;
 
     // FIXME: This struct could be optimized down to a pointer when unused by using TrailingArray.
     struct Data {
         VisibleContentList visible;
-        Markable<String> alt;
+        std::optional<AltContentList> alt;
 
         bool operator==(const Data&) const = default;
     };
@@ -145,7 +147,11 @@ struct Content {
         return WTF::switchOn(m_value, std::forward<F>(f)...);
     }
 
-    NODELETE WTF::String altText() const;
+    // Null when there is no alternative text, which is distinct from empty. Counters, which only
+    // the renderer can resolve, are left out; altText(counterText) takes their text from counterText.
+    WTF::String altText() const;
+    template<typename CounterText> WTF::String altText(NOESCAPE const CounterText&) const;
+    bool altTextHasCounters() const;
 
     bool operator==(const Content&) const = default;
 
@@ -153,6 +159,21 @@ private:
     // FIXME: If Data is converted to be pointer sized when unused using TrailingArray (see above), this can be converted to use a CompactVariant.
     Variant<CSS::Keyword::None, CSS::Keyword::Normal, Data> m_value;
 };
+
+template<typename CounterText> WTF::String Content::altText(NOESCAPE const CounterText& counterText) const
+{
+    auto* data = tryData();
+    if (!data || !data->alt)
+        return nullString();
+    StringBuilder builder;
+    for (auto& item : *data->alt) {
+        WTF::switchOn(item,
+            [&](const Text& text) { builder.append(text.text.value); },
+            [&](const Counter& counter) { builder.append(counterText(counter)); }
+        );
+    }
+    return builder.toString();
+}
 
 template<size_t I> const auto& get(const Content::Data& value)
 {

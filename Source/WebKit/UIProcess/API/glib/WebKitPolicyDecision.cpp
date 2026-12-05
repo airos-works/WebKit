@@ -49,6 +49,12 @@ using namespace WebKit;
 
 struct _WebKitPolicyDecisionPrivate {
     RefPtr<WebFramePolicyListenerProxy> listener;
+#if USE(SUMMIT) && PLATFORM(WPE)
+    // Summit's policies for the navigation (its protections for the site:
+    // the content blocker, #346, and fingerprinting, #350), merged into what
+    // the application decides.
+    Function<RefPtr<API::WebsitePolicies>(API::WebsitePolicies*)> summitPolicies;
+#endif
 };
 
 WEBKIT_DEFINE_ABSTRACT_TYPE(WebKitPolicyDecision, webkit_policy_decision, G_TYPE_OBJECT)
@@ -63,6 +69,13 @@ void webkitPolicyDecisionSetListener(WebKitPolicyDecision* decision, Ref<WebFram
 {
     decision->priv->listener = WTF::move(listener);
 }
+
+#if USE(SUMMIT) && PLATFORM(WPE)
+void webkitPolicyDecisionSetSummitPolicies(WebKitPolicyDecision* decision, Function<RefPtr<API::WebsitePolicies>(API::WebsitePolicies*)>&& policies)
+{
+    decision->priv->summitPolicies = WTF::move(policies);
+}
+#endif
 
 static void webkit_policy_decision_class_init(WebKitPolicyDecisionClass* decisionClass)
 {
@@ -84,6 +97,13 @@ void webkit_policy_decision_use(WebKitPolicyDecision* decision)
         return;
 
     auto listener = std::exchange(decision->priv->listener, nullptr);
+#if USE(SUMMIT) && PLATFORM(WPE)
+    if (auto summitPolicies = std::exchange(decision->priv->summitPolicies, nullptr)) {
+        RefPtr policies = summitPolicies(nullptr);
+        listener->use(policies.get());
+        return;
+    }
+#endif
     listener->use();
 }
 
@@ -114,6 +134,13 @@ void webkit_policy_decision_use_with_policies(WebKitPolicyDecision* decision, We
 
     auto listener = std::exchange(decision->priv->listener, nullptr);
 
+#if USE(SUMMIT) && PLATFORM(WPE)
+    if (auto summitPolicies = std::exchange(decision->priv->summitPolicies, nullptr)) {
+        RefPtr merged = summitPolicies(webkitWebsitePoliciesGetWebsitePolicies(policies));
+        listener->use(merged.get());
+        return;
+    }
+#endif
     listener->use(webkitWebsitePoliciesGetWebsitePolicies(policies));
 }
 

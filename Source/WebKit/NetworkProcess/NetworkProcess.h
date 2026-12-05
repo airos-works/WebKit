@@ -43,6 +43,9 @@
 #include "WebResourceLoadStatisticsStore.h"
 #include "WebsiteData.h"
 #include <JavaScriptCore/ConsoleTypes.h>
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+#include <WebCore/CurlNetworkSettingsHaiku.h>
+#endif
 #include <WebCore/ClientOrigin.h>
 #include <WebCore/CrossSiteNavigationDataTransfer.h>
 #include <WebCore/DeferredFetchIdentifier.h>
@@ -126,6 +129,9 @@ class NetworkConnectionToWebProcess;
 class NetworkProcessSupplement;
 class NetworkProximityManager;
 class NetworkResourceLoader;
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+class NetworkStreamFilterChainHaiku;
+#endif
 class NetworkStorageManager;
 class ProcessAssertion;
 class RTCDataChannelRemoteManagerProxy;
@@ -542,6 +548,52 @@ public:
     void isEnhancedSecurityLink(const URL&, CompletionHandler<void(bool)>&&);
 #endif
 
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // Fast path for blocking webRequest: loads consult the UI process only for
+    // phases that currently have a live blocking listener somewhere.
+    void setWebRequestBlockingPhasesHaiku(uint8_t phases) { m_webRequestBlockingPhasesHaiku = phases; }
+    uint8_t webRequestBlockingPhasesHaiku() const { return m_webRequestBlockingPhasesHaiku; }
+    // The extensions' declarativeNetRequest rule lists (by content rule list
+    // identifier), the one whose header modifications win first (#366).
+    // Each list applies its header actions only to the URLs of its
+    // extension's host permissions (as DocumentLoader's active action patterns).
+    void setDeclarativeNetRequestOrderHaiku(Vector<std::pair<String, Vector<String>>>&&);
+    const Vector<String>& declarativeNetRequestOrderHaiku() const LIFETIME_BOUND { return m_declarativeNetRequestOrderHaiku; }
+    bool declarativeNetRequestAppliesHaiku(const String& identifier, const URL&) const;
+    // Loads of pages with extensions, by resource load identifier (the
+    // webRequest requestId), and Firefox's StreamFilters (#383).
+    void registerWebExtensionLoadHaiku(uint64_t resourceLoadIdentifier, NetworkResourceLoader&);
+    void unregisterWebExtensionLoadHaiku(uint64_t resourceLoadIdentifier);
+    NetworkResourceLoader* webExtensionLoadHaiku(uint64_t resourceLoadIdentifier) const;
+    void attachStreamFilterHaiku(uint64_t resourceLoadIdentifier, WebCore::ProcessIdentifier, uint64_t filterIdentifier, CompletionHandler<void(bool)>&&);
+    void registerStreamFilterHaiku(WebCore::ProcessIdentifier, uint64_t filterIdentifier, uint64_t resourceLoadIdentifier);
+    void unregisterStreamFilterHaiku(WebCore::ProcessIdentifier, uint64_t filterIdentifier);
+    // The load a filter belongs to (it has a chain).
+    NetworkResourceLoader* streamFilterLoaderHaiku(WebCore::ProcessIdentifier, uint64_t filterIdentifier) const;
+    void webProcessConnectionDidCloseForStreamFiltersHaiku(WebCore::ProcessIdentifier);
+#endif
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    void setCloakedTrackerHostsHaiku(Vector<String>&&);
+    void setCloakedTrackerCheckHaiku(WebPageProxyIdentifier page, bool checks)
+    {
+        if (checks)
+            m_cloakCheckOffPagesHaiku.remove(page);
+        else
+            m_cloakCheckOffPagesHaiku.add(page);
+    }
+    bool checksCloakedTrackersHaiku(std::optional<WebPageProxyIdentifier> page) const { return !page || !m_cloakCheckOffPagesHaiku.contains(*page); }
+    void setNetworkSettingsHaiku(PAL::SessionID, String&& json);
+    // The session's settings (BWebKitContext::SetNetworkSettings); null when
+    // the application set none.
+    RefPtr<WebCore::CurlNetworkSettingsHaiku> networkSettingsHaiku(PAL::SessionID sessionID) const { return m_networkSettingsHaiku.get(sessionID); }
+#endif
+#if USE(SOUP) && USE(SUMMIT)
+    // A Tor session's settings (NetworkSessionSoup::setTorSettingsSummit),
+    // kept for a session made after them.
+    void setTorSettingsSoup(PAL::SessionID, String&& json);
+    String torSettingsSoup(PAL::SessionID sessionID) const { return m_torSettingsSoup.get(sessionID); }
+#endif
+
 private:
     NetworkProcess();
 
@@ -782,6 +834,20 @@ private:
     bool m_enableModernDownloadProgress { false };
 #if HAVE(ENHANCED_SECURITY_LINKS)
     bool m_isEnhancedSecurityLinksEnabled { false };
+#endif
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    uint8_t m_webRequestBlockingPhasesHaiku { 0 };
+    Vector<String> m_declarativeNetRequestOrderHaiku;
+    HashMap<String, Vector<WebCore::UserContentURLPattern>> m_declarativeNetRequestPatternsHaiku;
+    HashMap<uint64_t, WeakPtr<NetworkResourceLoader>> m_webExtensionLoadsHaiku;
+    HashMap<std::pair<WebCore::ProcessIdentifier, uint64_t>, uint64_t> m_streamFiltersHaiku;
+#endif
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    HashSet<WebPageProxyIdentifier> m_cloakCheckOffPagesHaiku;
+    HashMap<PAL::SessionID, RefPtr<WebCore::CurlNetworkSettingsHaiku>> m_networkSettingsHaiku;
+#endif
+#if USE(SOUP) && USE(SUMMIT)
+    HashMap<PAL::SessionID, String> m_torSettingsSoup;
 #endif
 
     struct DeleteWebsiteDataTask {

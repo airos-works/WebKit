@@ -1,0 +1,26 @@
+/* Copyright (C) 2026 Summit contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// chrome.omnibox and Firefox's omnibox: a keyword (manifest "omnibox") typed
+// with a space in the address bar hands the rest of the text to the
+// extension, which suggests and acts on the choice.
+// https://developer.chrome.com/docs/extensions/reference/api/omnibox
+// https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/omnibox
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIOmnibox {
+
+    [RaisesStringException] void setDefaultSuggestion([JSONValue] any suggestion, [Optional, CallbackHandler] function callback);
+
+    readonly attribute WebExtensionAPIEvent onInputStarted;
+    readonly attribute WebExtensionAPIEvent onInputChanged;
+    readonly attribute WebExtensionAPIEvent onInputEntered;
+    readonly attribute WebExtensionAPIEvent onInputCancelled;
+    readonly attribute WebExtensionAPIEvent onDeleteSuggestion;
+
+    [ImplementedAs=inputEnteredDispositions] readonly attribute any OnInputEnteredDisposition;
+    [ImplementedAs=descriptionStyleTypes] readonly attribute any DescriptionStyleType;
+
+};

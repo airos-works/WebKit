@@ -1,0 +1,34 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// chrome.sessions, with the host browser's recently closed tabs and windows,
+// and Firefox's tab and window values:
+// https://developer.chrome.com/docs/extensions/reference/api/sessions
+// https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/sessions
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPISessions {
+
+    [ImplementedAs=maxSessionResults] readonly attribute double MAX_SESSION_RESULTS;
+
+    [RaisesStringException] void getRecentlyClosed([Optional, JSONValue] any filter, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void restore([Optional] DOMString sessionId, [Optional, CallbackHandler] function callback);
+    void getDevices([Optional, JSONValue] any filter, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void forgetClosedTab(double windowId, DOMString sessionId, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void forgetClosedWindow(DOMString sessionId, [Optional, CallbackHandler] function callback);
+
+    [RaisesStringException] void setTabValue(double tabId, DOMString key, [Serialization=JSON, ValuesAllowed] any value, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getTabValue(double tabId, DOMString key, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeTabValue(double tabId, DOMString key, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void setWindowValue(double windowId, DOMString key, [Serialization=JSON, ValuesAllowed] any value, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getWindowValue(double windowId, DOMString key, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void removeWindowValue(double windowId, DOMString key, [Optional, CallbackHandler] function callback);
+
+    readonly attribute WebExtensionAPIEvent onChanged;
+
+};

@@ -32,6 +32,7 @@
 namespace WebCore {
 
 class VisibleSelection;
+class Node;
 
 class TextCheckerClient {
 public:
@@ -41,6 +42,12 @@ public:
     virtual void ignoreWordInSpellDocument(const String&) = 0;
     virtual void learnWord(const String&) = 0;
     virtual void checkSpellingOfString(StringView, int* misspellingLocation, int* misspellingLength) = 0;
+    // Preserve the checked node's language across process boundaries. Ports
+    // without per-language dictionaries retain their existing behavior.
+    virtual void checkSpellingOfStringForNode(StringView text, Node*, int* location, int* length)
+    {
+        checkSpellingOfString(text, location, length);
+    }
     virtual void checkGrammarOfString(StringView, Vector<GrammarDetail>&, int* badGrammarLocation, int* badGrammarLength) = 0;
 
 #if USE(UNIFIED_TEXT_CHECKING)

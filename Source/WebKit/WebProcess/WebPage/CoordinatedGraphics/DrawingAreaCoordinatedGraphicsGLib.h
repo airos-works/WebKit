@@ -90,8 +90,13 @@ private:
     WebCore::GraphicsLayerFactory* graphicsLayerFactory() override;
     void setRootCompositingLayer(WebCore::Frame&, WebCore::GraphicsLayer*) override;
     void triggerRenderingUpdate() override;
+#if USE(SUMMIT)
+    std::optional<std::pair<MonotonicTime, Seconds>> compositorFrameGridHaiku() const override;
+#endif
 
+#if HAVE(DISPLAY_LINK)
     RefPtr<WebCore::DisplayRefreshMonitor> createDisplayRefreshMonitor(WebCore::PlatformDisplayID) override;
+#endif
 
     void activityStateDidChange(OptionSet<WebCore::ActivityState>, ActivityStateChangeID, CompletionHandler<void()>&&) override;
     void attachViewOverlayGraphicsLayer(WebCore::FrameIdentifier, WebCore::GraphicsLayer*) override;
@@ -133,6 +138,9 @@ private:
     std::unique_ptr<FrameRenderer> m_renderer;
 
     bool m_supportsAsyncScrolling { true };
+#if USE(SUMMIT)
+    bool m_notifiedSoftwareRenderingHaiku { false };
+#endif
 
 #if PLATFORM(GTK)
     bool m_transientZoom { false };

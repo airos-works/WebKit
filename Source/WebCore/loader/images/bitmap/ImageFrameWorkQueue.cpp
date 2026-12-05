@@ -30,6 +30,7 @@
 #include "ImageDecoder.h"
 #include "ImageFrameWorkQueuePool.h"
 #include "Logging.h"
+#include <wtf/MainThread.h>
 #include <wtf/SystemTracing.h>
 #include <wtf/text/TextStream.h>
 
@@ -55,7 +56,15 @@ void ImageFrameWorkQueue::start()
 
     m_workQueue = WorkQueue::create("org.webkit.ImageDecoder"_s, WorkQueue::QOS::Default);
 
-    protect(m_workQueue)->dispatch([protectedThis = Ref { *this }, weakRunLoop = ThreadSafeWeakPtr { RunLoop::currentSingleton() }, protectedWorkQueue = Ref { *m_workQueue }, protectedRequestQueue = Ref { requestQueue() }] mutable {
+#if USE(SUMMIT)
+    // Skia tile workers can request decoding, but completion walks main-thread
+    // CachedResource/MemoryCache state. Preserve the port's owning-loop rule.
+    RunLoop& replyRunLoop = isMainThread() ? RunLoop::currentSingleton() : RunLoop::mainSingleton();
+#else
+    RunLoop& replyRunLoop = RunLoop::currentSingleton();
+#endif
+
+    protect(m_workQueue)->dispatch([protectedThis = Ref { *this }, weakRunLoop = ThreadSafeWeakPtr { replyRunLoop }, protectedWorkQueue = Ref { *m_workQueue }, protectedRequestQueue = Ref { requestQueue() }] mutable {
         while (auto request = protectedRequestQueue->dequeue()) {
             TraceScope tracingScope(AsyncImageDecodeStart, AsyncImageDecodeEnd);
 

@@ -68,6 +68,11 @@ FileTimes fileTimes(const String& path)
     if (FileSystem::statFile(FileSystem::fileSystemRepresentation(path).spanIncludingNullTerminator(), fileInfo))
         return { };
     return { WallTime::fromRawSeconds(fileInfo.st_birthtime), WallTime::fromRawSeconds(fileInfo.st_mtime) };
+#elif USE(HAIKU)
+    struct stat fileInfo;
+    if (FileSystem::statFile(FileSystem::fileSystemRepresentation(path).spanIncludingNullTerminator(), fileInfo))
+        return { };
+    return { WallTime::fromRawSeconds(fileInfo.st_crtime), WallTime::fromRawSeconds(fileInfo.st_mtime) };
 #elif USE(SOUP)
     // There's no st_birthtime in some operating systems like Linux, so we use xattrs to set/get the creation time.
     GRefPtr<GFile> file = gFileNewForPath(FileSystem::fileSystemRepresentation(path));

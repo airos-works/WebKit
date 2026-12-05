@@ -35,6 +35,8 @@
 #include "AudioEncoderGStreamer.h"
 #elif USE(AVFOUNDATION)
 #include "AudioEncoderCocoa.h"
+#elif PLATFORM(HAIKU) && USE(LIBWEBRTC)
+#include "WebCodecsAudioHaiku.h"
 #endif
 
 namespace WebCore {
@@ -45,13 +47,15 @@ Ref<AudioEncoder::CreatePromise> AudioEncoder::create(const String& codecName, c
     return GStreamerAudioEncoder::create(codecName, config, WTF::move(descriptionCallback), WTF::move(outputCallback));
 #elif USE(AVFOUNDATION)
     return AudioEncoderCocoa::create(codecName, config, WTF::move(descriptionCallback), WTF::move(outputCallback));
+#elif PLATFORM(HAIKU) && USE(LIBWEBRTC)
+    return createWebCodecsAudioEncoderHaiku(codecName, config, WTF::move(descriptionCallback), WTF::move(outputCallback));
 #else
     UNUSED_PARAM(codecName);
     UNUSED_PARAM(config);
     UNUSED_PARAM(descriptionCallback);
     UNUSED_PARAM(outputCallback);
 
-    return CreatePromise::createAndReject("Not supported"_s));
+    return CreatePromise::createAndReject("Not supported"_s);
 #endif
 }
 

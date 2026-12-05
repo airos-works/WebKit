@@ -323,11 +323,11 @@ void PeerConnectionBackend::createAnswerFailed(Exception&& exception)
     });
 }
 
-void PeerConnectionBackend::setLocalDescription(const RTCSessionDescription* sessionDescription, Function<void(ExceptionOr<void>&&)>&& callback)
+void PeerConnectionBackend::setLocalDescription(RTCSdpType type, const RTCSessionDescription* sessionDescription, Function<void(ExceptionOr<void>&&)>&& callback)
 {
     ASSERT(!m_peerConnection->isClosed());
 
-    m_isProcessingLocalDescriptionAnswer = sessionDescription && (sessionDescription->type() == RTCSdpType::Answer || sessionDescription->type() == RTCSdpType::Pranswer);
+    m_isProcessingAnswer = type == RTCSdpType::Answer || type == RTCSdpType::Pranswer;
     m_setDescriptionCallback = WTF::move(callback);
     doSetLocalDescription(sessionDescription);
 }
@@ -384,12 +384,14 @@ void PeerConnectionBackend::setLocalDescriptionSucceeded(std::optional<Descripti
     if (transceiverStates)
         DEBUG_LOG(LOGIDENTIFIER, "Transceiver states: ", *transceiverStates);
     ASSERT(m_setDescriptionCallback);
-    ActiveDOMObject::queueTaskKeepingObjectAlive(protect(m_peerConnection).get(), TaskSource::Networking, [this, protectedThis = Ref { *this }, callback = WTF::move(m_setDescriptionCallback), descriptionStates = WTF::move(descriptionStates), transceiverStates = WTF::move(transceiverStates), sctpBackend = WTF::move(sctpBackend), maxMessageSize](auto& peerConnection) mutable {
+    ActiveDOMObject::queueTaskKeepingObjectAlive(protect(m_peerConnection).get(), TaskSource::Networking, [this, protectedThis = Ref { *this }, callback = WTF::move(m_setDescriptionCallback), descriptionStates = WTF::move(descriptionStates), transceiverStates = WTF::move(transceiverStates), sctpBackend = WTF::move(sctpBackend), maxMessageSize, isAnswer = m_isProcessingAnswer](auto& peerConnection) mutable {
         if (peerConnection.isClosed())
             return;
 
         peerConnection.updateTransceiversAfterSuccessfulLocalDescription();
         peerConnection.updateSctpBackend(WTF::move(sctpBackend), maxMessageSize);
+        if (isAnswer)
+            peerConnection.updateNegotiatedIceRoles();
 
         if (descriptionStates) {
             peerConnection.updateDescriptions(WTF::move(*descriptionStates));
@@ -401,7 +403,7 @@ void PeerConnectionBackend::setLocalDescriptionSucceeded(std::optional<Descripti
         if (peerConnection.isClosed())
             return;
 
-        if (m_isProcessingLocalDescriptionAnswer && transceiverStates) {
+        if (isAnswer && transceiverStates) {
             // Compute track related events.
             Vector<MediaStreamAndTrackItem> removeList;
             Vector<Ref<MediaStreamTrack>> muteTrackList;
@@ -414,11 +416,11 @@ void PeerConnectionBackend::setLocalDescriptionSucceeded(std::optional<Descripti
                         break;
                     }
                 }
-                if (transceiver) {
-                    if (!(transceiverState.firedDirection && isDirectionReceiving(*transceiverState.firedDirection)) && transceiver->firedDirection() && isDirectionReceiving(*transceiver->firedDirection())) {
-                        setAssociatedRemoteStreams(transceiver->receiver(), transceiverState, addListNoOp, removeList);
-                        muteTrackList.append(transceiver->receiver().track());
-                    }
+                if (!transceiver)
+                    continue;
+                if (!(transceiverState.firedDirection && isDirectionReceiving(*transceiverState.firedDirection)) && transceiver->firedDirection() && isDirectionReceiving(*transceiver->firedDirection())) {
+                    setAssociatedRemoteStreams(transceiver->receiver(), transceiverState, addListNoOp, removeList);
+                    muteTrackList.append(transceiver->receiver().track());
                 }
                 transceiver->setFiredDirection(transceiverState.firedDirection);
             }
@@ -461,6 +463,7 @@ void PeerConnectionBackend::setRemoteDescription(const RTCSessionDescription& se
     ASSERT(!m_peerConnection->isClosed());
 
     m_setDescriptionCallback = WTF::move(callback);
+    m_isProcessingAnswer = sessionDescription.type() == RTCSdpType::Answer || sessionDescription.type() == RTCSdpType::Pranswer;
     doSetRemoteDescription(sessionDescription);
 }
 
@@ -472,7 +475,7 @@ void PeerConnectionBackend::setRemoteDescriptionSucceeded(std::optional<Descript
         DEBUG_LOG(LOGIDENTIFIER, "Transceiver states: ", *transceiverStates);
     ASSERT(m_setDescriptionCallback);
 
-    ActiveDOMObject::queueTaskKeepingObjectAlive(protect(m_peerConnection).get(), TaskSource::Networking, [logIdentifier = LOGIDENTIFIER, callback = WTF::move(m_setDescriptionCallback), descriptionStates = WTF::move(descriptionStates), transceiverStates = WTF::move(transceiverStates), sctpBackend = WTF::move(sctpBackend), maxMessageSize](auto& peerConnection) mutable {
+    ActiveDOMObject::queueTaskKeepingObjectAlive(protect(m_peerConnection).get(), TaskSource::Networking, [logIdentifier = LOGIDENTIFIER, callback = WTF::move(m_setDescriptionCallback), descriptionStates = WTF::move(descriptionStates), transceiverStates = WTF::move(transceiverStates), sctpBackend = WTF::move(sctpBackend), maxMessageSize, isAnswer = m_isProcessingAnswer](auto& peerConnection) mutable {
         if (peerConnection.isClosed())
             return;
 
@@ -490,6 +493,8 @@ void PeerConnectionBackend::setRemoteDescriptionSucceeded(std::optional<Descript
 
         peerConnection.updateTransceiversAfterSuccessfulRemoteDescription();
         peerConnection.updateSctpBackend(WTF::move(sctpBackend), maxMessageSize);
+        if (isAnswer)
+            peerConnection.updateNegotiatedIceRoles();
 
         if (descriptionStates) {
             peerConnection.updateDescriptions(WTF::move(*descriptionStates));

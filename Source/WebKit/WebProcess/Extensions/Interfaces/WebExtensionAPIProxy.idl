@@ -1,0 +1,18 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+// chrome.proxy / browser.proxy (Summit #329): the browser's proxy settings as a
+// ChromeSetting, answered by the browser (WebExtensionContextAPIProxyHaiku.cpp).
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    UseCPPAPI
+] interface WebExtensionAPIProxy {
+
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumMode] readonly attribute any Mode;
+    [Platform=SUMMIT, ImplementedAs=enumScheme] readonly attribute any Scheme;
+    readonly attribute WebExtensionAPIPrivacySetting settings;
+    // Chrome's onProxyError and Firefox's onError: registered, so extensions
+    // that listen for proxy failures load; the browser shows failures itself.
+    readonly attribute WebExtensionAPIEvent onProxyError;
+    readonly attribute WebExtensionAPIEvent onError;
+};

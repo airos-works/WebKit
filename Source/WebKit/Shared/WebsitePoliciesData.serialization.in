@@ -76,6 +76,9 @@ struct WebKit::WebsitePoliciesData {
     std::optional<bool> overrideShouldReportViewportSizeAsScreenSize;
     std::optional<bool> overrideShouldReportDesktopClassPointingDevice;
     std::optional<bool> globalPrivacyControlEnabled;
+#if USE(SUMMIT)
+    std::optional<uint64_t> noiseInjectionHashSalt;
+#endif
     WebKit::WebsiteAutoplayPolicy autoplayPolicy;
     WebKit::WebsitePopUpPolicy popUpPolicy;
     WebKit::WebsiteMetaViewportPolicy metaViewportPolicy;

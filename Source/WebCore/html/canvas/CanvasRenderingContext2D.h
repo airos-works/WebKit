@@ -28,10 +28,12 @@
 #include "CanvasRenderingContext2DBase.h"
 #include "HTMLCanvasElement.h"
 #include <memory>
+#include <wtf/WeakPtr.h>
 
 namespace WebCore {
 
 class TextMetrics;
+struct CanvasHitRegionOptions;
 
 class CanvasRenderingContext2D final : public CanvasRenderingContext2DBase {
     WTF_MAKE_TZONE_ALLOCATED(CanvasRenderingContext2D);
@@ -42,6 +44,13 @@ public:
 
     HTMLCanvasElement& canvas() const { return downcast<HTMLCanvasElement>(canvasBase()); }
 
+#if ENABLE(CANVAS_HIT_REGIONS)
+    ExceptionOr<void> addHitRegion(const CanvasHitRegionOptions&);
+    void removeHitRegion(const String&);
+    void clearHitRegions();
+    String hitRegionAtPoint(const FloatPoint&) const;
+    bool hasHitRegions() const final { return !m_hitRegions.isEmpty(); }
+#endif
     void drawFocusIfNeeded(Element&);
     void drawFocusIfNeeded(Path2D&, Element&);
 
@@ -61,6 +70,19 @@ private:
     RefPtr<Filter> createFilter(const FloatRect& bounds) const override;
     IntOutsets calculateFilterOutsets(const FloatRect& bounds) const override;
 
+#if ENABLE(CANVAS_HIT_REGIONS)
+    struct HitRegion {
+        String id;
+        // A control may be the canvas itself or one of its ancestors.
+        // Do not let interaction metadata keep its owning DOM subtree alive.
+        WeakPtr<Element, WeakPtrImplWithEventTargetData> control;
+        Path path;
+    };
+    Vector<HitRegion> m_hitRegions;
+    void didResetHitRegions() final { clearHitRegions(); }
+    void didClearHitRegionPixels(const Path&) final;
+    void updateHitRegionControlBounds(const HitRegion&, bool removed = false);
+#endif
     void setFontWithoutUpdatingStyle(const String&);
 
     void drawTextInternal(const String& text, double x, double y, bool fill, std::optional<double> maxWidth = std::nullopt);

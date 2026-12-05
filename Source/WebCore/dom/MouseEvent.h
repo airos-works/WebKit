@@ -141,6 +141,10 @@ public:
 
     const std::optional<MouseEventInputSource>& inputSource() const LIFETIME_BOUND { return m_inputSource; }
 
+#if ENABLE(CANVAS_HIT_REGIONS)
+    const String& region() const { return m_region; }
+    void setRegion(String&& region) { m_region = WTF::move(region); }
+#endif
     std::expected<MouseButton, MouseButtonState> button() const;
     int16_t buttonAsShort() const { return m_button; }
     unsigned short buttons() const { return m_buttons; }
@@ -226,6 +230,9 @@ private:
     SyntheticClickType m_syntheticClickType { SyntheticClickType::NoTap };
     bool m_buttonDown { false };
     RefPtr<EventTarget> m_relatedTarget;
+#if ENABLE(CANVAS_HIT_REGIONS)
+    String m_region;
+#endif
     double m_force { 0 };
     Vector<Ref<MouseEvent>> m_coalescedEvents;
     Vector<Ref<MouseEvent>> m_predictedEvents;

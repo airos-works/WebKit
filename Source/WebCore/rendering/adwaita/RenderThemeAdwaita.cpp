@@ -64,6 +64,12 @@
 #include <wtf/glib/GSpanExtras.h>
 #endif
 
+#if PLATFORM(HAIKU)
+#include "LocalizedStrings.h"
+#include "MediaControlsImagesHaiku.h"
+#include <TimeUnitFormat.h>
+#endif
+
 namespace WebCore {
 using namespace CSS::Literals;
 using namespace WebCore::Adwaita;
@@ -94,6 +100,12 @@ bool RenderThemeAdwaita::canCreateControlPartForRenderer(const RenderElement& re
     case StyleAppearance::SliderHorizontal:
     case StyleAppearance::SliderVertical:
     case StyleAppearance::SquareButton:
+#if USE(SUMMIT) && USE(SKIA)
+    // BControlLook paints both the border and the background of native text controls.
+    case StyleAppearance::TextField:
+    case StyleAppearance::TextArea:
+#endif
+    case StyleAppearance::Switch: // ToggleButtonAdwaita::drawSwitch (Summit #147)
         return true;
     default:
         break;
@@ -105,8 +117,10 @@ bool RenderThemeAdwaita::canCreateControlPartForBorderOnly(const RenderElement& 
 {
     switch (renderer.style().usedAppearance()) {
     case StyleAppearance::Listbox:
+#if !(USE(SUMMIT) && USE(SKIA))
     case StyleAppearance::TextArea:
     case StyleAppearance::TextField:
+#endif
         return true;
     default:
         break;
@@ -237,6 +251,11 @@ RefPtr<FragmentedSharedBuffer> RenderThemeAdwaita::mediaControlsImageDataForIcon
     if (!data)
         return nullptr;
     return SharedBuffer::create(WTF::move(*data));
+#elif PLATFORM(HAIKU)
+    auto data = MediaControlsImagesHaiku::find(iconName, iconType);
+    if (data.empty())
+        return nullptr;
+    return SharedBuffer::create(data);
 #else
     return nullptr;
 #endif
@@ -256,6 +275,11 @@ String RenderThemeAdwaita::mediaControlsBase64StringForIconNameAndType(const Str
     if (!data)
         return { };
     return base64EncodeToString(data->span());
+#elif PLATFORM(HAIKU)
+    auto data = MediaControlsImagesHaiku::find(iconName, iconType);
+    if (data.empty())
+        return emptyString();
+    return base64EncodeToString(data);
 #else
     return { };
 #endif
@@ -263,8 +287,35 @@ String RenderThemeAdwaita::mediaControlsBase64StringForIconNameAndType(const Str
 
 String RenderThemeAdwaita::mediaControlsFormattedStringForDuration(double durationInSeconds)
 {
+#if PLATFORM(HAIKU)
+    // What screen readers say for the times and the scrubber: "1 minute,
+    // 33 seconds" in the user's language, as BDurationFormat writes it.
+    if (!std::isfinite(durationInSeconds))
+        return localizedMediaTimeDescription(static_cast<float>(durationInSeconds));
+    auto seconds = static_cast<int64_t>(std::abs(durationInSeconds));
+    const int32 values[] = { static_cast<int32>(std::min<int64_t>(seconds / 3600, INT32_MAX)), static_cast<int32>(seconds / 60 % 60), static_cast<int32>(seconds % 60) };
+    const time_unit_element units[] = { B_TIME_UNIT_HOUR, B_TIME_UNIT_MINUTE, B_TIME_UNIT_SECOND };
+    // Called for every time the labels show, on the main thread.
+    static NeverDestroyed<BTimeUnitFormat> format(B_TIME_UNIT_FULL);
+    BString text;
+    for (size_t i = 0; i < std::size(values); ++i) {
+        // Hours and minutes only when there are some; seconds always.
+        if (!values[i] && i < std::size(values) - 1)
+            continue;
+        if (!values[i] && !text.IsEmpty())
+            break;
+        BString part;
+        if (format->Format(part, values[i], units[i]) != B_OK)
+            return localizedMediaTimeDescription(static_cast<float>(durationInSeconds));
+        if (!text.IsEmpty())
+            text << ", ";
+        text << part;
+    }
+    return String::fromUTF8(text.String());
+#else
     // FIXME: Format this somehow, maybe through GDateTime?
     return makeString(durationInSeconds);
+#endif
 }
 #endif // ENABLE(VIDEO)
 
@@ -326,8 +377,14 @@ bool RenderThemeAdwaita::isControlStyled(const Style::ComputedStyle& style) cons
 
 void RenderThemeAdwaita::adjustTextFieldStyle(Style::ComputedStyle& style, const Element*) const
 {
+#if USE(SUMMIT) && USE(SKIA)
+    // BControlLook paints the native field border. Keep the CSS radius from the cascade
+    // so switching to CSS-painted controls preserves the author's corner values.
+    UNUSED_PARAM(style);
+#else
     if (!style.hasExplicitlySetBorderRadius())
         style.setBorderRadius({ 5_css_px, 5_css_px });
+#endif
 }
 
 void RenderThemeAdwaita::adjustTextAreaStyle(Style::ComputedStyle& style, const Element* element) const
@@ -420,6 +477,17 @@ Style::PreferredSizePair RenderThemeAdwaita::controlSize(StyleAppearance appeara
         if (buttonSizeHeight.isSizingKeywordOrAuto())
             buttonSizeHeight = 12_css_px * zoomFactor;
         return { WTF::move(buttonSizeWidth), WTF::move(buttonSizeHeight) };
+    }
+    case StyleAppearance::Switch: {
+        // <input type=checkbox switch> (Summit #147): a track twice as wide
+        // as it is high, as Safari draws it.
+        auto switchWidth = zoomedSize.width();
+        auto switchHeight = zoomedSize.height();
+        if (switchWidth.isSizingKeywordOrAuto())
+            switchWidth = 22_css_px * zoomFactor;
+        if (switchHeight.isSizingKeywordOrAuto())
+            switchHeight = 12_css_px * zoomFactor;
+        return { WTF::move(switchWidth), WTF::move(switchHeight) };
     }
     case StyleAppearance::InnerSpinButton: {
         auto spinButtonSizeWidth = zoomedSize.width();

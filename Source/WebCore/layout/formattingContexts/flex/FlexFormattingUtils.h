@@ -116,6 +116,7 @@ public:
     static bool canResolveFullyConstrainedLogicalHeight(const RenderFlexibleBox&);
     static bool flexItemHasComputableAspectRatio(const RenderBox& flexItem);
     bool needToStretchFlexItemLogicalHeight(const FlexLayoutItem&) const;
+    static LayoutUnit definiteRowContentCrossSize(const RenderFlexibleBox&);
     static LayoutUnit innerCrossSizeForFlexItem(const RenderBox& flexItem);
     LayoutUnit innerCrossSizeForFlexItem(const FlexLayoutItem&) const;
     LayoutUnit columnInnerMainSize(LayoutUnit hypotheticalMainSize) const;

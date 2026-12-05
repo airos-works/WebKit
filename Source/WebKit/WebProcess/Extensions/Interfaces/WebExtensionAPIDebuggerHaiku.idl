@@ -1,0 +1,29 @@
+/*
+ * Copyright (C) 2026 Summit contributors.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+// Chrome's debugger: the Chrome DevTools Protocol for a tab, which Summit
+// answers by translating the commands an extension sends into the Web
+// Inspector protocol and native input (WebExtensionContextAPIDebuggerHaiku.cpp).
+// https://developer.chrome.com/docs/extensions/reference/api/debugger
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
+] interface WebExtensionAPIDebuggerHaiku {
+
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumTargetInfoType] readonly attribute any TargetInfoType;
+    [Platform=SUMMIT, ImplementedAs=enumDetachReason] readonly attribute any DetachReason;
+
+    [RaisesStringException] void attach([JSONValue] any target, [Optional] DOMString requiredVersion, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void detach([JSONValue] any target, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void sendCommand([JSONValue] any target, DOMString method, [Optional, JSONValue] any commandParams, [Optional, CallbackHandler] function callback);
+    void getTargets([Optional, CallbackHandler] function callback);
+
+    readonly attribute WebExtensionAPIEvent onEvent;
+    readonly attribute WebExtensionAPIEvent onDetach;
+
+};

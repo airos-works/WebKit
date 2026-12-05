@@ -44,6 +44,9 @@ public:
 
 private:
     void paintToTextureMapper(TextureMapper&, const FloatRect&, const TransformationMatrix& modelViewMatrix = TransformationMatrix(), float opacity = 1.0) override;
+#if USE(SUMMIT)
+    bool coversTargetOpaquelyHaiku() override;
+#endif
 
     const RefPtr<BitmapTexture> m_texture;
     unsigned m_textureID { 0 };

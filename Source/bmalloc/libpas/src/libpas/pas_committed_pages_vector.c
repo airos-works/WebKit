@@ -72,6 +72,11 @@ void pas_committed_pages_vector_construct(pas_committed_pages_vector* vector,
         if (result && (mem_info.State & MEM_COMMIT))
             vector->raw_data[i] = (unsigned char) 1;
     }
+#elif PAS_OS(HAIKU)
+    /* Haiku has no mincore(): count every page as committed. Only statistics read this. */
+    PAS_UNUSED_PARAM(object);
+    for (size_t i = 0; i < num_pages; i++)
+        vector->raw_data[i] = 1;
 #else
     PAS_SYSCALL(mincore(object, size, vector->raw_data));
 #endif

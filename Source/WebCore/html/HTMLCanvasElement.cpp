@@ -104,6 +104,10 @@
 #include "VideoFrameGStreamer.h"
 #endif
 
+#if USE(SUMMIT)
+#include "VideoFrame.h"
+#endif
+
 #if PLATFORM(COCOA)
 #include "VideoFrameCV.h"
 #include <pal/cf/CoreMediaSoftLink.h>
@@ -591,6 +595,22 @@ CanvasRenderingContext2D* HTMLCanvasElement::createContext2d(const String& type,
     return downcast<CanvasRenderingContext2D>(m_context);
 }
 
+#if ENABLE(CANVAS_HIT_REGIONS)
+String HTMLCanvasElement::hitRegionAtAbsolutePoint(const FloatPoint& point) const
+{
+    RefPtr context = dynamicDowncast<CanvasRenderingContext2D>(m_context.get());
+    CheckedPtr renderer = dynamicDowncast<RenderHTMLCanvas>(this->renderer());
+    if (!context || !context->hasHitRegions() || !renderer || !width() || !height())
+        return { };
+    auto local = renderer->absoluteToLocal(point, MapCoordinatesMode::UseTransforms);
+    FloatRect content { renderer->replacedContentRect() };
+    if (content.isEmpty() || !content.contains(local))
+        return { };
+    return context->hitRegionAtPoint({ (local.x() - content.x()) * width() / content.width(),
+        (local.y() - content.y()) * height() / content.height() });
+}
+#endif
+
 CanvasRenderingContext2D* HTMLCanvasElement::getContext2d(const String& type, CanvasRenderingContext2DSettings&& settings)
 {
     ASSERT_UNUSED(HTMLCanvasElement::is2dType(type), type);
@@ -989,7 +1009,7 @@ RefPtr<ImageData> HTMLCanvasElement::getImageData()
 
 RefPtr<VideoFrame> HTMLCanvasElement::toVideoFrame()
 {
-#if PLATFORM(COCOA) || USE(GSTREAMER)
+#if PLATFORM(COCOA) || USE(GSTREAMER) || USE(SUMMIT)
     Ref document = this->document();
 
     if (document->settings().webAPIStatisticsEnabled())

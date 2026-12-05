@@ -109,7 +109,7 @@ public:
     using CreateCallback = Function<void(ExceptionOr<RTCSessionDescriptionInit>&&)>;
     void createOffer(RTCOfferOptions&&, CreateCallback&&);
     void createAnswer(RTCAnswerOptions&&, CreateCallback&&);
-    void setLocalDescription(const RTCSessionDescription*, Function<void(ExceptionOr<void>&&)>&&);
+    void setLocalDescription(RTCSdpType, const RTCSessionDescription*, Function<void(ExceptionOr<void>&&)>&&);
     void setRemoteDescription(const RTCSessionDescription&, Function<void(ExceptionOr<void>&&)>&&);
     void addIceCandidate(RTCIceCandidate*, Function<void(ExceptionOr<void>&&)>&&);
 
@@ -286,7 +286,7 @@ private:
 #endif
     String m_logIdentifierString;
     bool m_finishedGatheringCandidates { false };
-    bool m_isProcessingLocalDescriptionAnswer { false };
+    bool m_isProcessingAnswer { false };
 
 #if PLATFORM(WPE) || PLATFORM(GTK)
     String m_jsonFilePath;

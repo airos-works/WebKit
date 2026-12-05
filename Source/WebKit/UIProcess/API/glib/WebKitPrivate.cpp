@@ -36,7 +36,7 @@
 #endif
 #endif
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
 #include "WebExtension.h"
 #include "WebExtensionContext.h"
 #include "WebExtensionMatchPattern.h"
@@ -188,7 +188,7 @@ unsigned toWebKitError(unsigned webCoreError)
     }
 }
 
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
 #if ENABLE(2022_GLIB_API)
 unsigned toWebKitWebExtensionError(unsigned apiError)
 {

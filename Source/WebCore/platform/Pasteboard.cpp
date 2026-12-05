@@ -61,6 +61,8 @@ Vector<String> Pasteboard::readAllStrings(const String& type)
 
 #endif
 
+// Haiku reads the system clipboard in the web process (PasteboardHaiku.cpp).
+#if !PLATFORM(HAIKU)
 std::optional<Vector<PasteboardItemInfo>> Pasteboard::allPasteboardItemInfo() const
 {
 #if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
@@ -80,6 +82,7 @@ std::optional<PasteboardItemInfo> Pasteboard::pasteboardItemInfo(size_t index) c
 #endif
     return std::nullopt;
 }
+#endif // !PLATFORM(HAIKU)
 
 String Pasteboard::readString(size_t index, const String& type)
 {

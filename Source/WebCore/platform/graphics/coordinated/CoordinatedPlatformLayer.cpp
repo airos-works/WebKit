@@ -39,6 +39,10 @@
 #include "NativeImage.h"
 #include "SkiaCompositingLayer.h"
 #include <wtf/MainThread.h>
+#if USE(SUMMIT)
+#include <cstdio>
+#include <cstdlib>
+#endif
 
 namespace WebCore {
 
@@ -136,6 +140,61 @@ void CoordinatedPlatformLayer::invalidateTarget()
         m_target = nullptr;
     }
 }
+
+#if USE(SUMMIT)
+void CoordinatedPlatformLayer::releaseTargetWhileHiddenHaiku()
+{
+    ASSERT(!isMainThread());
+    if (m_target) {
+        Locker locker { m_videoContents.lock };
+        if (!m_videoContents.buffer.has_value()) {
+            if (auto buffer = m_target->takeContentsBuffer())
+                m_videoContents.buffer = WTF::move(buffer);
+        }
+    }
+
+    {
+        Locker locker { m_committedRenderingUpdatesLock };
+        m_committedRenderingUpdates.clear();
+    }
+
+    if (m_target) {
+        m_target->invalidate();
+        m_target = nullptr;
+    }
+}
+
+void CoordinatedPlatformLayer::resetBackingStoreAfterContextLossHaiku()
+{
+    assertIsMainThread();
+    waitUntilPaintingFinished();
+    // The new context's (LayerTreeHost gave it to the tile manager): for tiles, video frames, canvases and
+    // scroll bars made from now on. The owner hands it to its contents and uploads its image again.
+    {
+        Locker locker { m_threadSafeGrContextLock };
+        m_threadSafeGrContext = m_client ? m_client->tileManager().threadSafeGrContext() : nullptr;
+    }
+    if (auto* owner = this->owner())
+        owner->didReplaceGraphicsContextSummit();
+    // An image uploaded for the lost context: setContentsImage() asks the client for one uploaded again.
+    m_imageBackingStore = nullptr;
+    if (m_backingStoreProxy) {
+        m_backingStoreProxy->invalidate(*this);
+        m_backingStoreProxy = nullptr;
+    }
+    m_tilesUpdate = std::nullopt;
+    m_needsTilesUpdate = true;
+    m_dirtyRegion.append(enclosingIntRect(FloatRect { { }, sizeOnMainThread() }));
+    // The new target needs the complete retained layer state, not only the
+    // properties changed since the last frame before the reset.
+    m_pendingChanges = EnumSet<Change>::fromRaw((uint64_t { 1 } << (static_cast<unsigned>(Change::Transform) + 1)) - 1);
+    // Damage and tiles are committed only with something to commit: damageWholeLayer() adds a damage when
+    // propagation is on, and the new backing store proxy brings the tiles.
+    m_pendingChanges.remove({ Change::Damage, Change::BackingStoreTiles });
+    damageWholeLayer();
+    notifyCompositionRequired();
+}
+#endif
 
 void CoordinatedPlatformLayer::invalidateClient()
 {
@@ -352,6 +411,19 @@ void CoordinatedPlatformLayer::setTransformedVisibleAndCoverageRects(const IntRe
     m_needsTilesUpdate = true;
 }
 
+#if USE(SUMMIT)
+bool CoordinatedPlatformLayer::setStaysInViewportHaiku(bool staysInViewport)
+{
+    assertIsMainThread();
+    if (m_staysInViewportHaiku == staysInViewport)
+        return false;
+
+    m_staysInViewportHaiku = staysInViewport;
+    m_needsTilesUpdate = true;
+    return true;
+}
+#endif
+
 #if ENABLE(SCROLLING_THREAD)
 void CoordinatedPlatformLayer::setScrollingNodeID(std::optional<ScrollingNodeID> nodeID)
 {
@@ -532,8 +604,13 @@ void CoordinatedPlatformLayer::setContentsBuffer(std::unique_ptr<CoordinatedPlat
 
     if (dirtyRegion)
         addDamage(WTF::move(*dirtyRegion));
+#if USE(SUMMIT)
+    else if (auto damage = contentsDamageHaiku())
+        addDamage(WTF::move(*damage));
+#else
     else
         damageWholeLayer();
+#endif
 }
 
 void CoordinatedPlatformLayer::setScrollbarContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer, const FloatRect& rect)
@@ -588,6 +665,25 @@ void CoordinatedPlatformLayer::discardVideoContentsBuffer()
     Locker locker { m_videoContents.lock };
     m_videoContents.buffer = std::nullopt;
 }
+
+#if USE(SUMMIT)
+auto CoordinatedPlatformLayer::setVideoContentsBufferHaiku(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer) -> VideoContentsHandoverHaiku
+{
+    ASSERT(buffer);
+    VideoContentsHandoverHaiku result;
+    {
+        Locker locker { m_videoContents.lock };
+        result.tookPrevious = !m_videoContents.buffer.has_value();
+        // A layer whose frames no composition took for a while is not being
+        // composited (a page in a hidden tab): its frames are not dropped.
+        result.replacesUnshown = !result.tookPrevious && MonotonicTime::now() - m_videoContents.takenAtHaiku < 250_ms;
+        m_videoContents.buffer = WTF::move(buffer);
+    }
+
+    notifyCompositionRequired();
+    return result;
+}
+#endif
 
 void CoordinatedPlatformLayer::setOffscreenCanvasContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer, PlaceholderFrameIdentifier frame, const std::optional<IntRect>& dirtyRect)
 {
@@ -723,6 +819,31 @@ void CoordinatedPlatformLayer::addDamage(Damage&& damage)
         m_damage->add(damage);
     addPendingChange(Change::Damage);
 }
+
+#if USE(SUMMIT)
+// What a new contents buffer changes: where the contents are painted (their
+// rectangle, as the compositor clips it), not the whole layer. YouTube's video
+// layer is larger than its picture, and with each video frame the page's tiles
+// and the thumbnails along its edges were drawn again too, 0.4 Mpx a frame on
+// the Cubie A7S. Nothing for an empty layer (an empty Damage rejects
+// everything added to it later).
+std::optional<Damage> CoordinatedPlatformLayer::contentsDamageHaiku() const
+{
+    assertIsMainThread();
+    const auto& size = sizeOnMainThread();
+    if (!m_damagePropagationEnabled || size.isEmpty())
+        return std::nullopt;
+    FloatRect rect = intersection(m_contentsRect, m_contentsClippingRect.rect());
+    if (rect.isEmpty())
+        rect = m_contentsRect;
+    rect.intersect(FloatRect({ }, size));
+    if (rect.isEmpty())
+        return Damage { size, Damage::Mode::Full };
+    Damage damage(size, Damage::Mode::Rectangles);
+    damage.add(rect);
+    return damage;
+}
+#endif
 
 void CoordinatedPlatformLayer::damageWholeLayer()
 {
@@ -944,6 +1065,23 @@ void CoordinatedPlatformLayer::updateBackingStore()
     if (!m_backingStoreProxy || (m_dirtyRegion.isEmpty() && !m_needsTilesUpdate))
         return;
 
+#if USE(SUMMIT)
+    // SUMMIT_TILE_UPDATE_TRACE=1: which layer is repainted, and how much of it.
+    static const bool traceTileUpdates = [] {
+        const char* value = getenv("SUMMIT_TILE_UPDATE_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    if (traceTileUpdates) {
+        IntRect dirty;
+        for (auto& rect : m_dirtyRegion)
+            dirty.unite(rect);
+        auto name = m_owner ? makeUTF8CString(m_owner->name()) : UTF8CString();
+        const auto& size = sizeOnMainThread();
+        fprintf(stderr, "Summit tile update: layer=%p \"%s\" size=%.0fx%.0f scale=%.2f dirty=%zu rects, bounds %d,%d %dx%d tilesUpdate=%d opaque=%d\n",
+            static_cast<void*>(this), name.data() ? reinterpret_cast<const char*>(name.data()) : "", size.width(), size.height(), contentsScale(), m_dirtyRegion.size(),
+            dirty.x(), dirty.y(), dirty.width(), dirty.height(), m_needsTilesUpdate, m_contentsOpaque);
+    }
+#endif
     bool shouldCreateDestroyTiles = m_needsTilesUpdate;
     auto tilesUpdate = m_backingStoreProxy->updateIfNeeded(m_transformedVisibleRect, m_transformedCoverageRect, sizeOnMainThread(), m_visibleRect, m_contentsScale, m_contentsOpaque, m_scrollDirection, shouldCreateDestroyTiles, m_dirtyRegion, *this);
     m_dirtyRegion.clear();
@@ -1425,9 +1563,26 @@ void CoordinatedPlatformLayer::flushCompositingStateVideoContents(const OptionSe
     auto& layer = ensureTarget();
 
     auto buffer = std::exchange(m_videoContents.buffer, std::nullopt);
+#if USE(SUMMIT)
+    m_videoContents.takenAtHaiku = MonotonicTime::now();
+#endif
     if (buffer.has_value() && (buffer.value() || layer.contentsBuffer())) {
+#if USE(SUMMIT)
+        // A new frame of the same size changes the contents rect only, not the whole layer (YouTube's video layer
+        // is larger than its picture: the page's tiles and thumbnails along its edges were drawn again each frame).
+        auto* currentBuffer = layer.contentsBuffer();
+        auto* newBuffer = buffer->get();
+        bool damagesContentsOnly = currentBuffer && newBuffer && currentBuffer->size() == newBuffer->size();
+        IntSize bufferSize = newBuffer ? newBuffer->size() : IntSize { };
+        layer.setContentsBuffer(WTF::move(*buffer));
+        if (damagesContentsOnly)
+            layer.addContentsDamage(IntRect { { }, bufferSize }, bufferSize);
+        else
+            layer.damageWholeLayer();
+#else
         layer.setContentsBuffer(WTF::move(*buffer));
         layer.damageWholeLayer();
+#endif
     }
 }
 

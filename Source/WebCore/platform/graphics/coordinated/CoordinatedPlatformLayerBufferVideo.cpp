@@ -282,6 +282,29 @@ void CoordinatedPlatformLayerBufferVideo::createSkiaImageForGLMemory(GstGLMemory
         createSkiaImageForYUVGLMemory(WTF::move(mappedFrame), threadSafeGrContext, origin);
 }
 
+#if OS(ANDROID) && USE(SUMMIT)
+static bool releaseVideoFrameOnGLThreadAndroid(GstMappedFrame* frame)
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_VIDEO_ONE_TRIP_RELEASE");
+        return !value || strcmp(value, "0");
+    }();
+    if (!enabled)
+        return false;
+    auto* memory = gst_buffer_peek_memory(frame->get()->buffer, 0);
+    if (!memory || !gst_is_gl_base_memory(memory))
+        return false;
+    // Synchronous, not posted: the compositor's context shares GL objects with GStreamer's, and the Adreno driver
+    // crashed drawing while the GL thread freed a frame at the same time.
+    GstGLContext* context = GST_GL_CONTEXT(gst_object_ref(GST_GL_BASE_MEMORY_CAST(memory)->context));
+    gst_gl_context_thread_add(context, +[](GstGLContext*, gpointer data) {
+        delete static_cast<GstMappedFrame*>(data);
+    }, frame);
+    gst_object_unref(context);
+    return true;
+}
+#endif
+
 void CoordinatedPlatformLayerBufferVideo::createSkiaImageForSinglePlaneGLMemory(GstGLMemory* glMemory, std::unique_ptr<GstMappedFrame>&& mappedFrame, const sk_sp<GrContextThreadSafeProxy>& threadSafeGrContext, Origin origin)
 {
     const bool isExternal = gst_gl_memory_get_texture_target(glMemory) == GST_GL_TEXTURE_TARGET_EXTERNAL_OES;
@@ -293,6 +316,14 @@ void CoordinatedPlatformLayerBufferVideo::createSkiaImageForSinglePlaneGLMemory(
         toSkiaOrigin(origin), kRGBA_8888_SkColorType, toSkiaAlphaType(m_alphaMode), SkColorSpace::MakeSRGB(),
         +[](void* userData) -> sk_sp<GrPromiseImageTexture> {
             auto& mappedFrame = *static_cast<GstMappedFrame*>(userData);
+#if OS(ANDROID) && USE(SUMMIT)
+            // The compositor's GL context shares GStreamer's, so it waits for the frame on the GPU (glWaitSync)
+            // instead of on its thread: the CPU wait held the compositor ~4 ms a frame on the Find N2 (Skia's flush
+            // of a 1080p video 4.4 ms against 0.65 for a CSS animation), and late frames missed their refresh.
+            if (auto* meta = gst_buffer_get_gl_sync_meta(mappedFrame.get()->buffer); meta && meta->data)
+                glWaitSync(static_cast<GLsync>(meta->data), 0, GL_TIMEOUT_IGNORED);
+            else
+#endif
             mappedFrame.waitForCPUSyncIfNeeded();
 
             auto* memory = GST_GL_MEMORY_CAST(gst_buffer_peek_memory(mappedFrame.get()->buffer, 0));
@@ -303,6 +334,13 @@ void CoordinatedPlatformLayerBufferVideo::createSkiaImageForSinglePlaneGLMemory(
             return GrPromiseImageTexture::Make(GrBackendTextures::MakeGL(mappedFrame.width(), mappedFrame.height(), skgpu::Mipmapped::kNo, externalTexture));
         },
         +[](void* userData) {
+#if OS(ANDROID) && USE(SUMMIT)
+            // Unmapping the frame and freeing its buffer (which hands the MediaCodec buffer back) each run on
+            // GStreamer's GL thread, and from here each was a round trip the compositor waited for, twice a video
+            // frame: one round trip now runs both there.
+            if (releaseVideoFrameOnGLThreadAndroid(static_cast<GstMappedFrame*>(userData)))
+                return;
+#endif
             std::unique_ptr<GstMappedFrame> mappedFrame(static_cast<GstMappedFrame*>(userData));
         }, mappedFrame.release());
 }

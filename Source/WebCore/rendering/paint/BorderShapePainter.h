@@ -125,6 +125,10 @@ public:
     // Note that the inner edge isn't necessarily a rounded rect, but the radii still represent where the straight edge sections terminate.
     const LayoutRoundedRectRadii& innerEdgeRadii() const LIFETIME_BOUND { return m_innerEdgeRect.radii(); }
 
+    // A width or inset that is whole device pixels at a fractional deviceScaleFactor, as such:
+    // nullopt for other widths, and at an integer scale.
+    static std::optional<float> wholeDevicePixelWidth(float width, float deviceScaleFactor);
+
     FloatRect snappedOuterRect(float deviceScaleFactor) const;
     FloatRect snappedInnerRect(float deviceScaleFactor) const;
 
@@ -167,6 +171,8 @@ private:
 
     // Insets the snapped outer rect by device-rounded widths so opposite sides stay equal thickness.
     FloatRoundedRect snappedInnerEdgeRectForPainting(float deviceScaleFactor) const;
+    // The snapped inner rect for painting and clipping the border (see wholeDevicePixelWidth()).
+    FloatRoundedRect snappedInnerShapeRect(float deviceScaleFactor) const;
 
     std::optional<FloatRoundedRect> snappedOffsetReferenceRect(float deviceScaleFactor) const;
     // Only for use in contexts where pixel snapping doesn't matter.

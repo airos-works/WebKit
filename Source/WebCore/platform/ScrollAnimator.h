@@ -89,6 +89,12 @@ public:
     virtual bool processWheelEventForScrollSnap(const PlatformWheelEvent&) { return false; }
 
     void stopKeyboardScrollAnimation();
+#if PLATFORM(HAIKU)
+    // A keyboard scroll animated on this thread, for areas that no scrolling
+    // tree scrolls (ScrollableArea::beginKeyboardScroll()).
+    void startKeyboardScrollHaiku(const KeyboardScroll&);
+    void finishKeyboardScrollHaiku(bool immediate);
+#endif
     
 #if PLATFORM(COCOA)
     virtual void handleWheelEventPhase(PlatformWheelEventPhase) { }

@@ -30,10 +30,15 @@
 #include <WebCore/IntSize.h>
 #include <atomic>
 #include <wtf/Deque.h>
+#include <wtf/Function.h>
 #include <wtf/HashSet.h>
 #include <wtf/Lock.h>
 #include <wtf/MainThread.h>
 #include <wtf/ThreadSafeRefCounted.h>
+
+#if USE(SUMMIT)
+#include <wtf/MonotonicTime.h>
+#endif
 
 namespace WebCore {
 class CoordinatedPlatformLayer;
@@ -75,6 +80,8 @@ public:
 
         uint64_t id { 0 };
         std::optional<ViewportSize> viewportSize;
+        // Not used by the TextureMapper compositor (air/OS), which commits the
+        // set of layers the update made (m_pendingLayers) when it takes the update.
         HashSet<Ref<WebCore::CoordinatedPlatformLayer>> layersAdded;
         HashSet<Ref<WebCore::CoordinatedPlatformLayer>> layersChanged;
         HashSet<Ref<WebCore::CoordinatedPlatformLayer>> layersRemoved;
@@ -84,9 +91,24 @@ public:
 
     enum class ChangedPreRenderedTiles : bool { No, Yes };
     ChangedPreRenderedTiles flushCompositingState(const OptionSet<WebCore::CompositionReason>&, std::optional<RenderingUpdate>&&);
+#if USE(SUMMIT)
+    // As flushCompositingState(), calling didCommit once the layers' state is
+    // taken, before their tile updates are uploaded.
+    ChangedPreRenderedTiles flushCompositingStateHaiku(const OptionSet<WebCore::CompositionReason>&, std::optional<RenderingUpdate>&&, const Function<void()>& didCommit);
+#endif
     void invalidate();
 
     void invalidateCommittedLayers();
+#if USE(SUMMIT)
+    void resetBackingStoresAfterContextLossHaiku();
+#if USE(TEXTURE_MAPPER)
+    // Compositor thread: the committed layers drop their targets and tiles
+    // while the page is hidden (CoordinatedPlatformLayer::releaseTargetWhileHiddenHaiku());
+    // resetBackingStoresAfterContextLossHaiku() then has the main thread
+    // repaint and commit them all again.
+    void releaseCommittedLayersWhileHiddenHaiku();
+#endif
+#endif
 
     bool layersDidChange() const { return m_didChangeLayers; }
 
@@ -99,14 +121,32 @@ public:
     ChangedPreRenderedTiles didPaintPreRenderedTile(WebCore::CoordinatedPlatformLayer&);
     ChangedPreRenderedTiles processLayersWithPreRenderedTiles(const Function<bool()>& shouldStopProcessingTiles);
     unsigned pendingTiles() const { return m_pendingTiles.load(); }
+#if USE(SUMMIT)
+    // Compositor thread: when the last flushCompositingState() had committed
+    // the layers' state and went on to their tile updates.
+    MonotonicTime tileUpdatesStartedAtHaiku() const { return m_tileUpdatesStartedAtHaiku; }
+#endif
 
 private:
     CoordinatedSceneState();
 
     const Ref<WebCore::CoordinatedPlatformLayer> m_rootLayer;
     HashSet<Ref<WebCore::CoordinatedPlatformLayer>> m_layers WTF_GUARDED_BY_CAPABILITY(mainThread);
+#if USE(TEXTURE_MAPPER)
+    // The TextureMapper compositor (air/OS) takes the set of layers of each
+    // rendering update as a whole, and the layers' state from the layers
+    // themselves (CoordinatedPlatformLayer has no rendering update properties
+    // there), as the PlayStation port does (CoordinatedSceneStatePlayStation).
+    void commitPendingLayers();
+
+    HashSet<Ref<WebCore::CoordinatedPlatformLayer>> m_layersToRemove WTF_GUARDED_BY_CAPABILITY(mainThread);
+    Lock m_pendingLayersLock;
+    HashSet<Ref<WebCore::CoordinatedPlatformLayer>> m_pendingLayers WTF_GUARDED_BY_LOCK(m_pendingLayersLock);
+    HashSet<Ref<WebCore::CoordinatedPlatformLayer>> m_pendingLayersToRemove WTF_GUARDED_BY_LOCK(m_pendingLayersLock);
+#else
     HashSet<Ref<WebCore::CoordinatedPlatformLayer>> m_layersToAdd WTF_GUARDED_BY_CAPABILITY(mainThread);
     HashSet<Ref<WebCore::CoordinatedPlatformLayer>> m_layersToRemove WTF_GUARDED_BY_CAPABILITY(mainThread);
+#endif
     std::atomic<bool> m_didChangeLayers { false };
     std::optional<ViewportSize> m_pendingViewportSize WTF_GUARDED_BY_CAPABILITY(mainThread);
     Lock m_renderingUpdatesQueueLock;
@@ -114,13 +154,17 @@ private:
     HashSet<Ref<WebCore::CoordinatedPlatformLayer>> m_committedLayers;
     Lock m_layersWithPendingScrollingPositionLock;
     Vector<Ref<WebCore::CoordinatedPlatformLayer>> m_layersWithPendingScrollingPosition WTF_GUARDED_BY_LOCK(m_layersWithPendingScrollingPositionLock);
+#if !USE(TEXTURE_MAPPER)
     Lock m_layersWithPreRenderedTilesLock;
     HashSet<Ref<WebCore::CoordinatedPlatformLayer>> m_layersWithPreRenderedTiles WTF_GUARDED_BY_LOCK(m_layersWithPreRenderedTilesLock);
+#endif
     std::atomic<unsigned> m_pendingTiles { 0 };
     Lock m_stateLock;
+#if USE(SUMMIT)
+    MonotonicTime m_tileUpdatesStartedAtHaiku;
+#endif
 };
 
 } // namespace WebKit
 
 #endif // USE(COORDINATED_GRAPHICS)
-

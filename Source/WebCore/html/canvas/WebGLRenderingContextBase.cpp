@@ -29,6 +29,8 @@
 #if ENABLE(WEBGL)
 
 #include "ANGLEInstancedArrays.h"
+#include "AdvancedPrivacyProtections.h"
+#include "CanvasNoiseInjection.h"
 #include "BufferSource.h"
 #include "CachedImage.h"
 #include "CanvasDrawImageSizing.h"
@@ -538,6 +540,7 @@ void WebGLRenderingContextBase::initializeContextState()
     m_readDisplayBuffer.clear();
     m_readDrawingBuffer.clear();
     m_compositingResultsNeedUpdating = false;
+    m_canvasNotifiedOfDrawing = false;
     m_activeTextureUnit = 0;
     m_packParameters = { };
     m_unpackParameters = { };
@@ -720,11 +723,14 @@ void WebGLRenderingContextBase::willUpdateDrawingBufferContents(WebGLRenderingCo
     if (m_framebufferBinding)
         return;
 
-    m_compositingResultsNeedUpdating = true;
     if (!m_readDrawingBuffer.isEmpty()) {
         m_readDrawingBuffer.clear();
         updateMemoryCost();
     }
+    if (m_compositingResultsNeedUpdating && m_canvasNotifiedOfDrawing)
+        return;
+    m_compositingResultsNeedUpdating = true;
+    m_canvasNotifiedOfDrawing = true;
     willUpdateCanvasContents();
 }
 
@@ -3145,6 +3151,36 @@ void WebGLRenderingContextBase::polygonOffset(GCGLfloat factor, GCGLfloat units)
     protect(graphicsContextGL())->polygonOffset(factor, units);
 }
 
+#if USE(SUMMIT)
+bool WebGLRenderingContextBase::hidesExtensionForFingerprintingProtection(const String& name) const
+{
+    RefPtr context = scriptExecutionContext();
+    if (!context || !context->advancedPrivacyProtections().contains(AdvancedPrivacyProtections::FingerprintingProtections))
+        return false;
+    static constexpr ASCIILiteral commonExtensions[] = {
+        "ANGLE_instanced_arrays"_s, "EXT_blend_minmax"_s, "EXT_color_buffer_float"_s, "EXT_color_buffer_half_float"_s,
+        "EXT_float_blend"_s, "EXT_frag_depth"_s, "EXT_sRGB"_s, "EXT_shader_texture_lod"_s, "EXT_texture_filter_anisotropic"_s,
+        "KHR_parallel_shader_compile"_s, "OES_element_index_uint"_s, "OES_fbo_render_mipmap"_s, "OES_standard_derivatives"_s,
+        "OES_texture_float"_s, "OES_texture_float_linear"_s, "OES_texture_half_float"_s, "OES_texture_half_float_linear"_s,
+        "OES_vertex_array_object"_s, "WEBGL_color_buffer_float"_s, "WEBGL_compressed_texture_s3tc"_s,
+        "WEBGL_debug_renderer_info"_s, "WEBGL_depth_texture"_s, "WEBGL_draw_buffers"_s, "WEBGL_lose_context"_s,
+        "WEBGL_multi_draw"_s,
+    };
+    for (auto common : commonExtensions) {
+        if (equalIgnoringASCIICase(name, common))
+            return false;
+    }
+    return true;
+}
+
+void WebGLRenderingContextBase::removeHiddenExtensions(Vector<String>& names) const
+{
+    names.removeAllMatching([&](auto& name) {
+        return hidesExtensionForFingerprintingProtection(name);
+    });
+}
+#endif
+
 void WebGLRenderingContextBase::readPixels(GCGLint x, GCGLint y, GCGLsizei width, GCGLsizei height, GCGLenum format, GCGLenum type, RefPtr<ArrayBufferView>&& maybePixels)
 {
     if (isContextLost())
@@ -3187,10 +3223,24 @@ void WebGLRenderingContextBase::readPixels(GCGLint x, GCGLint y, GCGLsizei width
             return;
         clearIfComposited(CallerTypeOther);
     }
+#if USE(SUMMIT)
+    const bool readsCanvas = isDefaultFramebufferBoundForRead();
+#endif
     auto restoreReadBinding = prepareDefaultFramebufferForReadIfBound(rect);
     auto data = pixels->mutableSpan().subspan(packSizes->initialSkipBytes, packSizes->imageBytes);
     const bool packReverseRowOrder = false;
     protect(graphicsContextGL())->readPixels(rect, format, type, data, m_packParameters.alignment, m_packParameters.rowLength, packReverseRowOrder);
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #322): the usual read of a rendered
+    // test image (the canvas's own pixels, RGBA, unsigned bytes, rows packed)
+    // comes back with the page's noise. Reads of a framebuffer the page made
+    // (GPU picking, results of a computation) and other formats come back exact.
+    if (readsCanvas && format == GraphicsContextGL::RGBA && type == GraphicsContextGL::UNSIGNED_BYTE
+        && (!m_packParameters.rowLength || m_packParameters.rowLength == width)) {
+        if (auto salt = canvasBase().noiseInjectionSalt())
+            CanvasNoiseInjection::addReadbackNoise(data, *salt);
+    }
+#endif
 }
 
 void WebGLRenderingContextBase::renderbufferStorage(GCGLenum target, GCGLenum internalformat, GCGLsizei width, GCGLsizei height)
@@ -4624,6 +4674,16 @@ RefPtr<NativeImage> WebGLRenderingContextBase::drawImageIntoBuffer(const SizedIm
 
 RefPtr<NativeImage> WebGLRenderingContextBase::videoFrameToNativeImage(HTMLVideoElement& video, ASCIILiteral functionName)
 {
+#if USE(SUMMIT)
+    // The players hand out the frame being shown as an opaque image: painting
+    // it into a buffer first cost a Skia draw, a premultiplied copy and an
+    // unpremultiply per pixel at upload (three.js uploads every playing video
+    // in every frame), 1.8 ms for each 640x360 picture.
+    if (RefPtr nativeImage = video.nativeImageForCurrentTime()) {
+        if (nativeImage->size() == IntSize(video.videoWidth(), video.videoHeight()))
+            return nativeImage;
+    }
+#endif
     RefPtr<ImageBuffer> imageBuffer;
     // FIXME: When texImage2D is passed an HTMLVideoElement, implementations
     // interoperably use the native RGB color values of the video frame (e.g.
@@ -6169,6 +6229,16 @@ Lock& WebGLRenderingContextBase::objectGraphLock()
     return m_objectGraphLock;
 }
 
+#if USE(SUMMIT)
+void WebGLRenderingContextBase::displayBufferReadySummit()
+{
+    if (RefPtr canvas = htmlCanvas()) {
+        if (CheckedPtr renderBox = canvas->renderBox(); renderBox && renderBox->hasAcceleratedCompositing())
+            renderBox->contentChanged(ContentChangeType::CanvasPixels);
+    }
+}
+#endif
+
 void WebGLRenderingContextBase::prepareForDisplay()
 {
     if (!m_context || !m_compositingResultsNeedUpdating)
@@ -6182,6 +6252,7 @@ void WebGLRenderingContextBase::prepareForDisplay()
     m_defaultFramebuffer->markAllUnpreservedBuffersDirty();
 
     m_compositingResultsNeedUpdating = false;
+    m_canvasNotifiedOfDrawing = false;
     m_readDisplayBuffer.clear();
     m_readDrawingBuffer.clear();
     updateMemoryCost();

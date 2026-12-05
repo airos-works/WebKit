@@ -30,7 +30,10 @@
 #include "APIPageConfiguration.h"
 #include "APIPageHandle.h"
 #include "APIUIClient.h"
+// The authenticators this manager drives are not built on this port.
+#if !PLATFORM(HAIKU)
 #include "AuthenticatorManager.h"
+#endif
 #include "AuxiliaryProcessMessages.h"
 #include "DownloadProxyMap.h"
 #include "DrawingAreaProxy.h"
@@ -85,6 +88,9 @@
 #include "WebProcessCache.h"
 #include "WebProcessDataStoreParameters.h"
 #include "WebProcessMessages.h"
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+#include "NetworkProcessProxy.h"
+#endif
 #include "WebProcessPool.h"
 #include "WebProcessProxyMessages.h"
 #include "WebSWContextManagerConnectionMessages.h"
@@ -733,6 +739,10 @@ void WebProcessProxy::setWebsiteDataStore(WebsiteDataStore& dataStore)
     logger().setEnabled(this, isAlwaysOnLoggingAllowed());
     updateRegistrationWithDataStore();
     send(Messages::WebProcess::SetWebsiteDataStoreParameters(protect(processPool())->webProcessDataStoreParameters(*this, dataStore)), 0);
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    if (auto json = NetworkProcessProxy::networkSettingsJSONHaiku(dataStore.sessionID()); !json.isEmpty())
+        send(Messages::WebProcess::SetNetworkSettingsHaiku(json), 0);
+#endif
 
     // Delay construction of the WebLockRegistryProxy until the WebProcessProxy has a data store since the data store holds the
     // LocalWebLockRegistry.
@@ -1025,6 +1035,14 @@ void WebProcessProxy::shutDown()
 #if ENABLE(WEBASSEMBLY_DEBUGGER) && ENABLE(REMOTE_INSPECTOR)
     if (m_wasmDebuggerDebuggable) [[unlikely]]
         destroyWasmDebuggerTarget();
+#endif
+
+#if PLATFORM(HAIKU)
+    // A process handles the end of its connection on its main thread; a hung
+    // one never does and would stay behind (WebPageProxy::tryCloseTimedOut()
+    // closes pages of such processes).
+    if (m_isResponsive == NoOrMaybe::No)
+        terminate();
 #endif
 
     shutDownProcess();
@@ -2036,6 +2054,10 @@ bool WebProcessProxy::detectAndHandleTermination()
 void WebProcessProxy::didReceiveInvalidMessage(IPC::Connection& connection, IPC::MessageName messageName, const Vector<uint32_t>& indexOfObjectFailingDecoding)
 {
     logInvalidMessage(connection, messageName);
+#if USE(SUMMIT)
+    // Nothing else shows why the process ended (release logging is off).
+    WTFLogAlways("Summit: web process %d sent an invalid message (%s) and is ended", processID(), description(messageName).characters());
+#endif
 
     WebProcessPool::didReceiveInvalidMessage(messageName);
 
@@ -2141,6 +2163,13 @@ void WebProcessProxy::didFinishLaunching(ProcessLauncher* launcher, IPC::Connect
 
     protect(processPool())->processDidFinishLaunching(*this);
     m_backgroundResponsivenessTimer->updateState();
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // The session's proxy, secure DNS and GPC for the media player (#329).
+    if (RefPtr dataStore = m_websiteDataStore) {
+        if (auto json = NetworkProcessProxy::networkSettingsJSONHaiku(dataStore->sessionID()); !json.isEmpty())
+            send(Messages::WebProcess::SetNetworkSettingsHaiku(json), 0);
+    }
+#endif
 
 #if ENABLE(IPC_TESTING_API)
     if (m_ignoreInvalidMessageForTesting)
@@ -2312,6 +2341,12 @@ bool WebProcessProxy::canBeAddedToWebProcessCache() const
     if (WebKit::isInspectorProcessPool(processPool()))
         return false;
 
+#if PLATFORM(HAIKU)
+    // A hung process has to end (see maybeShutDown()), not wait to be reused.
+    if (m_isResponsive == NoOrMaybe::No)
+        return false;
+#endif
+
     return true;
 }
 
@@ -2333,6 +2368,20 @@ void WebProcessProxy::maybeShutDown()
         protect(processPool())->disconnectProcess(*this);
         return;
     }
+
+#if PLATFORM(HAIKU)
+    // A hung process never sends the replies it owes (the close request's, for
+    // one), and each keeps a shutdown-preventing scope open, so it would stay
+    // behind for good once its last page closed (WebPageProxy::tryCloseTimedOut()
+    // closes pages of such processes).
+    if (m_isResponsive == NoOrMaybe::No && state() == State::Running && !m_isShuttingDown
+        && m_pageMap.isEmpty() && m_remotePages.isEmptyIgnoringNullReferences()
+        && m_suspendedPages.isEmptyIgnoringNullReferences()
+        && m_provisionalPages.isEmptyIgnoringNullReferences() && !m_frameProcessCount) {
+        requestTermination(ProcessTerminationReason::Unresponsive);
+        return;
+    }
+#endif
 
     // shutDownProcess() can re-entrantly trigger maybeShutDown() when
     // cancelAsyncReplyHandlers() releases shutdown-preventing scope tokens.

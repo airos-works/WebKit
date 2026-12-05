@@ -40,8 +40,17 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/Ref.h>
 #include <wtf/RefCounted.h>
+#include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
+
+#if PLATFORM(HAIKU)
+#include <OS.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <unistd.h>
+#endif
 
 #if USE(CAIRO)
 #include "CairoUtilities.h"
@@ -74,6 +83,12 @@ public:
     bool didModifyStencil { false };
     GLint previousScissorState { 0 };
     GLint previousDepthState { 0 };
+#if PLATFORM(HAIKU)
+    // warmShaderProgramsHaiku(): the next program of its list, and the time
+    // the programs warmed so far took to compile.
+    unsigned warmedProgramsHaiku { 0 };
+    bigtime_t warmTimeHaiku { 0 };
+#endif
     std::array<GLint, 4> viewport { };
     std::array<GLint, 4> previousScissor { };
     double zNear { 0 };
@@ -87,6 +102,13 @@ private:
         static Ref<SharedGLData> currentSharedGLData(void* platformContext)
         {
             ASSERT(platformContext);
+#if USE(SUMMIT)
+            // EGL may recycle a destroyed handle while old layers still retain
+            // shaders. A retained state object identifies this context lifetime.
+            if (auto state = GLContext::currentState())
+                platformContext = state.get();
+            Locker locker { contextDataMapLock() };
+#endif
 
             auto it = contextDataMap().find(platformContext);
             if (it != contextDataMap().end())
@@ -99,6 +121,9 @@ private:
 
         ~SharedGLData()
         {
+#if USE(SUMMIT)
+            Locker locker { contextDataMapLock() };
+#endif
             ASSERT(std::ranges::any_of(contextDataMap(),
                 [this](auto& entry) { return entry.value == this; }));
             contextDataMap().removeIf([this](auto& entry) { return entry.value == this; });
@@ -116,13 +141,27 @@ private:
 
         SharedGLData()
         {
+#if USE(SUMMIT)
+            m_contextState = GLContext::currentState();
+#endif
             glGetIntegerv(GL_MAX_TEXTURE_SIZE, &m_maxTextureSize);
         }
 
+#if USE(SUMMIT)
+        static Lock& contextDataMapLock()
+        {
+            static NeverDestroyed<Lock> lock;
+            return lock;
+        }
+        RefPtr<GLContextState> m_contextState;
+#endif
         HashMap<unsigned, RefPtr<TextureMapperShaderProgram>> m_programs;
         int32_t m_maxTextureSize;
     };
 
+#if USE(SUMMIT)
+    RefPtr<GLContextState> m_contextState;
+#endif
     const Ref<SharedGLData> m_sharedGLData;
     HashMap<const void*, GLuint> m_vbos;
     HashMap<uint64_t, Vector<Ref<TextureMapperGPUBuffer>>> m_buffers;
@@ -131,12 +170,20 @@ private:
 TextureMapperGLData::TextureMapperGLData(void* platformContext)
     : m_sharedGLData(SharedGLData::currentSharedGLData(platformContext))
 {
+#if USE(SUMMIT)
+    m_contextState = GLContext::currentState();
+#endif
 }
 
 TextureMapperGLData::~TextureMapperGLData()
 {
-    for (auto& entry : m_vbos)
-        glDeleteBuffers(1, &entry.value);
+#if USE(SUMMIT)
+    if (!m_contextState || m_contextState->canDeleteResources())
+#endif
+    {
+        for (auto& entry : m_vbos)
+            glDeleteBuffers(1, &entry.value);
+    }
 
     for (auto& entry : m_buffers)
         entry.value.clear();
@@ -169,11 +216,28 @@ GLuint TextureMapperGLData::getStaticVBO(GLenum target, GLsizeiptr size, const v
     return addResult.iterator->value;
 }
 
+#if USE(SUMMIT)
+// The options of the program the next draw uses, for SUMMIT_DRAW_TRACE.
+static thread_local unsigned s_drawProgramOptionsHaiku;
+#endif
+
 Ref<TextureMapperShaderProgram> TextureMapperGLData::getShaderProgram(TextureMapperShaderProgram::Options options)
 {
     ASSERT(!options.isEmpty());
+#if USE(SUMMIT)
+    s_drawProgramOptionsHaiku = options.toRaw();
+#endif
     auto addResult = m_sharedGLData->m_programs.ensure(options.toRaw(), [options] {
-        return TextureMapperShaderProgram::create(options);
+#if PLATFORM(HAIKU)
+        static const bool traceShaderCompile = std::getenv("SUMMIT_LAYER_PAINT_TRACE");
+        const bigtime_t startedAt = traceShaderCompile ? system_time() : 0;
+#endif
+        auto program = TextureMapperShaderProgram::create(options);
+#if PLATFORM(HAIKU)
+        if (traceShaderCompile)
+            std::fprintf(stderr, "Summit shader compile: at=%lld options=%u ms=%.1f\n", static_cast<long long>(startedAt), options.toRaw(), (system_time() - startedAt) / 1000.0);
+#endif
+        return program;
     });
     return *addResult.iterator->value;
 }
@@ -230,6 +294,81 @@ ClipStack& TextureMapper::clipStack()
 {
     return data().currentSurface ? data().currentSurface->clipStack() : m_clipStack;
 }
+
+#if PLATFORM(HAIKU)
+void TextureMapper::warmShaderProgramsHaiku()
+{
+    // A shader program is compiled when a layer first needs it, in a frame
+    // that has 16 ms: the first scroll of a page (a scrollbar fades in), the
+    // first rounded video, the first filter. These are the programs that
+    // twenty sites had compiled by the end of a scroll, and the filters of
+    // the same kind they did not use (the rounded solid colour, which Reddit
+    // can first use after scrolling begins, comes first after the first
+    // frame; compiled inside the first frame with the page, it cost a
+    // Raspberry Pi 4 75 ms). Each call compiles one program, so a
+    // composition asked for meanwhile waits for one program at most. The
+    // compositor makes the first two, which every first frame draws with,
+    // while the page is still being fetched, and the rest after its first
+    // frame. With
+    // Mesa's shader cache a program costs 0.3 to 3 ms (8 to 24 the first
+    // time the X399 compiles it). Without one, as on the Raspberry Pi 4
+    // (v3d), a program costs 40 to 150 ms and all of them took 2.2 s of a
+    // core while the first page loaded: warming stops once the programs
+    // compiled so far took the budget (SUMMIT_WARM_SHADERS=<ms>, default
+    // 150; "all" has no budget; the first two do not count) and the rest
+    // compile when first drawn with.
+    using Program = TextureMapperShaderProgram;
+    static constexpr unsigned firstFrameProgramCount = 2;
+    // Tiles hold BGRA data (TextureBGRA); WebGL canvases and the layers'
+    // own surfaces, which filters draw from, need no conversion
+    // (TextureRGBIdentity).
+    static const Program::Options programs[] = {
+        { Program::TextureRGB, Program::TextureBGRA },
+        { Program::SolidColor },
+        { Program::SolidColor, Program::RoundedRectClip },
+        { Program::TextureRGB, Program::TextureBGRA, Program::Opacity },
+        { Program::TextureRGB, Program::TextureBGRA, Program::RoundedRectClip },
+        { Program::TextureRGB, Program::TextureBGRA, Program::Opacity, Program::RoundedRectClip },
+        { Program::TextureRGB, Program::TextureRGBIdentity },
+        { Program::TextureCopy },
+        { Program::BlurFilter },
+        { Program::TextureRGB, Program::TextureBGRA, Program::Antialiasing },
+        { Program::TextureRGB, Program::TextureBGRA, Program::Opacity, Program::Antialiasing },
+        { Program::SolidColor, Program::Antialiasing },
+        { Program::TextureRGB, Program::TextureRGBIdentity, Program::BrightnessFilter },
+        { Program::TextureRGB, Program::TextureRGBIdentity, Program::SaturateFilter },
+        { Program::TextureRGB, Program::TextureRGBIdentity, Program::OpacityFilter },
+        { Program::TextureRGB, Program::TextureRGBIdentity, Program::GrayscaleFilter },
+        { Program::TextureRGB, Program::TextureRGBIdentity, Program::ContrastFilter },
+        { Program::TextureRGB, Program::TextureRGBIdentity, Program::InvertFilter },
+        { Program::AlphaBlur },
+    };
+    static const bigtime_t budget = [] () -> bigtime_t {
+        const char* value = getenv("SUMMIT_WARM_SHADERS");
+        if (value && !strcmp(value, "all"))
+            return std::numeric_limits<bigtime_t>::max();
+        if (value && *value >= '1' && *value <= '9')
+            return atoll(value) * 1000;
+        return 150000;
+    }();
+    static const bool trace = [] {
+        const char* value = getenv("SUMMIT_COMPOSITOR_TIMING_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    auto& glData = data();
+    if (glData.warmedProgramsHaiku >= std::size(programs) || glData.warmTimeHaiku >= budget)
+        return;
+    unsigned index = glData.warmedProgramsHaiku++;
+    bigtime_t startedAt = system_time();
+    glData.getShaderProgram(programs[index]);
+    bigtime_t took = system_time() - startedAt;
+    if (index >= firstFrameProgramCount)
+        glData.warmTimeHaiku += took;
+    if (trace)
+        std::fprintf(stderr, "Summit shader warm-up: pid=%d program=%u took=%.1f total=%.1f%s\n", static_cast<int>(getpid()), index,
+            took / 1000.0, glData.warmTimeHaiku / 1000.0, glData.warmTimeHaiku >= budget && index + 1 < std::size(programs) ? " (budget spent)" : "");
+}
+#endif
 
 void TextureMapper::beginPainting(FlipY flipY, BitmapTexture* surface)
 {
@@ -471,6 +610,69 @@ static TransformationMatrix colorSpaceMatrixForFlags(OptionSet<TextureMapperFlag
     return matrix;
 }
 
+#if USE(SUMMIT)
+// The shader that needs no color matrix (TextureMapperShaderProgram.h).
+static void addColorConversionOptionHaiku(TextureMapperShaderProgram::Options& options, OptionSet<TextureMapperFlags> flags)
+{
+    if (!options.contains(TextureMapperShaderProgram::TextureRGB))
+        return;
+    if (flags.contains(TextureMapperFlags::ShouldConvertTextureBGRAToRGBA))
+        options.add(TextureMapperShaderProgram::TextureBGRA);
+    else if (!flags.contains(TextureMapperFlags::ShouldConvertTextureARGBToRGBA))
+        options.add(TextureMapperShaderProgram::TextureRGBIdentity);
+}
+#endif
+
+#if USE(SUMMIT)
+// Under one axis-aligned rounded clip, only the pixels in its corners need
+// the rounded-clip shader, which on the Cubie A7S's PowerVR cost about 100 ns
+// a pixel: YouTube's player has rounded corners, and its video took 100 ms of
+// every frame. The draw is made in parts that tile the clip's bounds without
+// overlapping: the plus-shaped middle with the scissor alone, the four corner
+// boxes with the shader. Returns false where that does not apply.
+bool TextureMapper::drawSplittingRoundedClipHaiku(const FloatRect& drawnBounds, const Function<void()>& drawPart)
+{
+    if (m_splittingRoundedClipHaiku)
+        return false;
+    auto& state = clipStack().current();
+    if (state.roundedRectCount != 1 || !state.roundedRectAxisAlignedHaiku)
+        return false;
+    const FloatRect& rect = state.roundedRectInTargetHaiku;
+    int x0 = std::floor(rect.x());
+    int x1 = std::ceil(rect.x() + state.roundedRectRadiusXHaiku);
+    int x2 = std::floor(rect.maxX() - state.roundedRectRadiusXHaiku);
+    int x3 = std::ceil(rect.maxX());
+    int y0 = std::floor(rect.y());
+    int y1 = std::ceil(rect.y() + state.roundedRectRadiusYHaiku);
+    int y2 = std::floor(rect.maxY() - state.roundedRectRadiusYHaiku);
+    int y3 = std::ceil(rect.maxY());
+    if (x1 >= x2 || y1 >= y2)
+        return false;
+    const IntRect middle[] = { { x1, y0, x2 - x1, y3 - y0 }, { x0, y1, x1 - x0, y2 - y1 }, { x2, y1, x3 - x2, y2 - y1 } };
+    const IntRect corners[] = { { x0, y0, x1 - x0, y1 - y0 }, { x2, y0, x3 - x2, y1 - y0 }, { x0, y2, x1 - x0, y3 - y2 }, { x2, y2, x3 - x2, y3 - y2 } };
+    IntRect bounds = enclosingIntRect(drawnBounds);
+    const auto saved = state;
+    SetForScope splitting(m_splittingRoundedClipHaiku, true);
+    auto drawIn = [&](const IntRect& part, unsigned roundedRects) {
+        IntRect scissor = intersection(intersection(saved.scissorBox, part), bounds);
+        if (scissor.isEmpty())
+            return;
+        state = saved;
+        state.scissorBox = scissor;
+        state.roundedRectCount = roundedRects;
+        clipStack().apply();
+        drawPart();
+    };
+    for (auto& part : middle)
+        drawIn(part, 0);
+    for (auto& part : corners)
+        drawIn(part, saved.roundedRectCount);
+    state = saved;
+    clipStack().apply();
+    return true;
+}
+#endif
+
 static void prepareRoundedRectClip(TextureMapperShaderProgram& program, const float* rects, const float* transforms, int nRects)
 {
     glUseProgram(program.programID());
@@ -490,7 +692,21 @@ void TextureMapper::drawTexture(const BitmapTexture& texture, const FloatRect& t
     // For tiled textures, allocated size may be larger than logical size.
     // Adjust texture coordinates to sample only the logical region.
     if (texture.size() != texture.allocatedSize()) [[unlikely]] {
+#if USE(SUMMIT)
+        // BitmapTexturePool's bucketed textures: only the texture coordinates
+        // are scaled (in the vertex shader). The shader's clamp to the used
+        // part (ClampUVBounds) runs at medium precision, which on RADV
+        // through zink is 16 bits: text in such textures came out shifted
+        // by a fraction of a pixel. Tiles have their edge texels repeated
+        // past their size instead (CoordinatedBackingStoreTile), and
+        // intermediate surfaces are drawn at whole pixels.
+        TransformationMatrix usedPart = patternTransform();
+        usedPart.scaleNonUniform(float(texture.size().width()) / texture.allocatedSize().width(), float(texture.size().height()) / texture.allocatedSize().height());
+        SetForScope patternTransformScope(m_patternTransform, usedPart);
+        drawTexture(texture.id(), texture.colorConvertFlags() | (texture.isOpaque() ? OptionSet<TextureMapperFlags> { } : TextureMapperFlags::ShouldBlend), targetRect, matrix, opacity, allEdgesExposed);
+#else
         drawTextureWithPhysicalSize(texture, targetRect, matrix, opacity, allEdgesExposed);
+#endif
         return;
     }
 
@@ -521,8 +737,77 @@ void TextureMapper::drawTextureWithPhysicalSize(const BitmapTexture& texture, co
     drawTexture(texture.id(), texture.colorConvertFlags() | (texture.isOpaque() ? OptionSet<TextureMapperFlags> { } : TextureMapperFlags::ShouldBlend), targetRect, modelViewMatrix, opacity, allEdgesExposed);
 }
 
+#if ENABLE(DAMAGE_TRACKING)
+void TextureMapper::drawTextureFragment(const BitmapTexture& sourceTexture, const FloatRect& sourceRect, const FloatRect& targetRect)
+{
+    const auto& textureSize = sourceTexture.size();
+    const auto& allocatedSize = sourceTexture.allocatedSize();
+#if USE(SUMMIT)
+    // A fragment within the texture's size, drawn at whole pixels: nothing
+    // past it is sampled (see drawTexture() for the clamp's precision).
+    const bool needsUVClamping = false;
+#else
+    bool needsUVClamping = textureSize != allocatedSize;
+#endif
+
+    TextureMapperShaderProgram::Options options = TextureMapperShaderProgram::TextureRGB;
+    if (needsUVClamping) [[unlikely]]
+        options.add(TextureMapperShaderProgram::ClampUVBounds);
+#if USE(SUMMIT)
+    addColorConversionOptionHaiku(options, sourceTexture.colorConvertFlags());
+#endif
+
+    Ref<TextureMapperShaderProgram> program = data().getShaderProgram(options);
+
+    glUseProgram(program->programID());
+
+    // When allocated size differs from logical size, use allocated size for coordinate calculations
+    // so UV coordinates map to the correct physical texels.
+#if USE(SUMMIT)
+    const auto& coordSize = allocatedSize;
+#else
+    const auto& coordSize = needsUVClamping ? allocatedSize : textureSize;
+#endif
+
+    auto textureFragmentMatrix = TransformationMatrix::identity;
+
+    textureFragmentMatrix.translate3d(
+        static_cast<double>(sourceRect.x()) / coordSize.width(),
+        static_cast<double>(sourceRect.y()) / coordSize.height(),
+        0
+    ).scale3d(
+        static_cast<double>(sourceRect.width()) / coordSize.width(),
+        static_cast<double>(sourceRect.height()) / coordSize.height(),
+        1
+    );
+
+    program->setMatrix(program->textureSpaceMatrixLocation(), textureFragmentMatrix);
+    program->setMatrix(program->textureColorSpaceMatrixLocation(), colorSpaceMatrixForFlags(sourceTexture.colorConvertFlags()));
+    glUniform1f(program->opacityLocation(), 1.0);
+    glUniform2f(program->texelSizeLocation(), 1.f / allocatedSize.width(), 1.f / allocatedSize.height());
+
+    if (needsUVClamping) {
+        float uvMaxX = static_cast<float>(textureSize.width()) / allocatedSize.width();
+        float uvMaxY = static_cast<float>(textureSize.height()) / allocatedSize.height();
+        glUniform2f(program->uvMaxLocation(), uvMaxX, uvMaxY);
+    }
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, sourceTexture.id());
+    glUniform1i(program->samplerLocation(), 0);
+
+    draw(targetRect, TransformationMatrix(), program.get(), GL_TRIANGLE_FAN, { });
+}
+#endif
+
 void TextureMapper::drawTexture(GLuint texture, OptionSet<TextureMapperFlags> flags, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, AllEdgesExposed allEdgesExposed)
 {
+#if USE(SUMMIT)
+    if (clipStack().isRoundedRectClipEnabled() && drawSplittingRoundedClipHaiku(modelViewMatrix.mapRect(targetRect), [&] {
+        drawTexture(texture, flags, targetRect, modelViewMatrix, opacity, allEdgesExposed);
+    }))
+        return;
+#endif
     bool useAntialiasing = allEdgesExposed == AllEdgesExposed::Yes && !modelViewMatrix.mapQuad(targetRect).isRectilinear();
 
     TextureMapperShaderProgram::Options options;
@@ -556,6 +841,9 @@ void TextureMapper::drawTexture(GLuint texture, OptionSet<TextureMapperFlags> fl
 
     if (flags.contains(TextureMapperFlags::ShouldPremultiply))
         options.add(TextureMapperShaderProgram::Premultiply);
+#if USE(SUMMIT)
+    addColorConversionOptionHaiku(options, flags);
+#endif
 
     Ref<TextureMapperShaderProgram> program = data().getShaderProgram(options);
 
@@ -596,6 +884,12 @@ static void prepareTransformationMatrixWithFlags(TransformationMatrix& patternTr
 
 void TextureMapper::drawTexturePlanarYUV(const std::array<GLuint, 3>& textures, const std::array<GLfloat, 16>& yuvToRgbMatrix, OptionSet<TextureMapperFlags> flags, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, std::optional<GLuint> alphaPlane, TextureMapper::TransferFunction transferFunction, AllEdgesExposed allEdgesExposed)
 {
+#if USE(SUMMIT)
+    if (clipStack().isRoundedRectClipEnabled() && drawSplittingRoundedClipHaiku(modelViewMatrix.mapRect(targetRect), [&] {
+        drawTexturePlanarYUV(textures, yuvToRgbMatrix, flags, targetRect, modelViewMatrix, opacity, alphaPlane, transferFunction, allEdgesExposed);
+    }))
+        return;
+#endif
     bool useAntialiasing = allEdgesExposed == AllEdgesExposed::Yes && !modelViewMatrix.mapQuad(targetRect).isRectilinear();
 
     TextureMapperShaderProgram::Options options = alphaPlane ? TextureMapperShaderProgram::TextureYUVA : TextureMapperShaderProgram::TextureYUV;
@@ -750,6 +1044,14 @@ void TextureMapper::drawTexturePackedYUV(GLuint texture, const std::array<GLfloa
 
 void TextureMapper::drawSolidColor(const FloatRect& rect, const TransformationMatrix& matrix, const Color& color, bool isBlendingAllowed)
 {
+#if PLATFORM(HAIKU)
+    if (clipStack().isRoundedRectClipEnabled() && drawSplittingRoundedClipHaiku(matrix.mapRect(rect), [&] {
+        drawSolidColor(rect, matrix, color, isBlendingAllowed);
+    }))
+        return;
+    static const bool traceSolidPaint = std::getenv("SUMMIT_LAYER_PAINT_TRACE");
+    const bigtime_t startedAt = traceSolidPaint ? system_time() : 0;
+#endif
     OptionSet<TextureMapperFlags> flags;
     TextureMapperShaderProgram::Options options = TextureMapperShaderProgram::SolidColor;
     if (!matrix.mapQuad(rect).isRectilinear()) {
@@ -766,6 +1068,9 @@ void TextureMapper::drawSolidColor(const FloatRect& rect, const TransformationMa
     }
 
     Ref<TextureMapperShaderProgram> program = data().getShaderProgram(options);
+#if PLATFORM(HAIKU)
+    const bigtime_t shaderAt = traceSolidPaint ? system_time() : 0;
+#endif
     glUseProgram(program->programID());
 
     if (clipStack().isRoundedRectClipEnabled())
@@ -777,6 +1082,13 @@ void TextureMapper::drawSolidColor(const FloatRect& rect, const TransformationMa
         flags.add(TextureMapperFlags::ShouldBlend);
 
     draw(rect, matrix, program.get(), GL_TRIANGLE_FAN, flags);
+#if PLATFORM(HAIKU)
+    if (traceSolidPaint) {
+        const bigtime_t elapsed = system_time() - startedAt;
+        if (elapsed >= 4000)
+            std::fprintf(stderr, "Summit solid paint: at=%lld total=%.1f shader=%.1f gl=%.1f options=%u rect=%.0fx%.0f\n", static_cast<long long>(startedAt), elapsed / 1000.0, (shaderAt - startedAt) / 1000.0, (elapsed - (shaderAt - startedAt)) / 1000.0, options.toRaw(), rect.width(), rect.height());
+    }
+#endif
 }
 
 void TextureMapper::clearColor(const Color& color)
@@ -826,8 +1138,94 @@ void TextureMapper::drawUnitRect(TextureMapperShaderProgram& program, GLenum dra
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
+#if USE(SUMMIT)
+static thread_local bool s_countsDraws;
+static thread_local TextureMapper::DrawStatsHaiku s_drawStats;
+// SUMMIT_DRAW_TRACE=N: every draw of every Nth counted composition.
+static thread_local bool s_tracesDraws;
+static thread_local unsigned s_countedCompositions;
+static thread_local unsigned s_traceLayerHaiku;
+// The texture the next draw samples, for SUMMIT_DRAW_TRACE.
+static thread_local GLuint s_drawSourceHaiku;
+
+void TextureMapper::setCountsDrawsHaiku(bool counts)
+{
+    static const unsigned traceEvery = [] {
+        const char* value = std::getenv("SUMMIT_DRAW_TRACE");
+        return value ? static_cast<unsigned>(std::max(0, std::atoi(value))) : 0u;
+    }();
+    s_countsDraws = counts;
+    s_tracesDraws = counts && traceEvery && !(s_countedCompositions++ % traceEvery);
+    if (s_tracesDraws)
+        std::fprintf(stderr, "Summit draw trace: composition %u\n", s_countedCompositions - 1);
+}
+
+auto TextureMapper::takeDrawStatsHaiku() -> DrawStatsHaiku
+{
+    return std::exchange(s_drawStats, { });
+}
+
+void TextureMapper::noteCulledHaiku(const FloatRect& drawnInTarget)
+{
+    if (!s_countsDraws)
+        return;
+    ++s_drawStats.culled;
+    s_drawStats.culledMegapixels += drawnInTarget.width() * double(drawnInTarget.height()) / 1e6;
+    if (s_tracesDraws)
+        std::fprintf(stderr, "Summit draw trace: culled layer=%u rect=%.0f,%.0f %.0fx%.0f\n", s_traceLayerHaiku,
+            drawnInTarget.x(), drawnInTarget.y(), drawnInTarget.width(), drawnInTarget.height());
+}
+
+void TextureMapper::noteBackdropCacheHaiku(bool hit)
+{
+    if (!s_countsDraws)
+        return;
+    if (hit)
+        ++s_drawStats.backdropCacheHits;
+    else
+        ++s_drawStats.backdropCacheMisses;
+}
+
+void TextureMapper::setTraceLayerHaiku(unsigned id)
+{
+    s_traceLayerHaiku = id;
+}
+
+bool TextureMapper::tracesDrawsHaiku()
+{
+    return s_tracesDraws;
+}
+#endif
+
 void TextureMapper::draw(const FloatRect& rect, const TransformationMatrix& modelViewMatrix, TextureMapperShaderProgram& program, GLenum drawingMode, OptionSet<TextureMapperFlags> flags)
 {
+#if PLATFORM(HAIKU)
+    const bigtime_t drawStartedAt = s_countsDraws ? system_time() : 0;
+    auto countDrawTime = makeScopeExit([&] {
+        if (drawStartedAt)
+            s_drawStats.drawMs += (system_time() - drawStartedAt) / 1000.0;
+    });
+    if (s_countsDraws) {
+        ++s_drawStats.draws;
+        FloatRect drawn = modelViewMatrix.mapRect(rect);
+        drawn.intersect(FloatRect(clipBounds()));
+        double megapixels = drawn.width() * double(drawn.height()) / 1e6;
+        s_drawStats.megapixels += megapixels;
+        if (flags.contains(TextureMapperFlags::ShouldBlend) || isInMaskMode()) {
+            ++s_drawStats.blendedDraws;
+            s_drawStats.blendedMegapixels += megapixels;
+        }
+        if (data().currentSurface)
+            ++s_drawStats.drawsIntoSurfaces;
+        if (s_tracesDraws) {
+            FloatRect whole = modelViewMatrix.mapRect(rect);
+            std::fprintf(stderr, "Summit draw trace: options=%#x rect=%.0f,%.0f %.0fx%.0f clipped=%.0f,%.0f %.0fx%.0f blend=%d mask=%d surface=%d layer=%u into=%u from=%u\n",
+                s_drawProgramOptionsHaiku, whole.x(), whole.y(), whole.width(), whole.height(), drawn.x(), drawn.y(), drawn.width(), drawn.height(),
+                flags.contains(TextureMapperFlags::ShouldBlend), isInMaskMode(), !!data().currentSurface, s_traceLayerHaiku,
+                data().currentSurface ? data().currentSurface->id() : 0, std::exchange(s_drawSourceHaiku, 0));
+        }
+    }
+#endif
     TransformationMatrix matrix(modelViewMatrix);
     matrix.multiply(TransformationMatrix::rectToRect(FloatRect(0, 0, 1, 1), rect));
 
@@ -838,6 +1236,13 @@ void TextureMapper::draw(const FloatRect& rect, const TransformationMatrix& mode
     if (isInMaskMode()) {
         glBlendFunc(GL_ZERO, GL_SRC_ALPHA);
         glEnable(GL_BLEND);
+#if USE(SUMMIT)
+    } else if (m_additiveBlendingHaiku) {
+        // plus-lighter on premultiplied colors: source + destination, clamped
+        // by the 8-bit target.
+        glBlendFunc(GL_ONE, GL_ONE);
+        glEnable(GL_BLEND);
+#endif
     } else {
         if (flags.contains(TextureMapperFlags::ShouldBlend)) {
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -865,6 +1270,10 @@ void TextureMapper::drawTexturedQuadWithProgram(TextureMapperShaderProgram& prog
     if (flags.contains(TextureMapperFlags::ShouldUseExternalOESTextureRect))
         target = GLenum(GL_TEXTURE_EXTERNAL_OES);
 
+#if USE(SUMMIT)
+    if (s_tracesDraws && !texturesAndSamplers.isEmpty())
+        s_drawSourceHaiku = texturesAndSamplers[0].first;
+#endif
     for (unsigned i = 0; i < texturesAndSamplers.size(); ++i) {
         auto& textureAndSampler = texturesAndSamplers[i];
 
@@ -907,7 +1316,13 @@ void TextureMapper::drawTexturedQuadWithProgram(TextureMapperShaderProgram& prog
 void TextureMapper::drawTextureCopy(const BitmapTexture& sourceTexture, const FloatRect& sourceRect, const FloatRect& targetRect)
 {
     Ref<TextureMapperShaderProgram> program = data().getShaderProgram({ TextureMapperShaderProgram::TextureCopy });
+#if USE(SUMMIT)
+    // Texture coordinates are in the texture's storage, which may be larger
+    // than its size (BitmapTexturePool::acquireBucketedTextureHaiku()).
+    const auto textureSize = sourceTexture.allocatedSize();
+#else
     const auto& textureSize = sourceTexture.size();
+#endif
 
     glUseProgram(program->programID());
 
@@ -934,13 +1349,24 @@ void TextureMapper::drawTextureCopy(const BitmapTexture& sourceTexture, const Fl
     draw(targetRect, TransformationMatrix(), program.get(), GL_TRIANGLE_FAN, { });
 }
 
-void TextureMapper::drawBlurred(const BitmapTexture& sourceTexture, const FloatRect& rect, float radius, Direction direction, bool alphaBlur)
+void TextureMapper::drawBlurred(const BitmapTexture& sourceTexture, const FloatRect& rect, float radius, Direction direction, BlurMode mode)
 {
-    Ref<TextureMapperShaderProgram> program = data().getShaderProgram({
-        alphaBlur ? TextureMapperShaderProgram::AlphaBlur : TextureMapperShaderProgram::BlurFilter,
-    });
+#if USE(SUMMIT)
+    if (s_countsDraws)
+        ++s_drawStats.blurPasses;
+#endif
+    TextureMapperShaderProgram::Options options {
+        mode == BlurMode::Alpha ? TextureMapperShaderProgram::AlphaBlur : TextureMapperShaderProgram::BlurFilter
+    };
+    if (mode == BlurMode::Backdrop)
+        options.add(TextureMapperShaderProgram::MirrorBlurEdges);
+    Ref<TextureMapperShaderProgram> program = data().getShaderProgram(options);
 
+#if USE(SUMMIT)
+    const auto textureSize = sourceTexture.allocatedSize();
+#else
     const auto& textureSize = sourceTexture.size();
+#endif
 
     glUseProgram(program->programID());
 
@@ -978,7 +1404,7 @@ void TextureMapper::drawBlurred(const BitmapTexture& sourceTexture, const FloatR
     draw(rect, TransformationMatrix(), program.get(), GL_TRIANGLE_FAN, { });
 }
 
-RefPtr<BitmapTexture> TextureMapper::applyBlurFilter(RefPtr<BitmapTexture>& sourceTexture, const BlurFilterOperation& blurFilter)
+RefPtr<BitmapTexture> TextureMapper::applyBlurFilter(RefPtr<BitmapTexture>& sourceTexture, const BlurFilterOperation& blurFilter, bool isBackdrop)
 {
     const auto& textureSize = sourceTexture->size();
     float radiusX = blurFilter.stdDeviation();
@@ -987,7 +1413,13 @@ RefPtr<BitmapTexture> TextureMapper::applyBlurFilter(RefPtr<BitmapTexture>& sour
     if (radiusX < MinBlurRadius && radiusY < MinBlurRadius)
         return sourceTexture;
 
+#if USE(SUMMIT)
+    // Its passes sample only the part they drew (drawTextureCopy() and
+    // drawBlurred() clamp to it).
+    RefPtr<BitmapTexture> resultTexture = BitmapTexturePool::singleton().acquireBucketedTextureHaiku(textureSize, { BitmapTexture::Flags::SupportsAlpha });
+#else
     RefPtr<BitmapTexture> resultTexture = BitmapTexturePool::singleton().acquireTexture(textureSize, { BitmapTexture::Flags::SupportsAlpha });
+#endif
     IntSize currentSize = textureSize;
     IntSize targetSize = currentSize;
     Vector<Direction> blurDirections;
@@ -1041,7 +1473,7 @@ RefPtr<BitmapTexture> TextureMapper::applyBlurFilter(RefPtr<BitmapTexture>& sour
 
         float radius = direction == Direction::X ? radiusX : radiusY;
 
-        drawBlurred(*sourceTexture, rect, radius, direction);
+        drawBlurred(*sourceTexture, rect, radius, direction, isBackdrop ? BlurMode::Backdrop : BlurMode::Normal);
 
         std::swap(resultTexture, sourceTexture);
     }
@@ -1064,8 +1496,16 @@ RefPtr<BitmapTexture> TextureMapper::applyDropShadowFilter(RefPtr<BitmapTexture>
 {
     const auto& textureSize = sourceTexture->size();
     auto& texturePool = BitmapTexturePool::singleton();
+#if USE(SUMMIT)
+    // The last pass samples two of these textures with one set of texture
+    // coordinates: all of them have the source's storage size.
+    const auto allocatedSize = sourceTexture->allocatedSize();
+    RefPtr<BitmapTexture> resultTexture = texturePool.acquireTextureWithAllocationHaiku(textureSize, allocatedSize, { BitmapTexture::Flags::SupportsAlpha });
+    RefPtr<BitmapTexture> contentTexture = texturePool.acquireTextureWithAllocationHaiku(textureSize, allocatedSize, { BitmapTexture::Flags::SupportsAlpha });
+#else
     RefPtr<BitmapTexture> resultTexture = texturePool.acquireTexture(textureSize, { BitmapTexture::Flags::SupportsAlpha });
     RefPtr<BitmapTexture> contentTexture = texturePool.acquireTexture(textureSize, { BitmapTexture::Flags::SupportsAlpha });
+#endif
     IntSize currentSize = textureSize;
     IntSize targetSize = currentSize;
     float radius = float(dropShadowFilter.stdDeviation());
@@ -1139,7 +1579,7 @@ RefPtr<BitmapTexture> TextureMapper::applyDropShadowFilter(RefPtr<BitmapTexture>
 
             FloatRect rect(FloatPoint::zero(), currentSize);
 
-            drawBlurred(*sourceTexture, rect, radius, direction, true);
+            drawBlurred(*sourceTexture, rect, radius, direction, BlurMode::Alpha);
 
             std::swap(resultTexture, sourceTexture);
         }
@@ -1170,7 +1610,14 @@ RefPtr<BitmapTexture> TextureMapper::applyDropShadowFilter(RefPtr<BitmapTexture>
         auto [r, g, b, a] = premultiplied(dropShadowFilter.color().toColorTypeLossy<SRGBA<float>>().resolved());
         glUniform4f(program->colorLocation(), r, g, b, a);
 
+#if USE(SUMMIT)
+        glUniform2f(program->texelSizeLocation(), 1.f / allocatedSize.width(), 1.f / allocatedSize.height());
+        TransformationMatrix usedPart = patternTransform();
+        usedPart.scaleNonUniform(float(textureSize.width()) / allocatedSize.width(), float(textureSize.height()) / allocatedSize.height());
+        SetForScope patternTransformScope(m_patternTransform, usedPart);
+#else
         glUniform2f(program->texelSizeLocation(), 1.f / textureSize.width(), 1.f / textureSize.height());
+#endif
 
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, contentTexture->id());
@@ -1190,7 +1637,11 @@ RefPtr<BitmapTexture> TextureMapper::applySinglePassFilter(RefPtr<BitmapTexture>
         return sourceTexture;
     }
 
+#if USE(SUMMIT)
+    RefPtr<BitmapTexture> resultTexture = BitmapTexturePool::singleton().acquireBucketedTextureHaiku(sourceTexture->size(), { BitmapTexture::Flags::SupportsAlpha });
+#else
     RefPtr<BitmapTexture> resultTexture = BitmapTexturePool::singleton().acquireTexture(sourceTexture->size(), { BitmapTexture::Flags::SupportsAlpha });
+#endif
 
     bindSurface(resultTexture.get());
 
@@ -1200,12 +1651,19 @@ RefPtr<BitmapTexture> TextureMapper::applySinglePassFilter(RefPtr<BitmapTexture>
 
     prepareFilterProgram(program.get(), filter);
     FloatRect targetRect(FloatPoint::zero(), sourceTexture->size());
+#if USE(SUMMIT)
+    // The source's part of its storage (one texel per pixel, so nothing
+    // past it is sampled).
+    TransformationMatrix usedPart = patternTransform();
+    usedPart.scaleNonUniform(float(sourceTexture->size().width()) / sourceTexture->allocatedSize().width(), float(sourceTexture->size().height()) / sourceTexture->allocatedSize().height());
+    SetForScope patternTransformScope(m_patternTransform, usedPart);
+#endif
     drawTexturedQuadWithProgram(program.get(), sourceTexture->id(), { }, targetRect, TransformationMatrix(), 1);
 
     return resultTexture;
 }
 
-RefPtr<BitmapTexture> TextureMapper::applyFilters(RefPtr<BitmapTexture>& sourceTexture, const FilterOperations& filters, bool defersLastPass)
+RefPtr<BitmapTexture> TextureMapper::applyFilters(RefPtr<BitmapTexture>& sourceTexture, const FilterOperations& filters, bool defersLastPass, bool isBackdrop)
 {
     if (filters.isEmpty())
         return sourceTexture;
@@ -1217,7 +1675,7 @@ RefPtr<BitmapTexture> TextureMapper::applyFilters(RefPtr<BitmapTexture>& sourceT
     size_t i = 0;
     for (const auto& filter : filters) {
         bool lastFilter = lastFilterIndex == i;
-        surface = applyFilter(surface, filter, defersLastPass && lastFilter);
+        surface = applyFilter(surface, filter, defersLastPass && lastFilter, isBackdrop);
         ++i;
     }
 
@@ -1225,8 +1683,30 @@ RefPtr<BitmapTexture> TextureMapper::applyFilters(RefPtr<BitmapTexture>& sourceT
     return surface;
 }
 
-RefPtr<BitmapTexture> TextureMapper::applyFilter(RefPtr<BitmapTexture>& sourceTexture, const Ref<const FilterOperation>& filter, bool defersLastPass)
+RefPtr<BitmapTexture> TextureMapper::applyFilter(RefPtr<BitmapTexture>& sourceTexture, const Ref<const FilterOperation>& filter, bool defersLastPass, bool isBackdrop)
 {
+#if PLATFORM(HAIKU)
+    // SUMMIT_LAYER_PAINT_TRACE: which filters a page has the compositor
+    // apply, how large and how often; one line a second for each kind.
+    static const bool traceFilters = std::getenv("SUMMIT_LAYER_PAINT_TRACE");
+    if (traceFilters && sourceTexture) {
+        static thread_local std::array<std::pair<bigtime_t, unsigned>, 16> seen;
+        auto& [reportedAt, count] = seen[static_cast<unsigned>(filter->type()) % seen.size()];
+        ++count;
+        bigtime_t now = system_time();
+        if (now - reportedAt >= 1000000) {
+            float radius = 0;
+            if (filter->type() == FilterOperation::Type::Blur)
+                radius = static_cast<const BlurFilterOperation&>(filter.get()).stdDeviation();
+            else if (filter->type() == FilterOperation::Type::DropShadow)
+                radius = static_cast<const DropShadowFilterOperation&>(filter.get()).stdDeviation();
+            std::fprintf(stderr, "Summit filter: type=%u surface=%dx%d radius=%.1f applied=%u since the last line\n",
+                static_cast<unsigned>(filter->type()), sourceTexture->size().width(), sourceTexture->size().height(), radius, count);
+            reportedAt = now;
+            count = 0;
+        }
+    }
+#endif
     switch (filter->type()) {
     case FilterOperation::Type::Grayscale:
     case FilterOperation::Type::Sepia:
@@ -1238,7 +1718,7 @@ RefPtr<BitmapTexture> TextureMapper::applyFilter(RefPtr<BitmapTexture>& sourceTe
     case FilterOperation::Type::Opacity:
         return applySinglePassFilter(sourceTexture, filter, defersLastPass);
     case FilterOperation::Type::Blur:
-        return applyBlurFilter(sourceTexture, static_cast<const BlurFilterOperation&>(filter.get()));
+        return applyBlurFilter(sourceTexture, static_cast<const BlurFilterOperation&>(filter.get()), isBackdrop);
     case FilterOperation::Type::DropShadow:
         return applyDropShadowFilter(sourceTexture, static_cast<const DropShadowFilterOperation&>(filter.get()));
     default:
@@ -1279,6 +1759,10 @@ void TextureMapper::bindDefaultSurface()
 
 void TextureMapper::bindSurface(BitmapTexture *surface)
 {
+#if USE(SUMMIT)
+    if (s_countsDraws && surface)
+        ++s_drawStats.surfaceBinds;
+#endif
     if (!surface) {
         bindDefaultSurface();
         return;
@@ -1334,6 +1818,18 @@ bool TextureMapper::beginRoundedRectClip(const TransformationMatrix& modelViewMa
     FloatQuad quad = modelViewMatrix.projectQuad(targetRect.rect());
     IntRect rect = quad.enclosingBoundingBox();
 
+#if USE(SUMMIT)
+    {
+        auto& state = clipStack().current();
+        state.roundedRectAxisAlignedHaiku = !state.roundedRectCount && modelViewMatrix.isAffine() && !modelViewMatrix.b() && !modelViewMatrix.c();
+        if (state.roundedRectAxisAlignedHaiku) {
+            const auto& radii = targetRect.radii();
+            state.roundedRectInTargetHaiku = modelViewMatrix.mapRect(targetRect.rect());
+            state.roundedRectRadiusXHaiku = std::abs(modelViewMatrix.a()) * std::max({ radii.topLeft().width(), radii.topRight().width(), radii.bottomLeft().width(), radii.bottomRight().width() });
+            state.roundedRectRadiusYHaiku = std::abs(modelViewMatrix.d()) * std::max({ radii.topLeft().height(), radii.topRight().height(), radii.bottomLeft().height(), radii.bottomRight().height() });
+        }
+    }
+#endif
     clipStack().addRoundedRect(targetRect, modelViewMatrix.inverse().value());
     clipStack().intersect(rect);
     clipStack().applyIfNeeded();
@@ -1351,6 +1847,10 @@ void TextureMapper::beginClip(const TransformationMatrix& modelViewMatrix, const
         return;
 
     data().initializeStencil();
+#if USE(SUMMIT)
+    if (s_countsDraws)
+        ++s_drawStats.stencilClips;
+#endif
 
     Ref<TextureMapperShaderProgram> program = data().getShaderProgram(TextureMapperShaderProgram::SolidColor);
 

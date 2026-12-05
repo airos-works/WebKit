@@ -65,6 +65,7 @@ add_library(Skia STATIC
     src/core/SkBlendMode.cpp
     src/core/SkBlendModeBlender.cpp
     src/core/SkBlitMask_opts.cpp
+    src/core/SkBlitMask_opts_ml3.cpp
     src/core/SkBlitMask_opts_ssse3.cpp
     src/core/SkBlitRow_D32.cpp
     src/core/SkBlitRow_opts.cpp
@@ -1086,6 +1087,18 @@ target_compile_definitions(Skia PUBLIC
     SK_ASSUME_WEBGL=0
 )
 
+#
+# Haiku is a POSIX system, but it defines neither __unix__ nor __GLIBC__, so
+# SkFeatures.h falls through to SK_BUILD_FOR_MAC and pulls in Grand Central
+# Dispatch. Everything Skia wants here -- pthreads, mmap, dlopen, FreeType and
+# fontconfig -- is the Unix configuration. This has to be a command line
+# definition rather than one in the SK_USER_CONFIG_HEADER, because several
+# sources include SkFeatures.h before the user configuration is read.
+#
+if (HAIKU)
+    target_compile_definitions(Skia PUBLIC SK_BUILD_FOR_UNIX)
+endif ()
+
 if (WIN32)
     target_compile_definitions(Skia PRIVATE SK_TYPEFACE_FACTORY_DIRECTWRITE)
 else ()
@@ -1136,16 +1149,16 @@ if (WTF_CPU_X86 OR WTF_CPU_X86_64)
 
     WEBKIT_CHECK_COMPILER_FLAGS(CXX Skia_CXX_USE_x86_64_v3 "-march=x86-64-v3")
     if (Skia_CXX_USE_x86_64_v3)
-        WEBKIT_ADD_COMPILER_FLAGS(CXX SOURCE src/opts/SkOpts_hsw.cpp "-march=x86-64-v3")
+        WEBKIT_ADD_COMPILER_FLAGS(CXX SOURCE src/opts/SkOpts_ml3.cpp "-march=x86-64-v3")
     else ()
-        WEBKIT_ADD_COMPILER_FLAGS(CXX SOURCE src/opts/SkOpts_hsw.cpp "-march=haswell")
+        WEBKIT_ADD_COMPILER_FLAGS(CXX SOURCE src/opts/SkOpts_ml3.cpp "-march=haswell")
     endif ()
 
     WEBKIT_CHECK_COMPILER_FLAGS(CXX Skia_CXX_USE_x86_64_v4_AND_prefer_vector_width "-march=x86-64-v4" "-mprefer-vector-width=512")
     if (Skia_CXX_USE_x86_64_v4_AND_prefer_vector_width)
-        WEBKIT_ADD_COMPILER_FLAGS(CXX SOURCE src/opts/SkOpts_skx.cpp "-march=x86-64-v4" "-mprefer-vector-width=512")
+        WEBKIT_ADD_COMPILER_FLAGS(CXX SOURCE src/opts/SkOpts_ml4.cpp "-march=x86-64-v4" "-mprefer-vector-width=512")
     else ()
-        WEBKIT_ADD_COMPILER_FLAGS(CXX SOURCE src/opts/SkOpts_skx.cpp "-march=skylake-avx512")
+        WEBKIT_ADD_COMPILER_FLAGS(CXX SOURCE src/opts/SkOpts_ml4.cpp "-march=skylake-avx512")
     endif ()
 endif ()
 

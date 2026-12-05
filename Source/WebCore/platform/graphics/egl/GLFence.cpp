@@ -20,6 +20,11 @@
 #include "config.h"
 #include "GLFence.h"
 
+#if USE(SUMMIT)
+#include <cstdlib>
+#include <cstring>
+#endif
+
 #include "GLContext.h"
 #include "GLDisplay.h"
 #include "GLFenceEGL.h"
@@ -66,6 +71,16 @@ bool GLFence::isSupported(const GLDisplay& display)
 
 std::unique_ptr<GLFence> GLFence::create(const GLDisplay& display)
 {
+#if USE(SUMMIT)
+    // SUMMIT_GL_FENCE=0: no fences, so flushes wait for the GPU instead (as
+    // before HAVE_GL_FENCE was set for Haiku), for comparisons.
+    static const bool fencesOff = [] {
+        const char* value = getenv("SUMMIT_GL_FENCE");
+        return value && !strcmp(value, "0");
+    }();
+    if (fencesOff)
+        return nullptr;
+#endif
 #if HAVE(GL_FENCE)
     auto* context = GLContextWrapper::currentContext();
     if (!context)

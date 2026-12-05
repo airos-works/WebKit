@@ -48,8 +48,14 @@ inline const Font* FontCascade::cachedPrimaryFont() const
 
 inline const Font& FontCascade::primaryFont() const
 {
-    if (m_fonts->cachedPrimaryFont())
+    if (m_fonts->cachedPrimaryFont()) {
+#if USE(SUMMIT)
+        // Copies of a cascade share its fonts but not its description: one whose from-font value was never resolved
+        // has to resolve it here too, or the fallback fonts it realizes are made without it (font-size-adjust-014).
+        m_fontDescription.resolveFontSizeAdjustFromFontIfNeeded(*m_fonts->cachedPrimaryFont());
+#endif
         return *m_fonts->cachedPrimaryFont();
+    }
     WeakRef font = protect(m_fonts)->primaryFont(m_fontDescription, protect(fontSelector()).get());
     m_fontDescription.resolveFontSizeAdjustFromFontIfNeeded(font);
     return font;
@@ -57,11 +63,20 @@ inline const Font& FontCascade::primaryFont() const
 
 inline const FontRanges& FontCascade::fallbackRangesAt(FontCascadeFonts& fonts, unsigned index) const
 {
+#if USE(SUMMIT)
+    // See FontCascade::glyphDataForCharacter(): fallback fonts take a resolved from-font value.
+    if (index && m_fontDescription.fontSizeAdjust().shouldResolveFromFont())
+        primaryFont();
+#endif
     return fonts.realizeFallbackRangesAt(m_fontDescription, protect(fontSelector()).get(), index);
 }
 
 inline bool FontCascade::isFixedPitch() const
 {
+#if USE(SUMMIT)
+    if (m_fontDescription.fontSizeAdjust().shouldResolveFromFont())
+        primaryFont();
+#endif
     return protect(m_fonts)->isFixedPitch(m_fontDescription, protect(fontSelector()).get());
 }
 
@@ -70,6 +85,10 @@ inline bool FontCascade::canTakeFixedPitchFastContentMeasuring() const
     auto cachedCanTakeFixedPitch = m_fonts->cachedCanTakeFixedPitchFastContentMeasuring();
     if (cachedCanTakeFixedPitch != TriState::Indeterminate)
         return cachedCanTakeFixedPitch == TriState::True;
+#if USE(SUMMIT)
+    if (m_fontDescription.fontSizeAdjust().shouldResolveFromFont())
+        primaryFont();
+#endif
     return protect(m_fonts)->canTakeFixedPitchFastContentMeasuring(m_fontDescription, protect(fontSelector()).get());
 }
 
@@ -211,6 +230,10 @@ inline float FontCascade::widthOfSpaceString() const
 #elif PLATFORM(WIN)
 
 #include <WebCore/FontCascadeWinInlines.h>
+
+#elif USE(HAIKU_GRAPHICS)
+
+#include <WebCore/FontCascadeHaikuInlines.h>
 
 #endif
 

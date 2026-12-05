@@ -58,6 +58,13 @@
 #include "StyleZoomPrimitivesInlines.h"
 #include "Styleable.h"
 
+#if USE(SUMMIT)
+namespace WebCore {
+// Off-screen animations (KeyframeEffect.cpp).
+void resumeThrottledAnimationsHaiku(Document&, const IntRect* visibleRect, bool onlyMoving = false);
+}
+#endif
+
 namespace WebCore::Style {
 
 // Define this to 1 to enable validation of direct serialization against serialization using CSSValue.
@@ -189,6 +196,11 @@ bool Extractor::updateStyleIfNeededForProperty(Element& element, const std::opti
     Ref document = element.document();
 
     document->styleScope().flushPendingUpdate();
+#if USE(SUMMIT)
+    // A script reads computed style: the off-screen animations left
+    // unstyled (KeyframeEffect.cpp) give their current values.
+    resumeThrottledAnimationsHaiku(document, nullptr);
+#endif
 
     auto hasValidStyle = [&] {
         auto shorthand = shorthandForProperty(propertyID);

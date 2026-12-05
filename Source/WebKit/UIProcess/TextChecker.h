@@ -82,6 +82,10 @@ public:
     static Vector<WebCore::TextCheckingResult> checkTextOfParagraph(SpellDocumentTag, StringView, int32_t insertionPoint, OptionSet<WebCore::TextCheckingType>, bool initialCapitalizationEnabled);
 #endif
     NODELETE static void checkSpellingOfString(SpellDocumentTag, StringView text, int32_t& misspellingLocation, int32_t& misspellingLength);
+#if PLATFORM(HAIKU)
+    static void checkSpellingForLanguageHaiku(StringView, const String&, int32_t&, int32_t&);
+    static Vector<String> spellingGuessesForLanguageHaiku(const String&, const String&);
+#endif
     NODELETE static void checkGrammarOfString(SpellDocumentTag, StringView text, Vector<WebCore::GrammarDetail>&, int32_t& badGrammarLocation, int32_t& badGrammarLength);
     static bool spellingUIIsShowing();
     static void toggleSpellingUIIsShowing();

@@ -34,6 +34,12 @@
 #include <wtf/MainThread.h>
 #include <wtf/MemoryFootprint.h>
 #include <wtf/text/WTFString.h>
+#if OS(HAIKU)
+#include <cstdlib>
+#include <cstring>
+#include <wtf/FastMalloc.h>
+#include <wtf/haiku/RunLoopHaiku.h>
+#endif
 
 #if OS(LINUX)
 #include <wtf/linux/CurrentProcessMemoryStatus.h>
@@ -167,10 +173,26 @@ void MemoryPressureHandler::respondToMemoryPressure(Critical critical, Synchrono
     m_holdOffDueToCritical = critical == Critical::Yes;
 }
 
-void MemoryPressureHandler::platformReleaseMemory(Critical)
+void MemoryPressureHandler::platformReleaseMemory(Critical critical)
 {
 #if HAVE(MALLOC_TRIM)
     malloc_trim(0);
+#endif
+#if OS(HAIKU)
+    // Freeing FastMalloc's free memory (mimalloc's mi_collect()) works on
+    // the calling thread's heap only, and the main thread's was all a
+    // critical release reached: pages that the compositor, the work queues
+    // and the scrolling thread hold free stayed with them until they next
+    // allocated. Each of those threads frees its own now.
+    // SUMMIT_RELEASE_ALL_THREADS=0 leaves them as they were.
+    static const bool allThreads = [] {
+        const char* value = getenv("SUMMIT_RELEASE_ALL_THREADS");
+        return !value || strcmp(value, "0");
+    }();
+    if (critical == Critical::Yes && allThreads)
+        dispatchToRunningLoopsHaiku(releaseFastMallocFreeMemoryForThisThread);
+#else
+    UNUSED_PARAM(critical);
 #endif
 }
 

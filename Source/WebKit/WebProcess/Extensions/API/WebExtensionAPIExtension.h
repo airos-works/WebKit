@@ -29,6 +29,7 @@
 
 #include "JSWebExtensionAPIExtension.h"
 #include "WebExtensionAPIObject.h"
+#include <wtf/JSONValues.h>
 
 OBJC_CLASS NSArray;
 OBJC_CLASS NSString;
@@ -42,18 +43,33 @@ class WebExtensionAPIExtension : public WebExtensionAPIObject, public JSWebExten
     WEB_EXTENSION_DECLARE_JS_WRAPPER_CLASS(WebExtensionAPIExtension, extension, extension);
 
 public:
+#if USE(SUMMIT_EXTENSIONS)
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    RefPtr<JSON::Object> enumViewType();
+#endif
     enum class ViewType : uint8_t {
         Popup,
         Tab,
+        Sidebar,
     };
 
-#if PLATFORM(COCOA)
     bool isPropertyAllowed(const ASCIILiteral& propertyName, WebPage*);
 
     bool isInIncognitoContext(WebPage&);
     void isAllowedFileSchemeAccess(Ref<WebExtensionCallbackHandler>&&);
     void isAllowedIncognitoAccess(Ref<WebExtensionCallbackHandler>&&);
 
+    URL getURL(const String& resourcePath, String& exception);
+    JSValueRef getBackgroundPageForJavaScript(JSContextRef);
+    JSValueRef getViews(JSContextRef, RefPtr<JSON::Value> filter, String& exception);
+#if USE(SUMMIT_EXTENSIONS)
+    JSValueRef lastErrorHaiku();
+    JSValueRef getExtensionTabs(JSContextRef, double windowId);
+    void sendRequest(WebPageProxyIdentifier, WebFrame&, const String& extensionID, const String& requestJSON, Ref<WebExtensionCallbackHandler>&&, String& outExceptionString);
+    WebExtensionAPIEvent& onRequest();
+    WebExtensionAPIEvent& onRequestExternal();
+#endif
+#if PLATFORM(COCOA)
     NSURL *getURL(NSString *resourcePath, NSString **outExceptionString);
     JSValue *getBackgroundPage(JSContextRef);
     NSArray *getViews(JSContextRef, NSDictionary *filter, NSString **outExceptionString);
@@ -62,6 +78,10 @@ public:
 #endif
 
 private:
+#if USE(SUMMIT_EXTENSIONS)
+    RefPtr<WebExtensionAPIEvent> m_onRequest;
+    RefPtr<WebExtensionAPIEvent> m_onRequestExternal;
+#endif
     static bool parseViewFilters(NSDictionary *, std::optional<ViewType>&, std::optional<WebExtensionTabIdentifier>&, std::optional<WebExtensionWindowIdentifier>&, NSString *sourceKey, NSString **outExceptionString);
 };
 

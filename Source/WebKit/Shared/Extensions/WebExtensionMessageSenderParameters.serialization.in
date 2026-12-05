@@ -32,6 +32,10 @@ struct WebKit::WebExtensionMessageSenderParameters {
     Markable<WTF::UUID> documentIdentifier;
     std::optional<WebKit::WebExtensionWindowIdentifier> windowIdentifier;
     bool usesStructuredCloneMessageSerialization;
+#if USE(SUMMIT_EXTENSIONS)
+    std::optional<String> userScriptWorldIdentifier;
+    bool isExtensionRequest;
+#endif
 };
 
 #endif

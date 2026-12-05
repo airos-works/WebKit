@@ -26,7 +26,7 @@
 #include "config.h"
 #include "ResourceUsageOverlay.h"
 
-#if ENABLE(RESOURCE_USAGE) && OS(LINUX)
+#if ENABLE(RESOURCE_USAGE) && (OS(LINUX) || OS(HAIKU))
 
 #include "Chrome.h"
 #include "ChromeClient.h"
@@ -164,4 +164,4 @@ void ResourceUsageOverlay::platformDestroy()
 
 } // namespace WebCore
 
-#endif // ENABLE(RESOURCE_USAGE) && OS(LINUX)
+#endif // ENABLE(RESOURCE_USAGE) && (OS(LINUX) || OS(HAIKU))

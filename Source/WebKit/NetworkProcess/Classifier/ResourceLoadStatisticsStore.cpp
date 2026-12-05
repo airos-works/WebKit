@@ -66,6 +66,11 @@
 namespace WebKit {
 using namespace WebCore;
 
+#if PLATFORM(HAIKU)
+// NetworkStorageSession.cpp (Summit #141).
+bool hasCrossSiteCookieExceptionHaiku(PAL::SessionID, const RegistrableDomain& topFrameDomain);
+#endif
+
 #define ITP_DEBUG_MODE_RELEASE_LOG(fmt, ...) RELEASE_LOG_INFO(ITPDebug, "ResourceLoadStatisticsStore: " fmt, ##__VA_ARGS__)
 #define ITP_RELEASE_LOG_ERROR(fmt, ...) RELEASE_LOG_ERROR(ResourceLoadStatistics, "%p - [sessionID=%" PRIu64 "] - ResourceLoadStatisticsStore::" fmt, this, m_sessionID.toUInt64(), ##__VA_ARGS__)
 #define ITP_RELEASE_LOG_DATABASE_ERROR(fmt, ...) RELEASE_LOG_ERROR(ResourceLoadStatistics, "%p - [sessionID=%" PRIu64 ", error=%d, message=%" PRIVATE_LOG_STRING "] - ResourceLoadStatisticsStore::" fmt, this, m_sessionID.toUInt64(), m_database->lastError(), m_database->lastErrorMsg(), ##__VA_ARGS__)
@@ -1807,6 +1812,12 @@ void ResourceLoadStatisticsStore::requestStorageAccess(SubFrameDomain&& subFrame
     }
 
     auto userWasPromptedEarlier = hasUserGrantedStorageAccessThroughPrompt(*subFrameStatus.second, topFrameDomain);
+#if PLATFORM(HAIKU)
+    // The host keeps the user's answer for each site pair and gives it back
+    // without asking again (SitePermissionsHaiku, Summit #141); asking it
+    // every time lets a change made in its preferences apply.
+    userWasPromptedEarlier = StorageAccessPromptWasShown::No;
+#endif
     if (userWasPromptedEarlier == StorageAccessPromptWasShown::No) {
         if (debugLoggingEnabled()) [[unlikely]] {
             ITP_DEBUG_MODE_RELEASE_LOG("About to ask the user whether they want to grant storage access to %" PRIVATE_LOG_STRING " under %" PRIVATE_LOG_STRING " or not.", makeUTF8CString(subFrameDomain.string()), makeUTF8CString(topFrameDomain.string()));
@@ -2677,6 +2688,13 @@ void ResourceLoadStatisticsStore::clear(CompletionHandler<void()>&& completionHa
 
 bool ResourceLoadStatisticsStore::areAllUnpartitionedThirdPartyCookiesBlockedUnder(const TopFrameDomain& topFrameDomain)
 {
+#if PLATFORM(HAIKU)
+    // A site where the user allows cross-site cookies: its third parties
+    // have their cookies without asking (requestStorageAccess() resolves,
+    // hasStorageAccess() is true).
+    if (hasCrossSiteCookieExceptionHaiku(m_sessionID, topFrameDomain))
+        return false;
+#endif
 #if ENABLE(OPT_IN_PARTITIONED_COOKIES)
     if (thirdPartyCookieBlockingMode() == ThirdPartyCookieBlockingMode::All || thirdPartyCookieBlockingMode() == ThirdPartyCookieBlockingMode::AllExceptPartitioned)
 #else

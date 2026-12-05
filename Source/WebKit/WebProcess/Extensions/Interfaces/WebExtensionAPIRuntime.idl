@@ -54,7 +54,18 @@ dictionary WebExtensionSendMessageOptions {
     UseCPPAPI
 ] interface WebExtensionAPIRuntime {
 
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumRequestUpdateCheckStatus] readonly attribute any RequestUpdateCheckStatus;
+    [Platform=SUMMIT, ImplementedAs=enumPlatformNaclArch] readonly attribute any PlatformNaclArch;
+    [Platform=SUMMIT, ImplementedAs=enumOnLoadedReason] readonly attribute any OnLoadedReason;
+    [Platform=SUMMIT, ImplementedAs=enumOnPerformanceWarningCategory] readonly attribute any OnPerformanceWarningCategory;
+    [Platform=SUMMIT, ImplementedAs=enumOnPerformanceWarningSeverity] readonly attribute any OnPerformanceWarningSeverity;
+
     [ImplementedAs=runtimeIdentifier] readonly attribute DOMString id;
+
+    // Chrome's enum objects (OnInstalledReason, PlatformOs and PlatformArch are upstream's below).
+    [Platform=SUMMIT, ImplementedAs=onRestartRequiredReasons] readonly attribute any OnRestartRequiredReason;
+    [Platform=SUMMIT, ImplementedAs=contextTypes] readonly attribute any ContextType;
 
     [URL, ConvertNullStringTo=Null, RaisesStringException] DOMString getURL(DOMString resourcePath);
     [JSONValue] any getManifest();
@@ -70,6 +81,7 @@ dictionary WebExtensionSendMessageOptions {
     [MainWorldOnly] void openOptionsPage([Optional, CallbackHandler] function callback);
     [MainWorldOnly] void reload();
 
+    // Content scripts read it in their callbacks too (sendMessage, storage).
     readonly attribute any lastError;
 
     [MainWorldOnly, NeedsScriptContext, ImplementedAs=onInstalledReason] readonly attribute any OnInstalledReason;
@@ -88,7 +100,32 @@ dictionary WebExtensionSendMessageOptions {
 
     [MainWorldOnly] readonly attribute WebExtensionAPIEvent onConnectExternal;
     [MainWorldOnly] readonly attribute WebExtensionAPIEvent onMessageExternal;
+
+    // userScripts' messaging events: messages and ports from USER_SCRIPT
+    // worlds configured with messaging.
+    [MainWorldOnly, Platform=SUMMIT] readonly attribute WebExtensionAPIEvent onUserScriptMessage;
+    [MainWorldOnly, Platform=SUMMIT] readonly attribute WebExtensionAPIEvent onUserScriptConnect;
     [MainWorldOnly] readonly attribute WebExtensionAPIEvent onStartup;
     [MainWorldOnly] readonly attribute WebExtensionAPIEvent onInstalled;
+    [MainWorldOnly, Platform=SUMMIT] readonly attribute WebExtensionAPIEvent onSuspend;
+    [MainWorldOnly, Platform=SUMMIT] readonly attribute WebExtensionAPIEvent onSuspendCanceled;
+    [MainWorldOnly, Platform=SUMMIT] readonly attribute WebExtensionAPIEvent onUpdateAvailable;
+
+    // Events Summit never fires, so that code adding listeners at the top level runs (#390).
+    [MainWorldOnly, Platform=SUMMIT] readonly attribute WebExtensionAPIEvent onRestartRequired;
+    [MainWorldOnly, Platform=SUMMIT] readonly attribute WebExtensionAPIEvent onBrowserUpdateAvailable;
+    [MainWorldOnly, Platform=SUMMIT] readonly attribute WebExtensionAPIEvent onConnectNative;
+    [MainWorldOnly, Platform=SUMMIT] readonly attribute WebExtensionAPIEvent onEnabled;
+    [MainWorldOnly, Platform=SUMMIT] readonly attribute WebExtensionAPIEvent onExtensionLoaded;
+    [MainWorldOnly, Platform=SUMMIT] readonly attribute WebExtensionAPIEvent onPerformanceWarning;
+    [MainWorldOnly, Platform=SUMMIT] void restart();
+    [MainWorldOnly, Platform=SUMMIT] void restartAfterDelay(double seconds, [Optional, CallbackHandler] function callback);
+    [MainWorldOnly, Platform=SUMMIT] void getPackageDirectoryEntry([Optional, CallbackHandler] function callback);
+
+    // Firefox's: Firefox packages only (WebExtensionAPIRuntime::isPropertyAllowed).
+    [MainWorldOnly, Dynamic, Platform=SUMMIT] void getBrowserInfo([Optional, CallbackHandler] function callback);
+    [MainWorldOnly, Platform=SUMMIT] void requestUpdateCheck([Optional, CallbackHandler] function callback);
+    // Chrome's: the extension's documents (background, tabs, popup, side panel, offscreen).
+    [MainWorldOnly, Platform=SUMMIT, RaisesStringException] void getContexts([Optional, JSONValue] any filter, [Optional, CallbackHandler] function callback);
 
 };

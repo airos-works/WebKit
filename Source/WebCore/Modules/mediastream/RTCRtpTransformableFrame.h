@@ -26,7 +26,9 @@
 
 #if ENABLE(WEB_RTC)
 
+#include <WebCore/DOMHighResTimeStamp.h>
 #include <WebCore/RTCRtpScriptTransformer.h>
+#include <wtf/MonotonicTime.h>
 #include <span>
 #include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/Vector.h>
@@ -41,6 +43,10 @@ struct RTCEncodedAudioFrameMetadata {
     std::optional<uint16_t> sequenceNumber;
     std::optional<uint32_t> rtpTimestamp;
     String mimeType;
+    std::optional<DOMHighResTimeStamp> receiveTime { };
+    std::optional<double> audioLevel { };
+    std::optional<DOMHighResTimeStamp> captureTime { };
+    std::optional<DOMHighResTimeStamp> senderCaptureTimeOffset { };
 };
 
 struct RTCEncodedVideoFrameMetadata {
@@ -56,6 +62,22 @@ struct RTCEncodedVideoFrameMetadata {
     std::optional<int64_t> timestamp;
     std::optional<uint32_t> rtpTimestamp;
     String mimeType;
+    std::optional<DOMHighResTimeStamp> receiveTime { };
+    std::optional<DOMHighResTimeStamp> captureTime { };
+    std::optional<DOMHighResTimeStamp> senderCaptureTimeOffset { };
+};
+
+// Native timestamps are reduced in resolution against the reading realm. A
+// timestamp supplied by script retains its precision and the writing realm's origin.
+struct RTCEncodedFrameTimestamp {
+    MonotonicTime origin;
+    std::optional<DOMHighResTimeStamp> scriptOffset { };
+};
+
+struct RTCEncodedFrameTiming {
+    std::optional<RTCEncodedFrameTimestamp> receiveTime;
+    std::optional<RTCEncodedFrameTimestamp> captureTime;
+    std::optional<DOMHighResTimeStamp> senderCaptureTimeOffset;
 };
 
 class RTCRtpScriptTransformer;
@@ -66,6 +88,8 @@ public:
     virtual std::span<const uint8_t> data() const = 0;
     virtual void setData(std::span<const uint8_t>) = 0;
 
+    RTCEncodedFrameTiming& timing() { return m_timing; }
+    virtual void setCaptureTime(MonotonicTime) { }
     virtual uint64_t timestamp() const = 0;
     virtual RTCEncodedAudioFrameMetadata audioMetadata() const = 0;
     virtual RTCEncodedVideoFrameMetadata videoMetadata() const = 0;
@@ -80,6 +104,9 @@ public:
     bool isFromTransformer(RTCRtpScriptTransformer* transformer) const { return transformer == m_transformer.get(); }
 
     virtual bool isLibWebRTCRtpTransformableFrame() const { return false; }
+
+protected:
+    RTCEncodedFrameTiming m_timing;
 
 private:
     WeakPtr<RTCRtpScriptTransformer> m_transformer;

@@ -35,6 +35,10 @@
 #include "RenderElement.h"
 #include "StyleComputedStyle+GettersInlines.h"
 
+#if USE(HAIKU_GRAPHICS)
+#include <View.h>
+#endif
+
 namespace WebCore::Style {
 
 void Image::addClient(ImageClient& client)
@@ -125,6 +129,11 @@ ImageDrawResult Image::drawIntoDestinationImpl(GraphicsContext& context, const I
         context.setImageInterpolationQuality(descriptor.rendition.interpolationQuality);
 
     context.clip(destination);
+#if USE(HAIKU_GRAPHICS)
+    // Keep the destination clip in the preceding BView state: translate also
+    // moves clipping in the active state. This was formerly in GradientImage.
+    context.platformContext()->PushState();
+#endif
     context.translate(destination.location());
 
     // An empty source would make this scale non-finite, which poisons the CTM.
@@ -133,7 +142,11 @@ ImageDrawResult Image::drawIntoDestinationImpl(GraphicsContext& context, const I
 
     context.translate(-source.location());
 
-    return paint(context);
+    auto result = paint(context);
+#if USE(HAIKU_GRAPHICS)
+    context.platformContext()->PopState();
+#endif
+    return result;
 }
 
 RefPtr<ImageBuffer> Image::createPatternBufferImpl(GraphicsContext& context, const ImageDrawDescriptor& descriptor, const FloatSize& size, const ScopedLambda<PatternBufferPaint>& paint)

@@ -74,6 +74,11 @@ public:
     WEBCORE_EXPORT void removeAllItemsForMainFrame(LocalFrame&);
     // Does not notify the client of eviction.
     WEBCORE_EXPORT Vector<BackForwardFrameItemIdentifier> removeItemsContainingFrame(const Frame&);
+#if USE(SUMMIT)
+    // Evicts the cached page that holds this document (its main frame's or a
+    // subframe's), if any.
+    void removePageHoldingDocumentHaiku(const Document&);
+#endif
 
     WEBCORE_EXPORT void clearEntriesForOrigins(const HashSet<Ref<SecurityOrigin>>&);
 

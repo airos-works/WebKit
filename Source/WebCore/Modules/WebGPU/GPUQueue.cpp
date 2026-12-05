@@ -1129,7 +1129,12 @@ static bool isStateValid(const auto& source, const std::optional<GPUOrigin2D>& o
 
 // FIXME: https://bugs.webkit.org/show_bug.cgi?id=263692 - this code should be removed, it is to unblock
 // compiler <-> pipeline dependencies
-#if PLATFORM(COCOA)
+// The CPU conversion below is all the Dawn backend has (no IOSurface path). GCC knows __fp16 on
+// ARM only; elsewhere the same IEEE half is _Float16.
+#if USE(DAWN) && !CPU(ARM64) && !CPU(ARM)
+using __fp16 = _Float16;
+#endif
+#if PLATFORM(COCOA) || USE(DAWN)
 NODELETE static uint32_t convertRGBA8888ToRGB10A2(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 {
     uint32_t r0 = (static_cast<uint32_t>(r) << 2) | (static_cast<uint32_t>(r) >> 6);
@@ -1157,7 +1162,7 @@ static MallocSpan<uint8_t> copyToDestinationFormat(std::span<const uint8_t> rgba
     if (sourceOrigin)
         populdateXYFromOrigin(*sourceOrigin, sourceX, sourceY);
 
-#if PLATFORM(COCOA)
+#if PLATFORM(COCOA) || USE(DAWN)
     auto sizeInBytes = rgbaBytes.size();
     auto flipAndPremultiply = [&](auto& data, bool flipY, bool premultiplyAlpha, auto oneValue) {
         if (!rows || (!flipY && !premultiplyAlpha))
@@ -1187,7 +1192,7 @@ static MallocSpan<uint8_t> copyToDestinationFormat(std::span<const uint8_t> rgba
 #endif
 
     supportedFormat = true;
-#if PLATFORM(COCOA)
+#if PLATFORM(COCOA) || USE(DAWN)
     switch (format) {
     case GPUTextureFormat::R8unorm: {
         auto data = MallocSpan<uint8_t>::malloc(sizeInBytes / 4);

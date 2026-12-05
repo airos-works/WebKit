@@ -885,7 +885,7 @@ bool ScriptController::canExecuteScripts(ReasonForCallingCanExecuteScripts reaso
     return protect(m_frame->loader().client())->allowScript(m_frame->settings().isScriptEnabled());
 }
 
-void ScriptController::executeJavaScriptURL(const URL& url, const NavigationAction& action, bool& didReplaceDocument)
+void ScriptController::executeJavaScriptURL(const URL& url, const NavigationAction& action, bool& didReplaceDocument, JavaScriptURLSource source)
 {
     ASSERT(url.protocolIsJavaScript());
 
@@ -910,23 +910,24 @@ void ScriptController::executeJavaScriptURL(const URL& url, const NavigationActi
     VM& vm = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 
-    auto preNavigationCheckHolder = requireTrustedTypesForPreNavigationCheckPasses(*scriptExecutionContext, url.string());
-    if (preNavigationCheckHolder.hasException()) {
-        TRY_CLEAR_EXCEPTION(throwScope, void());
-        return;
+    String preNavigationCheckURLString = url.string();
+    if (source == JavaScriptURLSource::Page) {
+        auto preNavigationCheckHolder = requireTrustedTypesForPreNavigationCheckPasses(*scriptExecutionContext, preNavigationCheckURLString);
+        if (preNavigationCheckHolder.hasException()) {
+            TRY_CLEAR_EXCEPTION(throwScope, void());
+            return;
+        }
+        preNavigationCheckURLString = preNavigationCheckHolder.releaseReturnValue();
+        if (preNavigationCheckURLString.isNull())
+            return;
+        if (!protect(ownerDocument->contentSecurityPolicy())->allowJavaScriptURLs(ownerDocument->url().string(), eventHandlerPosition().m_line, preNavigationCheckURLString, nullptr))
+            return;
     }
-
-    auto preNavigationCheckURLString = preNavigationCheckHolder.releaseReturnValue();
-    if (preNavigationCheckURLString.isNull())
-        return;
-
-    if (!protect(ownerDocument->contentSecurityPolicy())->allowJavaScriptURLs(ownerDocument->url().string(), eventHandlerPosition().m_line, preNavigationCheckURLString, nullptr))
-        return;
 
     const int javascriptSchemeLength = sizeof("javascript:") - 1;
     String decodedURL = PAL::decodeURLEscapeSequences(preNavigationCheckURLString);
     // FIXME: This probably needs to figure out if the origin is considered tainted.
-    auto result = executeScriptIgnoringException(decodedURL.substring(javascriptSchemeLength), JSC::SourceTaintedOrigin::Untainted);
+    auto result = executeScriptIgnoringException(decodedURL.substring(javascriptSchemeLength), JSC::SourceTaintedOrigin::Untainted, source == JavaScriptURLSource::Bookmarklet);
     RELEASE_ASSERT(&vm == &jsWindowProxy(mainThreadNormalWorldSingleton()).window()->vm());
 
     // If executing script caused this frame to be removed from the page, we

@@ -29,8 +29,11 @@
 
 #include "JSWebExtensionAPIEvent.h"
 #include "JSWebExtensionWrappable.h"
+#include "Protected.h"
 #include "WebExtensionAPIObject.h"
 #include "WebExtensionEventListenerType.h"
+#include <array>
+#include <wtf/JSONValues.h>
 
 OBJC_CLASS JSValue;
 
@@ -53,6 +56,34 @@ public:
     void invokeListenersWithArgument(id argument1, id argument2);
     void invokeListenersWithArgument(id argument1, id argument2, id argument3);
 #endif
+    template<size_t count, typename Factory>
+    void invokeListenersWithArgumentFactory(Factory&& factory)
+    {
+        invokeListenersWithArgumentFactoryIf<count>([](auto&) { return true; }, std::forward<Factory>(factory));
+    }
+
+    // Calls only the listeners the predicate (given each listener) accepts.
+    template<size_t count, typename Predicate, typename Factory>
+    void invokeListenersWithArgumentFactoryIf(Predicate&& predicate, Factory&& factory)
+    {
+        static_assert(count >= 1 && count <= 3);
+        auto listeners = m_listeners;
+        for (RefPtr listener : listeners) {
+            if (!predicate(*listener))
+                continue;
+            // Each factory result owns protected values until callback return.
+            // Constructing a new result per listener also isolates mutation.
+            std::array<Protected<JSValueRef>, count> arguments = factory(listener->globalContext());
+            if constexpr (count == 1)
+                listener->call(arguments[0].get());
+            else if constexpr (count == 2)
+                listener->call(arguments[0].get(), arguments[1].get());
+            else
+                listener->call(arguments[0].get(), arguments[1].get(), arguments[2].get());
+        }
+    }
+
+    void invokeListenersWithJSONArguments(const Vector<String>&);
     void invokeListenersWithJSONArgument(const String& argument1);
     void invokeListenersWithJSONArgument(const String& argument1, const String& argument2);
     void invokeListenersWithJSArgument(JSListenerArgument argument1, JSListenerArgument argument2);
@@ -72,14 +103,51 @@ public:
         }
     }
 
+    template<typename T>
+    void invokeListenersWithParametersArgument(const String& name, const std::optional<T>& parameters)
+    {
+        auto listenersCopy = m_listeners;
+        for (RefPtr listener : listenersCopy) {
+            auto context = listener->globalContext();
+            Protected<JSValueRef> first(context, toJSValueRef(context, name));
+            Protected<JSValueRef> second(context, parameters ? toWebAPI(context, *parameters) : JSValueMakeUndefined(context));
+            listener->call(first.get(), second.get());
+        }
+    }
+
     const ListenerVector& listeners() const LIFETIME_BOUND { return m_listeners; }
 
     void addListener(WebCore::FrameIdentifier, RefPtr<WebExtensionCallbackHandler>);
     void removeListener(WebCore::FrameIdentifier, RefPtr<WebExtensionCallbackHandler>);
     bool hasListener(RefPtr<WebExtensionCallbackHandler>);
 
+    // From script: as in Chrome (EventEmitter::AddListener), a listener that
+    // is not a function is ignored rather than an error.
+    void addListenerFromScript(WebCore::FrameIdentifier, JSContextRef, JSValueRef listener, JSValueRef filter);
+#if USE(SUMMIT_EXTENSIONS)
+    // The filter object given with a listener (Firefox's tabs.onUpdated), or null.
+    RefPtr<JSON::Object> filterForListener(const WebExtensionCallbackHandler&) const;
+#endif
+    void removeListenerFromScript(WebCore::FrameIdentifier, JSContextRef, JSValueRef listener);
+    bool hasListenerFromScript(JSContextRef, JSValueRef listener);
+
     void removeAllListeners();
     void addListenersToContext(WebExtensionContextProxy&);
+
+#if USE(SUMMIT_EXTENSIONS)
+    // An event of Chrome's or Firefox's that Summit never fires, as
+    // parentObject's propertyName (runtime.onRestartRequired): listeners are
+    // kept, so that adding and removing them works, and nothing calls them.
+    static Ref<WebExtensionAPIEvent> createUnfired(WebExtensionAPIObject& parentObject, ASCIILiteral propertyName);
+
+    // Every event object's hasListeners(), and the rules methods of Chrome's
+    // Event, which throw for events without rules as Chrome's do.
+    bool hasListeners() const { return !m_listeners.isEmpty(); }
+    void addRules(JSValueRef, JSValueRef, String& exception) { exception = rulesNotSupportedError(); }
+    void getRules(JSValueRef, JSValueRef, String& exception) { exception = rulesNotSupportedError(); }
+    void removeRules(JSValueRef, JSValueRef, String& exception) { exception = rulesNotSupportedError(); }
+    static String rulesNotSupportedError() { return "This event does not support rules."_s; }
+#endif
 
     virtual ~WebExtensionAPIEvent()
     {
@@ -97,6 +165,9 @@ private:
     Markable<WebCore::FrameIdentifier> m_frameIdentifier;
     WebExtensionEventListenerType m_type;
     ListenerVector m_listeners;
+#if USE(SUMMIT_EXTENSIONS)
+    Vector<std::pair<RefPtr<WebExtensionCallbackHandler>, Ref<JSON::Object>>> m_listenerFilters;
+#endif
 };
 
 } // namespace WebKit

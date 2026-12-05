@@ -59,10 +59,16 @@ public:
         SyncXHR,
         Fullscreen,
         WebShare,
+        USB,
+        EncryptedMedia,
+        Bluetooth,
 #if ENABLE(DEVICE_ORIENTATION)
         Gyroscope,
         Accelerometer,
         Magnetometer,
+#endif
+#if ENABLE(GENERIC_SENSORS)
+        AmbientLightSensor,
 #endif
 #if ENABLE(WEB_AUTHN)
         PublickeyCredentialsGetRule,
@@ -84,20 +90,23 @@ public:
 
     // InheritedPolicy contains enabled features.
     using InheritedPolicy = HashSet<Feature, IntHash<Feature>>;
-    PermissionsPolicy(const InheritedPolicy& inheritedPolicy)
-        : m_inheritedPolicy(inheritedPolicy)
-    {
-    }
-    InheritedPolicy inheritedPolicy() const { return m_inheritedPolicy; }
-
     // https://w3c.github.io/webappsec-permissions-policy/#policy-directives
     using PolicyDirective = HashMap<Feature, Allowlist, IntHash<Feature>>;
+    PermissionsPolicy(const InheritedPolicy& inheritedPolicy, const PolicyDirective& declaredPolicy)
+        : m_inheritedPolicy(inheritedPolicy)
+        , m_declaredPolicy(declaredPolicy)
+    {
+    }
+    const InheritedPolicy& inheritedPolicy() const LIFETIME_BOUND { return m_inheritedPolicy; }
+    const PolicyDirective& declaredPolicy() const LIFETIME_BOUND { return m_declaredPolicy; }
+
     static PolicyDirective processPermissionsPolicyAttribute(const HTMLIFrameElement&);
 
 private:
     bool computeInheritedPolicyValueInContainer(Feature, const std::optional<OwnerPermissionsPolicyData>&, const SecurityOriginData&) const;
 
     InheritedPolicy m_inheritedPolicy;
+    PolicyDirective m_declaredPolicy;
 };
 
 } // namespace WebCore

@@ -35,6 +35,10 @@
 
 #include <wtf/RunLoop.h>
 
+#if OS(HAIKU)
+#include <time.h>
+#endif
+
 namespace WTF {
 
 static pthread_t s_mainThread;
@@ -47,6 +51,14 @@ void initializeMainThreadPlatform()
     // controlled by a language runtime or virtual machine; for example, in Eclipse, the OS main thread is
     // controlled by the JVM, while the separate WebKit main thread runs all the GUI and WebKit stuff.
     s_mainThread = pthread_self();
+#if OS(HAIKU)
+    // libroot lazily loads its ICU locale backend on the first time conversion.
+    // Its ctype tables become visible before they are initialized, so a concurrent
+    // sscanf() can reject valid digits (including libepoxy's GL_VERSION scan).
+    // Finish that initialization before WebKit starts its worker threads. This
+    // preserves the selected locale and time zone; it does not call setlocale().
+    tzset();
+#endif
 }
 
 bool isMainThread()

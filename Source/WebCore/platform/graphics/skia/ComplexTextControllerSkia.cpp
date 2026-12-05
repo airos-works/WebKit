@@ -29,12 +29,18 @@
 #include "FontFeatureValues.h"
 #include "FontTaggedSettings.h"
 #include "HbUniquePtr.h"
+#if USE(SUMMIT)
+#include "SkiaHarfBuzzFont.h"
+#endif
 #include "SurrogatePairAwareTextIterator.h"
 #include "TextFlags.h"
 #include "TextRun.h"
 #include <hb-icu.h>
 #include <hb-ot.h>
 #include <hb.h>
+#include <wtf/HashMap.h>
+#include <wtf/text/AtomStringHash.h>
+#include <wtf/NeverDestroyed.h>
 
 namespace WebCore {
 
@@ -82,6 +88,12 @@ ComplexTextController::ComplexTextRun::ComplexTextRun(hb_buffer_t* buffer, const
         float offsetY = harfBuzzPositionToFloat(glyphPositions[i].y_offset);
         float advanceX = harfBuzzPositionToFloat(glyphPositions[i].x_advance);
         float advanceY = harfBuzzPositionToFloat(glyphPositions[i].y_advance);
+#if USE(SUMMIT)
+        // Kerning and shaping are in these advances; keep them on the
+        // LayoutUnit grid like the simple path's widths (#260).
+        advanceX = SkiaHarfBuzzFont::layoutUnitAdvanceHaiku(advanceX);
+        advanceY = SkiaHarfBuzzFont::layoutUnitAdvanceHaiku(advanceY);
+#endif
 
         m_glyphs[i] = glyph;
         m_baseAdvances[i] = { advanceX, advanceY };
@@ -253,7 +265,21 @@ void ComplexTextController::collectComplexTextRunsForCharacters(std::span<const 
     // The computed "locale" equals the "lang" attribute. The latter must be a valid BCP 47 language tag,
     // according to <https://html.spec.whatwg.org/multipage/dom.html#attr-lang>.
     // This is exactly what hb_language_from_string() expects, so we can pass directly.
+#if USE(SUMMIT)
+    // HarfBuzz keeps its languages for the life of the process; looking one
+    // up searches a list of strings, and every shaped run did that after
+    // converting the locale to UTF-8 (1 % of a Wikipedia load).
+    // Text without a lang attribute has a null locale, which as a key is
+    // the table's empty value: it stands in as the empty string.
+    static thread_local NeverDestroyed<HashMap<AtomString, hb_language_t>> languages;
+    const auto& usedLocale = m_fontCascade.fontDescription().usedLocale();
+    const AtomString& locale = usedLocale.isNull() ? emptyAtom() : usedLocale;
+    auto language = languages->ensure(locale, [&] {
+        return hb_language_from_string(makeUTF8CString(locale.string()).legacyCStringPointer(), -1);
+    }).iterator->value;
+#else
     auto language = hb_language_from_string(makeUTF8CString(m_fontCascade.fontDescription().usedLocale().string()).legacyCStringPointer(), -1);
+#endif
 
     auto shapeFunction = [&](const HBRun& run) {
         hb_buffer_set_cluster_level(buffer.get(), HB_BUFFER_CLUSTER_LEVEL_CHARACTERS);

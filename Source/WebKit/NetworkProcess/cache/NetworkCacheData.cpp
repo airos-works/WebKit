@@ -62,6 +62,13 @@ Data Data::mapToFile(const String& path) const
     auto mappedFile = FileSystem::mapToFile(path, size(), WTF::move(applyData), &handle);
     if (!mappedFile)
         return { };
+#if PLATFORM(HAIKU)
+    // The body just written is handed to web processes as a read-only
+    // mapping (ShareableResource, #210), and a writable descriptor cannot be
+    // passed on as read-only: keep a read-only one, as mapFile() has.
+    if (auto readOnly = FileSystem::openFile(path, FileSystem::FileOpenMode::Read))
+        handle = WTF::move(readOnly);
+#endif
     return Data::adoptMap(WTF::move(mappedFile), WTF::move(handle));
 }
 

@@ -62,7 +62,11 @@ ExceptionOr<Ref<AnalyserNode>> AnalyserNode::create(BaseAudioContext& context, c
 
 AnalyserNode::AnalyserNode(BaseAudioContext& context)
     : AudioBasicInspectorNode(context, NodeTypeAnalyser)
+#if USE(SUMMIT)
+    , m_analyser { context.noiseInjectionPolicies(), context.noiseInjectionSalt() }
+#else
     , m_analyser { context.noiseInjectionPolicies() }
+#endif
 {
     addOutput(1);
     

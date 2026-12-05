@@ -2659,6 +2659,10 @@ std::optional<WebGLExtensionAny> WebGL2RenderingContext::getExtension(const Stri
 {
     if (isContextLost())
         return std::nullopt;
+#if USE(SUMMIT)
+    if (hidesExtensionForFingerprintingProtection(name))
+        return std::nullopt;
+#endif
 
     RefPtr executionContext = scriptExecutionContext();
     // When adding extensions that use enableDraftExtensions, add them to the webgl-draft-extensions-flag.js test.
@@ -2773,6 +2777,9 @@ std::optional<Vector<String>> WebGL2RenderingContext::getSupportedExtensions()
     APPEND_IF_SUPPORTED("WEBGL_render_shared_exponent", WebGLRenderSharedExponent::supported(*context))
     APPEND_IF_SUPPORTED("WEBGL_stencil_texturing", WebGLStencilTexturing::supported(*context))
 
+#if USE(SUMMIT)
+    removeHiddenExtensions(result);
+#endif
     return result;
 }
 

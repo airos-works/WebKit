@@ -234,9 +234,9 @@ template<typename... F> constexpr decltype(auto) JustifyContent::switchOn(NOESCA
     case PrimaryKind::End:
         return visitContentPosition(CSS::Keyword::End { });
     case PrimaryKind::FlexStart:
-        return visitContentPosition(CSS::Keyword::FlexStart { });
+        return visitContentPosition(CSS::Keyword::FlowStart { });
     case PrimaryKind::FlexEnd:
-        return visitContentPosition(CSS::Keyword::FlexEnd { });
+        return visitContentPosition(CSS::Keyword::FlowEnd { });
     case PrimaryKind::Left:
         return visitContentPosition(CSS::Keyword::Left { });
     case PrimaryKind::Right:

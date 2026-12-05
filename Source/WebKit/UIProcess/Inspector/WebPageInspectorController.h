@@ -69,6 +69,13 @@ public:
 
     void init();
     void pageClosed();
+#if PLATFORM(HAIKU)
+    // The page's process ended (not a navigation's swap): its target went
+    // with it. A relaunched process (every web page after the first) gets a
+    // new one that frontends connect to.
+    void mainFrameProcessExitedHaiku();
+    void mainFrameProcessRelaunchedHaiku();
+#endif
 
     bool hasLocalFrontend() const;
     bool hasFrontends() const;
@@ -165,6 +172,9 @@ private:
     uint64_t m_timelineScreenshotID { 0 };
 #endif
     CompletionHandler<void()> m_timelineScreenshotCompletionHandler;
+#if PLATFORM(HAIKU)
+    bool m_launchedHaiku { false };
+#endif
 };
 
 } // namespace WebKit

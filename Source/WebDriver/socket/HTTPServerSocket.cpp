@@ -27,6 +27,7 @@
 #include "HTTPServer.h"
 
 #include "Logging.h"
+#include <wtf/RunLoop.h>
 #include <wtf/text/StringBuilder.h>
 
 namespace WebDriver {
@@ -64,15 +65,14 @@ void HTTPServer::didChangeStatus(RemoteInspectorSocketEndpoint&, ConnectionID, R
         m_server = std::nullopt;
 }
 
+// The socket endpoint calls connect(), didReceive() and didClose() on its own thread, while
+// WebDriverService works on the main run loop (where the browser's answers arrive). A single
+// shared client and parser let one connection's answer or parser reset hit another
+// connection's request (#274). Now each connection has its own parser on the socket thread,
+// and the request runs on the main run loop with its connection's id.
 void HTTPRequestHandler::connect(ConnectionID id)
 {
-    m_client = id;
-    reset();
-}
-
-void HTTPRequestHandler::reset()
-{
-    m_parser = { };
+    m_parsers.set(id, HTTPParser { });
 }
 
 static String headerValue(const Vector<String>& headers, ASCIILiteral name)
@@ -84,38 +84,43 @@ static String headerValue(const Vector<String>& headers, ASCIILiteral name)
     return { };
 }
 
-void HTTPRequestHandler::didReceive(RemoteInspectorSocketEndpoint&, ConnectionID, Vector<uint8_t>&& data)
+void HTTPRequestHandler::didReceive(RemoteInspectorSocketEndpoint&, ConnectionID id, Vector<uint8_t>&& data)
 {
-    switch (m_parser.parse(WTF::move(data))) {
+    auto& parser = m_parsers.ensure(id, [] { return HTTPParser { }; }).iterator->value;
+    switch (parser.parse(WTF::move(data))) {
     case HTTPParser::Phase::Complete: {
-        auto message = m_parser.pullMessage();
+        auto message = parser.pullMessage();
+        parser = { };
         auto& headers = message.requestHeaders;
         auto result = validateRequestHeaders(headerValue(headers, "Host"_s), headerValue(headers, "Origin"_s), message.method, headerValue(headers, "Content-Type"_s));
         if (!result) {
             RELEASE_LOG_ERROR(WebDriverClassic, "Rejected HTTP request: %s", makeUTF8CString(result.error()));
-            sendResponse(rejectedRequestResponse(result.error()));
+            sendResponse(id, rejectedRequestResponse(result.error()));
             return;
         }
 
-        HTTPRequestHandler::Request request {
-            message.method,
-            message.path,
-            reinterpret_cast<const char*>(message.requestBody.span().data()),
-            static_cast<size_t>(message.requestBody.size())
-        };
-
-        handleRequest(WTF::move(request), [this](HTTPRequestHandler::Response&& response) {
-            sendResponse(WTF::move(response));
+        RunLoop::mainSingleton().dispatch([this, id, method = message.method.isolatedCopy(), path = message.path.isolatedCopy(), body = WTF::move(message.requestBody)]() mutable {
+            HTTPRequestHandler::Request request {
+                WTF::move(method),
+                WTF::move(path),
+                reinterpret_cast<const char*>(body.span().data()),
+                static_cast<size_t>(body.size())
+            };
+            // The body stays alive in this lambda while handleRequest() reads it.
+            handleRequest(WTF::move(request), [this, id](HTTPRequestHandler::Response&& response) {
+                sendResponse(id, WTF::move(response));
+            });
         });
         break;
     }
     case HTTPParser::Phase::Error: {
+        parser = { };
         HTTPRequestHandler::Response response {
             400,
             "text/html; charset=utf-8"_s,
             "<h1>Bad client</h1> Invalid HTML format"_s,
         };
-        sendResponse(WTF::move(response));
+        sendResponse(id, WTF::move(response));
         return;
     }
     default:
@@ -123,11 +128,12 @@ void HTTPRequestHandler::didReceive(RemoteInspectorSocketEndpoint&, ConnectionID
     }
 }
 
-void HTTPRequestHandler::sendResponse(HTTPRequestHandler::Response&& response)
+void HTTPRequestHandler::sendResponse(ConnectionID id, HTTPRequestHandler::Response&& response)
 {
+    // A connection the client closed before the answer was ready (a harness that gave up on a
+    // command) is gone from the endpoint, which then drops the data.
     auto& endpoint = RemoteInspectorSocketEndpoint::singleton();
-    endpoint.send(m_client.value(), utf8Bytes(packHTTPMessage(WTF::move(response))));
-    reset();
+    endpoint.send(id, utf8Bytes(packHTTPMessage(WTF::move(response))));
 }
 
 String HTTPRequestHandler::packHTTPMessage(HTTPRequestHandler::Response&& response) const
@@ -151,10 +157,9 @@ String HTTPRequestHandler::packHTTPMessage(HTTPRequestHandler::Response&& respon
     return builder.toString();
 }
 
-void HTTPRequestHandler::didClose(RemoteInspectorSocketEndpoint&, ConnectionID)
+void HTTPRequestHandler::didClose(RemoteInspectorSocketEndpoint&, ConnectionID id)
 {
-    m_client = std::nullopt;
-    reset();
+    m_parsers.remove(id);
 }
 
 } // namespace WebDriver

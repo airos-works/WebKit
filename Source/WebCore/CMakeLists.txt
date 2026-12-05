@@ -68,6 +68,7 @@ set(WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBCORE_DIR}/Modules/remoteplayback"
     "${WEBCORE_DIR}/Modules/reporting"
     "${WEBCORE_DIR}/Modules/screen-wake-lock"
+    "${WEBCORE_DIR}/Modules/sensors"
     "${WEBCORE_DIR}/Modules/speech"
     "${WEBCORE_DIR}/Modules/storage"
     "${WEBCORE_DIR}/Modules/streams"
@@ -99,7 +100,6 @@ set(WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBCORE_DIR}/crypto/algorithms"
     "${WEBCORE_DIR}/crypto/keys"
     "${WEBCORE_DIR}/crypto/parameters"
-    "${WEBCORE_DIR}/css"
     "${WEBCORE_DIR}/css/calc"
     "${WEBCORE_DIR}/css/deprecated-cssom"
     "${WEBCORE_DIR}/css/parser"
@@ -130,11 +130,9 @@ set(WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBCORE_DIR}/css/values/sizing"
     "${WEBCORE_DIR}/css/values/text-decoration"
     "${WEBCORE_DIR}/cssjit"
-    "${WEBCORE_DIR}/dom"
     "${WEBCORE_DIR}/dom/messageports"
     "${WEBCORE_DIR}/domjit"
     "${WEBCORE_DIR}/editing"
-    "${WEBCORE_DIR}/fileapi"
     "${WEBCORE_DIR}/history"
     "${WEBCORE_DIR}/html"
     "${WEBCORE_DIR}/html/canvas"
@@ -179,7 +177,6 @@ set(WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBCORE_DIR}/page/csp"
     "${WEBCORE_DIR}/page/scrolling"
     "${WEBCORE_DIR}/page/text-extraction"
-    "${WEBCORE_DIR}/platform"
     "${WEBCORE_DIR}/platform/animation"
     "${WEBCORE_DIR}/platform/animation/values"
     "${WEBCORE_DIR}/platform/animation/values/paths"
@@ -187,7 +184,6 @@ set(WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBCORE_DIR}/platform/audio"
     "${WEBCORE_DIR}/platform/encryptedmedia"
     "${WEBCORE_DIR}/platform/gamepad"
-    "${WEBCORE_DIR}/platform/graphics"
     "${WEBCORE_DIR}/platform/graphics/cpu/arm"
     "${WEBCORE_DIR}/platform/graphics/cpu/arm/filters"
     "${WEBCORE_DIR}/platform/graphics/displaylists"
@@ -196,7 +192,6 @@ set(WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBCORE_DIR}/platform/graphics/controls"
     "${WEBCORE_DIR}/platform/graphics/iso"
     "${WEBCORE_DIR}/platform/graphics/opentype"
-    "${WEBCORE_DIR}/platform/graphics/transforms"
     "${WEBCORE_DIR}/platform/mediacapabilities"
     "${WEBCORE_DIR}/platform/mediarecorder"
     "${WEBCORE_DIR}/platform/mediastream"
@@ -205,13 +200,11 @@ set(WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBCORE_DIR}/platform/mock/mediasource"
     "${WEBCORE_DIR}/platform/network"
     "${WEBCORE_DIR}/platform/sql"
-    "${WEBCORE_DIR}/platform/text"
     "${WEBCORE_DIR}/platform/xr"
     "${WEBCORE_DIR}/plugins"
     "${WEBCORE_DIR}/rendering"
     "${WEBCORE_DIR}/rendering/mathml"
     "${WEBCORE_DIR}/rendering/paint"
-    "${WEBCORE_DIR}/rendering/shapes"
     "${WEBCORE_DIR}/rendering/style"
     "${WEBCORE_DIR}/rendering/svg"
     "${WEBCORE_DIR}/rendering/svg/legacy"
@@ -295,6 +288,18 @@ set(WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBCORE_DIR}/worklets"
     "${WEBCORE_DIR}/xml"
     "${WEBCORE_DIR}/xml/parser"
+)
+
+set(WebCore_LOCAL_INCLUDE_DIRECTORIES
+	"${WEBCORE_DIR}/css"
+	"${WEBCORE_DIR}/dom"
+	"${WEBCORE_DIR}/fileapi"
+	"${WEBCORE_DIR}/platform"
+	"${WEBCORE_DIR}/platform/graphics"
+	"${WEBCORE_DIR}/platform/graphics/transforms"
+	"${WEBCORE_DIR}/platform/text"
+	"${WEBCORE_DIR}/rendering/shapes"
+
 )
 
 set(WebCore_IDL_INCLUDES
@@ -588,6 +593,7 @@ set(WebCore_NON_SVG_IDL_FILES
     Modules/mediastream/RTCErrorEvent.idl
     Modules/mediastream/RTCIceCandidate.idl
     Modules/mediastream/RTCIceCandidateInit.idl
+    Modules/mediastream/RTCIceCandidatePair.idl
     Modules/mediastream/RTCIceCandidateType.idl
     Modules/mediastream/RTCIceComponent.idl
     Modules/mediastream/RTCIceConnectionState.idl
@@ -614,6 +620,7 @@ set(WebCore_NON_SVG_IDL_FILES
     Modules/mediastream/RTCRtpCodingParameters.idl
     Modules/mediastream/RTCRtpContributingSource.idl
     Modules/mediastream/RTCRtpEncodingParameters.idl
+    Modules/mediastream/RTCRtpHeaderExtensionCapability.idl
     Modules/mediastream/RTCRtpHeaderExtensionParameters.idl
     Modules/mediastream/RTCRtpParameters.idl
     Modules/mediastream/RTCRtpReceiver.idl
@@ -706,6 +713,23 @@ set(WebCore_NON_SVG_IDL_FILES
     Modules/screen-wake-lock/WakeLock.idl
     Modules/screen-wake-lock/WakeLockSentinel.idl
     Modules/screen-wake-lock/WakeLockType.idl
+
+    Modules/sensors/AbsoluteOrientationSensor.idl
+    Modules/sensors/Accelerometer.idl
+    Modules/sensors/AccelerometerSensorOptions.idl
+    Modules/sensors/AmbientLightSensor.idl
+    Modules/sensors/GravitySensor.idl
+    Modules/sensors/Gyroscope.idl
+    Modules/sensors/GyroscopeSensorOptions.idl
+    Modules/sensors/LinearAccelerationSensor.idl
+    Modules/sensors/Magnetometer.idl
+    Modules/sensors/MagnetometerSensorOptions.idl
+    Modules/sensors/OrientationSensor.idl
+    Modules/sensors/OrientationSensorOptions.idl
+    Modules/sensors/RelativeOrientationSensor.idl
+    Modules/sensors/Sensor.idl
+    Modules/sensors/SensorErrorEvent.idl
+    Modules/sensors/SensorOptions.idl
 
     Modules/speech/SpeechRecognitionErrorEvent.idl
     Modules/speech/SpeechRecognition.idl
@@ -2153,6 +2177,7 @@ set(WebCore_SUPPLEMENTAL_IDL_FILES
 
     html/canvas/CanvasCompositing.idl
     html/canvas/CanvasDrawElementImage.idl
+    html/canvas/CanvasHitRegionOptions.idl
     html/canvas/CanvasDrawElementImageOptions.idl
     html/canvas/CanvasDrawImage.idl
     html/canvas/CanvasDrawPath.idl
@@ -2185,6 +2210,7 @@ set(WebCore_SUPPLEMENTAL_IDL_FILES
     page/DOMWindow+VisualViewport.idl
     page/Navigator+LoginStatus.idl
     page/Navigator+UserActivation.idl
+    page/NavigatorContentUtils.idl
     page/NavigatorCookies.idl
     page/NavigatorGlobalPrivacyControl.idl
     page/NavigatorID.idl
@@ -2248,6 +2274,61 @@ if (USE_APPLE_INTERNAL_SDK)
         dom/TouchEvent.cpp
         dom/TouchList.cpp
     )
+endif ()
+
+if (ENABLE_WEBUSB)
+    list(APPEND WebCore_NON_SVG_IDL_FILES
+        Modules/webusb/USB.idl
+        Modules/webusb/USBAlternateInterface.idl
+        Modules/webusb/USBConfiguration.idl
+        Modules/webusb/USBConnectionEvent.idl
+        Modules/webusb/USBControlTransferParameters.idl
+        Modules/webusb/USBDevice.idl
+        Modules/webusb/USBDeviceFilter.idl
+        Modules/webusb/USBDeviceRequestOptions.idl
+        Modules/webusb/USBDirection.idl
+        Modules/webusb/USBEndpoint.idl
+        Modules/webusb/USBEndpointType.idl
+        Modules/webusb/USBInTransferResult.idl
+        Modules/webusb/USBInterface.idl
+        Modules/webusb/USBIsochronousInTransferPacket.idl
+        Modules/webusb/USBIsochronousInTransferResult.idl
+        Modules/webusb/USBIsochronousOutTransferPacket.idl
+        Modules/webusb/USBIsochronousOutTransferResult.idl
+        Modules/webusb/USBOutTransferResult.idl
+        Modules/webusb/USBRecipient.idl
+        Modules/webusb/USBRequestType.idl
+        Modules/webusb/USBTransferStatus.idl
+        Modules/webhid/HID.idl
+        Modules/webhid/HIDConnectionEvent.idl
+        Modules/webhid/HIDDevice.idl
+        Modules/webhid/HIDDeviceFilter.idl
+        Modules/webhid/HIDDeviceRequestOptions.idl
+        Modules/webhid/HIDInputReportEvent.idl
+    )
+    list(APPEND WebCore_SUPPLEMENTAL_IDL_FILES Modules/webusb/Navigator+USB.idl Modules/webhid/Navigator+HID.idl)
+    list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES "${WEBCORE_DIR}/Modules/webusb" "${WEBCORE_DIR}/Modules/webhid")
+endif ()
+
+if (ENABLE_WEB_BLUETOOTH)
+    list(APPEND WebCore_NON_SVG_IDL_FILES
+        Modules/webbluetooth/Bluetooth.idl
+        Modules/webbluetooth/BluetoothCharacteristicProperties.idl
+        Modules/webbluetooth/BluetoothDataFilterInit.idl
+        Modules/webbluetooth/BluetoothDevice.idl
+        Modules/webbluetooth/BluetoothLEScanFilterInit.idl
+        Modules/webbluetooth/BluetoothManufacturerDataFilterInit.idl
+        Modules/webbluetooth/BluetoothRemoteGATTCharacteristic.idl
+        Modules/webbluetooth/BluetoothRemoteGATTDescriptor.idl
+        Modules/webbluetooth/BluetoothRemoteGATTServer.idl
+        Modules/webbluetooth/BluetoothRemoteGATTService.idl
+        Modules/webbluetooth/BluetoothServiceDataFilterInit.idl
+        Modules/webbluetooth/BluetoothUUID.idl
+        Modules/webbluetooth/RequestDeviceOptions.idl
+        Modules/webbluetooth/ValueEvent.idl
+    )
+    list(APPEND WebCore_SUPPLEMENTAL_IDL_FILES Modules/webbluetooth/Navigator+Bluetooth.idl)
+    list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES "${WEBCORE_DIR}/Modules/webbluetooth" "${WEBCORE_DIR}/platform/bluetooth/haiku")
 endif ()
 
 set(WebCore_IDL_FILES
@@ -3337,6 +3418,19 @@ list(APPEND WebCore_SOURCES ${WebCore_DERIVED_SOURCES_DIR}/Namespace.cpp)
 
 WEBKIT_COMPUTE_SOURCES(WebCore)
 
+# FIXME figure out why we need this here; while all other platforms work fine
+IF (HAIKU)
+    # Can't use INCLUDE_DIRECTORIES, because some header file names conflicts between Haiku and WebKit
+    foreach(inc ${WebCore_LOCAL_INCLUDE_DIRECTORIES})
+        ADD_DEFINITIONS(-iquote ${inc})
+    endforeach(inc)
+
+    INCLUDE_DIRECTORIES(${WebCore_INCLUDE_DIRECTORIES} ${WebCoreTestSupport_INCLUDE_DIRECTORIES})
+ENDIF (HAIKU)
+
+include_directories(SYSTEM ${WebCore_SYSTEM_INCLUDE_DIRECTORIES})
+# end of FIXME
+
 WEBKIT_DEFINE_SUBTARGET_WITH_PREFIX(WebCore WebCoreJSBindings
     PREFIX WebCoreJSBindingsPrefix.h
     PREFIX_LANGUAGES CXX
@@ -3367,6 +3461,7 @@ WEBKIT_DEFINE_SUBTARGET_WITH_PREFIX(WebCore WebCoreAVFoundation
 WEBKIT_ADD_PREFIX_HEADER(WebCore WebCorePrefix.h PREFIX_LANGUAGES CXX OBJCXX)
 
 list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+    page/ProtocolHandlerUtilities.h
     ${WebCore_DERIVED_SOURCES_DIR}/DocumentSyncData.serialization.in
     ${WebCore_DERIVED_SOURCES_DIR}/FrameTreeSyncData.serialization.in
     ${WebCore_DERIVED_SOURCES_DIR}/InspectorNativeFunctionParameters.json

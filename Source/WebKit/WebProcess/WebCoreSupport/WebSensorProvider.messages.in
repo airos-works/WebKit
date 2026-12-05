@@ -1,0 +1,12 @@
+# Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause
+
+#if ENABLE(GENERIC_SENSORS)
+[
+    DispatchedFrom=UI,
+    DispatchedTo=WebContent
+]
+messages -> WebSensorProvider {
+    SensorReadingChanged(uint8_t type, MonotonicTime timestamp, double x, double y, double z, double w)
+    SensorFailed(uint8_t type)
+}
+#endif

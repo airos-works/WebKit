@@ -33,7 +33,7 @@ unsigned toPlatformModifiers(OptionSet<WebKit::WebEventModifier>);
 WebKitNavigationType toWebKitNavigationType(WebCore::NavigationType);
 unsigned toWebKitMouseButton(WebKit::WebMouseEventButton);
 unsigned toWebKitError(unsigned webCoreError);
-#if ENABLE(WK_WEB_EXTENSIONS)
+#if (ENABLE(WK_WEB_EXTENSIONS) && !USE(SUMMIT_EXTENSIONS))
 #if ENABLE(2022_GLIB_API)
 unsigned toWebKitWebExtensionError(unsigned apiError);
 unsigned toWebKitWebExtensionContextError(unsigned apiError);

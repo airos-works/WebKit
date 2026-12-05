@@ -42,6 +42,12 @@
 #include "TextureMapperLayer.h"
 #include <wtf/MainThread.h>
 
+#if USE(SUMMIT)
+#include <cstdio>
+#include <cstdlib>
+#include <wtf/text/CString.h>
+#endif
+
 namespace WebCore {
 
 Ref<CoordinatedPlatformLayer> CoordinatedPlatformLayer::create(Client& client)
@@ -98,8 +104,14 @@ CoordinatedTileManager& CoordinatedPlatformLayer::tileManager() const
 TextureMapperLayer& CoordinatedPlatformLayer::ensureTarget()
 {
     ASSERT(!isMainThread());
-    if (!m_target)
+    if (!m_target) {
         m_target = makeUnique<TextureMapperLayer>();
+#if ENABLE(DAMAGE_TRACKING)
+        m_target->setDamagePropagationEnabled(m_damagePropagationEnabled);
+        if (m_damagePropagationEnabled)
+            m_target->setDamageInGlobalCoordinateSpace(m_damageInGlobalCoordinateSpace);
+#endif
+    }
     return *m_target;
 }
 
@@ -130,6 +142,52 @@ void CoordinatedPlatformLayer::invalidateTarget()
 
     m_target = nullptr;
 }
+
+#if USE(SUMMIT)
+void CoordinatedPlatformLayer::releaseTargetWhileHiddenHaiku()
+{
+    ASSERT(!isMainThread());
+    {
+        Locker locker { m_lock };
+        m_backingStore = nullptr;
+        m_imageBackingStore.committed = nullptr;
+        // The buffer shown (a video frame) is composited again with the rest
+        // of the layer when the page is shown (resetBackingStoreAfterContextLossHaiku()).
+        if (m_contentsBuffer.committed && !m_contentsBuffer.pending)
+            m_contentsBuffer.pending = WTF::move(m_contentsBuffer.committed);
+        m_contentsBuffer.committed = nullptr;
+        m_contentsBuffer.hasCommitted = false;
+    }
+    m_target = nullptr;
+}
+
+void CoordinatedPlatformLayer::resetBackingStoreAfterContextLossHaiku()
+{
+    assertIsMainThread();
+    waitUntilPaintingFinished();
+    Locker locker { m_lock };
+    if (m_backingStoreProxy) {
+        m_backingStoreProxy->invalidate(*this);
+        m_backingStoreProxy = nullptr;
+    }
+    m_needsTilesUpdate = true;
+    m_pendingTilesCreation = false;
+    m_dirtyRegion.append(enclosingIntRect(FloatRect { { }, m_size }));
+    // The new target needs the complete retained layer state, not only the
+    // properties changed since the last frame before the reset.
+    m_pendingChanges = EnumSet<Change>::fromRaw(static_cast<EnumSet<Change>::StorageType>((uint64_t { 1 } << (static_cast<unsigned>(Change::Transform) + 1)) - 1));
+    // Nothing here commits these (the Skia compositor's tiles; a clip path,
+    // which TextureMapperLayer does not take): they would stay pending.
+    m_pendingChanges.remove({ Change::BackingStoreTiles, Change::ClipPath });
+#if ENABLE(DAMAGE_TRACKING)
+    // A damage is committed only with one: damageWholeLayer() adds it when propagation is on.
+    m_pendingChanges.remove(Change::Damage);
+    m_damage = std::nullopt;
+    damageWholeLayer();
+#endif
+    notifyCompositionRequired();
+}
+#endif
 
 void CoordinatedPlatformLayer::invalidateClient()
 {
@@ -321,6 +379,19 @@ void CoordinatedPlatformLayer::setTransformedVisibleRect(IntRect&& transformedVi
     m_needsTilesUpdate = true;
 }
 
+#if USE(SUMMIT)
+bool CoordinatedPlatformLayer::setStaysInViewportHaiku(bool staysInViewport)
+{
+    assertIsMainThread();
+    if (m_staysInViewportHaiku == staysInViewport)
+        return false;
+
+    m_staysInViewportHaiku = staysInViewport;
+    m_needsTilesUpdate = true;
+    return true;
+}
+#endif
+
 #if ENABLE(SCROLLING_THREAD)
 void CoordinatedPlatformLayer::setScrollingNodeID(std::optional<ScrollingNodeID> nodeID)
 {
@@ -349,6 +420,7 @@ void CoordinatedPlatformLayer::setMasksToBounds(bool masksToBounds)
 
     m_masksToBounds = masksToBounds;
     m_pendingChanges.add(Change::MasksToBounds);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -410,6 +482,7 @@ void CoordinatedPlatformLayer::setBlendMode(BlendMode blendMode)
 
     m_blendMode = blendMode;
     m_pendingChanges.add(Change::BlendMode);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -421,6 +494,7 @@ void CoordinatedPlatformLayer::setContentsVisible(bool contentsVisible)
 
     m_contentsVisible = contentsVisible;
     m_pendingChanges.add(Change::ContentsVisible);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -439,6 +513,7 @@ void CoordinatedPlatformLayer::setContentsOpaque(bool contentsOpaque)
     m_contentsOpaque = contentsOpaque;
     m_pendingChanges.add(Change::ContentsOpaque);
     // FIXME: request a full repaint?
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -450,6 +525,7 @@ void CoordinatedPlatformLayer::setContentsRect(const FloatRect& contentsRect)
 
     m_contentsRect = contentsRect;
     m_pendingChanges.add(Change::ContentsRect);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -461,6 +537,7 @@ void CoordinatedPlatformLayer::setContentsRectClipsDescendants(bool contentsRect
 
     m_contentsRectClipsDescendants = contentsRectClipsDescendants;
     m_pendingChanges.add(Change::ContentsRectClipsDescendants);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -472,6 +549,7 @@ void CoordinatedPlatformLayer::setContentsClippingRect(const FloatRoundedRect& c
 
     m_contentsClippingRect = contentsClippingRect;
     m_pendingChanges.add(Change::ContentsClippingRect);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -483,6 +561,7 @@ void CoordinatedPlatformLayer::setContentsClipShapePath(const Path& path)
 
     m_contentsClipShapePath = path;
     m_pendingChanges.add(Change::ContentsClipShapePath);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -513,32 +592,35 @@ void CoordinatedPlatformLayer::setContentsBuffer(std::unique_ptr<CoordinatedPlat
     m_contentsBuffer.pending = WTF::move(buffer);
     m_pendingChanges.add(Change::ContentsBuffer);
 
+#if ENABLE(DAMAGE_TRACKING)
+    if (dirtyRegion)
+        addDamage(WTF::move(*dirtyRegion));
+#if USE(SUMMIT)
+    else if (auto damage = contentsDamageHaiku())
+        addDamage(WTF::move(*damage));
+#endif
+#else
     UNUSED_PARAM(dirtyRegion);
+#endif
 
     notifyCompositionRequired();
 }
 
+// The scroll bar's layer shows it as its contents, committed with the layer's other
+// changes (ScrollerCoordinated calls these without the layer's lock).
 void CoordinatedPlatformLayer::setScrollbarContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer, const FloatRect& rect)
 {
     ASSERT(buffer);
-    {
-        Locker locker { m_scrollbarContents.lock };
-        m_scrollbarContents.buffer = WTF::move(buffer);
-        m_scrollbarContents.rect = rect;
-    }
-
-    notifyCompositionRequired();
+    Locker locker { m_lock };
+    setContentsRect(rect);
+    setContentsClippingRect(FloatRoundedRect(rect));
+    setContentsBuffer(WTF::move(buffer));
 }
 
 void CoordinatedPlatformLayer::clearScrollbarContentsBuffer()
 {
-    {
-        Locker locker { m_scrollbarContents.lock };
-        m_scrollbarContents.buffer = nullptr;
-        m_scrollbarContents.rect = std::nullopt;
-    }
-
-    notifyCompositionRequired();
+    Locker locker { m_lock };
+    setContentsBuffer(nullptr);
 }
 
 void CoordinatedPlatformLayer::setVideoContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer, RequireComposition requireComposition)
@@ -571,6 +653,24 @@ void CoordinatedPlatformLayer::discardVideoContentsBuffer()
     m_videoContents.buffer = std::nullopt;
 }
 
+#if USE(SUMMIT)
+// Called with or without the layer's lock (GraphicsLayerCoordinated holds it): only the video lock is taken. The
+// caller asks for the composition (CoordinatedPlatformLayerBufferProxy), and the compositor takes the frame
+// (flushCompositingStateOnTarget()).
+auto CoordinatedPlatformLayer::setVideoContentsBufferHaiku(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer) -> VideoContentsHandoverHaiku
+{
+    ASSERT(buffer);
+    VideoContentsHandoverHaiku result;
+    Locker locker { m_videoContents.lock };
+    result.tookPrevious = !m_videoContents.buffer.has_value();
+    // A layer whose frames no composition took for a while is not being
+    // composited (a page in a hidden tab): its frames are not dropped.
+    result.replacesUnshown = !result.tookPrevious && MonotonicTime::now() - m_videoContents.takenAtHaiku < 250_ms;
+    m_videoContents.buffer = WTF::move(buffer);
+    return result;
+}
+#endif
+
 void CoordinatedPlatformLayer::setContentsImage(NativeImage* image)
 {
     assertIsHeld(m_lock);
@@ -586,6 +686,7 @@ void CoordinatedPlatformLayer::setContentsImage(NativeImage* image)
         m_imageBackingStore.current = nullptr;
     }
     m_pendingChanges.add(Change::ContentsImage);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -608,6 +709,7 @@ void CoordinatedPlatformLayer::setContentsTileSize(const FloatSize& contentsTile
 
     m_contentsTileSize = contentsTileSize;
     m_pendingChanges.add(Change::ContentsTiling);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -619,6 +721,7 @@ void CoordinatedPlatformLayer::setContentsTilePhase(const FloatSize& contentsTil
 
     m_contentsTilePhase = contentsTilePhase;
     m_pendingChanges.add(Change::ContentsTiling);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -631,7 +734,63 @@ void CoordinatedPlatformLayer::setDirtyRegion(Damage&& damage)
         m_dirtyRegion = WTF::move(dirtyRegion);
         notifyCompositionRequired();
     }
+
+    addDamage(WTF::move(damage));
 }
+
+void CoordinatedPlatformLayer::addDamage(Damage&& damage)
+{
+    assertIsHeld(m_lock);
+#if ENABLE(DAMAGE_TRACKING)
+    if (!m_damage)
+        m_damage = WTF::move(damage);
+    else
+        m_damage->add(damage);
+    m_pendingChanges.add(Change::Damage);
+#else
+    UNUSED_PARAM(damage);
+#endif
+}
+
+void CoordinatedPlatformLayer::damageWholeLayer()
+{
+    assertIsHeld(m_lock);
+#if ENABLE(DAMAGE_TRACKING)
+    // An empty Damage rejects everything added to it later, so it must never become the layer's damage.
+    if (!m_damagePropagationEnabled || m_size.isEmpty())
+        return;
+
+    addDamage(Damage { m_size, Damage::Mode::Full });
+#endif
+}
+
+#if USE(SUMMIT)
+// What a new contents buffer changes: where the contents are painted (their
+// rectangle, as TextureMapperLayer::paintSelf clips it), not the whole layer.
+// YouTube's video layer is larger than its picture, and with each video frame
+// the page's tiles and the thumbnails along its edges were drawn again too,
+// 0.4 Mpx a frame on the Cubie A7S. Nothing for an empty layer (an empty
+// Damage rejects everything added to it later).
+std::optional<Damage> CoordinatedPlatformLayer::contentsDamageHaiku() const
+{
+    assertIsHeld(m_lock);
+#if ENABLE(DAMAGE_TRACKING)
+    if (!m_damagePropagationEnabled || m_size.isEmpty())
+        return std::nullopt;
+    FloatRect rect = intersection(m_contentsRect, m_contentsClippingRect.rect());
+    if (rect.isEmpty())
+        rect = m_contentsRect;
+    rect.intersect(FloatRect({ }, m_size));
+    if (rect.isEmpty())
+        return Damage { m_size, Damage::Mode::Full };
+    Damage damage(m_size, Damage::Mode::Rectangles);
+    damage.add(rect);
+    return damage;
+#else
+    return std::nullopt;
+#endif
+}
+#endif
 
 void CoordinatedPlatformLayer::setFilters(const FilterOperations& filters)
 {
@@ -641,6 +800,7 @@ void CoordinatedPlatformLayer::setFilters(const FilterOperations& filters)
 
     m_filters = filters;
     m_pendingChanges.add(Change::Filters);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -652,6 +812,7 @@ void CoordinatedPlatformLayer::setMask(CoordinatedPlatformLayer* mask)
 
     m_mask = mask;
     m_pendingChanges.add(Change::Mask);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -669,6 +830,7 @@ void CoordinatedPlatformLayer::setReplica(CoordinatedPlatformLayer* replica)
 
     m_replica = replica;
     m_pendingChanges.add(Change::Replica);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -686,6 +848,7 @@ void CoordinatedPlatformLayer::notifyBackdropFiltersChanged()
 {
     assertIsHeld(m_lock);
     m_pendingChanges.add(Change::Backdrop);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -697,6 +860,7 @@ void CoordinatedPlatformLayer::setBackdropRect(const FloatRoundedRect& backdropR
 
     m_backdropRect = backdropRect;
     m_pendingChanges.add(Change::BackdropRect);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -708,6 +872,7 @@ void CoordinatedPlatformLayer::setBackdropShapePath(const Path& path)
 
     m_backdropShapePath = path;
     m_pendingChanges.add(Change::BackdropShapePath);
+    damageWholeLayer();
     notifyCompositionRequired();
 }
 
@@ -798,6 +963,7 @@ void CoordinatedPlatformLayer::setClipPath(const Path& path, WindRule windRule)
     m_clipPath.path = path;
     m_clipPath.windRule = windRule;
     m_pendingChanges.add(Change::ClipPath);
+    damageWholeLayer();
 }
 
 void CoordinatedPlatformLayer::setDebugBorder(Color&& borderColor, float borderWidth)
@@ -868,8 +1034,31 @@ void CoordinatedPlatformLayer::updateBackingStore()
         backingStoreProxy = m_backingStoreProxy;
     }
 
+#if USE(SUMMIT)
+    // SUMMIT_TILE_UPDATE_TRACE=1: which layer is repainted, and how much of it.
+    static const bool traceTileUpdates = [] {
+        const char* value = getenv("SUMMIT_TILE_UPDATE_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    if (traceTileUpdates) {
+        IntRect dirty;
+        for (auto& rect : m_dirtyRegion)
+            dirty.unite(rect);
+        auto name = makeUTF8CString(m_owner ? m_owner->name() : emptyString());
+        fprintf(stderr, "Summit tile update: layer=%p \"%s\" size=%.0fx%.0f scale=%.2f dirty=%zu rects, bounds %d,%d %dx%d tilesUpdate=%d pendingCreation=%d opaque=%d\n",
+            static_cast<void*>(this), safePrintfType(name), size.width(), size.height(), contentsScale, m_dirtyRegion.size(),
+            dirty.x(), dirty.y(), dirty.width(), dirty.height(), m_needsTilesUpdate, m_pendingTilesCreation, contentsOpaque);
+    }
+    backingStoreProxy->setStaysInViewportHaiku(m_staysInViewportHaiku);
+#endif
+
     bool shouldCreateDestroyTiles = m_pendingTilesCreation || m_needsTilesUpdate;
+#if ENABLE(DAMAGE_TRACKING)
+    Damage damage(size, Damage::Mode::Rectangles);
+    auto updateResult = backingStoreProxy->updateIfNeeded(m_transformedVisibleRect, size, m_visibleRect, contentsScale, contentsOpaque, shouldCreateDestroyTiles, m_dirtyRegion, damage, *this);
+#else
     auto updateResult = backingStoreProxy->updateIfNeeded(m_transformedVisibleRect, size, m_visibleRect, contentsScale, contentsOpaque, shouldCreateDestroyTiles, m_dirtyRegion, *this);
+#endif
     m_dirtyRegion.clear();
     m_needsTilesUpdate = false;
     m_pendingTilesCreation = updateResult.contains(CoordinatedBackingStoreProxy::UpdateResult::TilesPending);
@@ -877,6 +1066,11 @@ void CoordinatedPlatformLayer::updateBackingStore()
     bool tilesChanged = updateResult.contains(CoordinatedBackingStoreProxy::UpdateResult::TilesChanged);
     {
         Locker locker { m_lock };
+#if ENABLE(DAMAGE_TRACKING)
+        // The tiles made (CoordinatedBackingStoreProxy::createOrDestroyTiles()).
+        if (!damage.isEmpty())
+            addDamage(WTF::move(damage));
+#endif
         if (tilesChanged) {
             if (m_repaintCount != -1 && updateResult.contains(CoordinatedBackingStoreProxy::UpdateResult::BuffersChanged)) {
                 m_repaintCount = m_owner->incrementRepaintCount();
@@ -1056,8 +1250,12 @@ void CoordinatedPlatformLayer::flushCompositingState(const OptionSet<Composition
 {
     ASSERT(!isMainThread());
     Locker locker { m_lock };
-    if (m_pendingChanges.isEmpty() && (!reasons.contains(CompositionReason::RenderingUpdate) || !m_backingStoreProxy))
-        return;
+    if (m_pendingChanges.isEmpty() && (!reasons.contains(CompositionReason::RenderingUpdate) || !m_backingStoreProxy)) {
+        // A video frame (setVideoContentsBuffer()) changes nothing else.
+        Locker videoLocker { m_videoContents.lock };
+        if (!m_videoContents.buffer.has_value())
+            return;
+    }
 
     flushCompositingStateOnTarget(reasons, ensureTarget());
 }
@@ -1139,12 +1337,21 @@ void CoordinatedPlatformLayer::flushCompositingStateOnTarget(const OptionSet<Com
             m_pendingChanges.remove(Change::Opacity);
         }
 
+        if (m_pendingChanges.contains(Change::BlendMode)) {
+            layer.setBlendMode(m_blendMode);
+            m_pendingChanges.remove(Change::BlendMode);
+        }
+
         if (m_pendingChanges.contains(Change::BackingStore)) {
             if (m_backingStoreProxy) {
                 if (!m_backingStore)
                     m_backingStore = CoordinatedBackingStore::create();
                 layer.setBackingStore(m_backingStore.get());
+#if !PLATFORM(HAIKU)
+                // On Haiku a layer keeps its background color with tiles, and
+                // TextureMapperLayer::paintSelf() draws it under them.
                 layer.setBackgroundColor({ });
+#endif
 
                 if (auto* animatedBackingStoreClient = m_backingStoreProxy->animatedBackingStoreClient())
                     layer.setAnimatedBackingStoreClient(animatedBackingStoreClient);
@@ -1152,6 +1359,10 @@ void CoordinatedPlatformLayer::flushCompositingStateOnTarget(const OptionSet<Com
                 layer.setBackingStore(nullptr);
                 layer.setAnimatedBackingStoreClient(nullptr);
                 m_backingStore = nullptr;
+#if PLATFORM(HAIKU)
+                // Without tiles, the background color is what the layer shows.
+                layer.setBackgroundColor(m_backgroundColor);
+#endif
             }
             m_pendingChanges.remove(Change::BackingStore);
         }
@@ -1187,6 +1398,14 @@ void CoordinatedPlatformLayer::flushCompositingStateOnTarget(const OptionSet<Com
             m_pendingChanges.remove(Change::ContentsColor);
         }
 
+#if ENABLE(DAMAGE_TRACKING)
+        if (m_pendingChanges.contains(Change::Damage)) {
+            ASSERT(m_damage.has_value());
+            layer.setDamage(*std::exchange(m_damage, std::nullopt));
+            m_pendingChanges.remove(Change::Damage);
+        }
+#endif
+
         if (m_pendingChanges.contains(Change::Filters)) {
             layer.setFilters(m_filters);
             m_pendingChanges.remove(Change::Filters);
@@ -1200,6 +1419,11 @@ void CoordinatedPlatformLayer::flushCompositingStateOnTarget(const OptionSet<Com
         if (m_pendingChanges.contains(Change::Replica)) {
             layer.setReplicaLayer(m_replica ? &m_replica->ensureTarget() : nullptr);
             m_pendingChanges.remove(Change::Replica);
+        }
+
+        if (m_pendingChanges.contains(Change::BackdropRoot)) {
+            layer.setIsBackdropRoot(m_isBackdropRoot);
+            m_pendingChanges.remove(Change::BackdropRoot);
         }
 
         if (m_pendingChanges.contains(Change::Backdrop)) {
@@ -1255,11 +1479,41 @@ void CoordinatedPlatformLayer::flushCompositingStateOnTarget(const OptionSet<Com
     }
 
     if (reasons.containsAny({ CompositionReason::RenderingUpdate, CompositionReason::VideoFrame, CompositionReason::AsyncScrolling })) {
+        // A video frame: the GraphicsLayerCoordinated flush sets it with the
+        // layer's lock held, so it is handed over under a lock of its own.
+        bool tookVideoFrame = false;
+        {
+            Locker videoLocker { m_videoContents.lock };
+            if (m_videoContents.buffer.has_value()) {
+                m_contentsBuffer.pending = WTF::move(*m_videoContents.buffer);
+                m_videoContents.buffer = std::nullopt;
+                m_pendingChanges.add(Change::ContentsBuffer);
+                tookVideoFrame = true;
+#if USE(SUMMIT)
+                m_videoContents.takenAtHaiku = MonotonicTime::now();
+#endif
+            }
+        }
+
         if (m_pendingChanges.contains(Change::ContentsBuffer)) {
             m_contentsBuffer.committed = WTF::move(m_contentsBuffer.pending);
             m_contentsBuffer.hasCommitted = !!m_contentsBuffer.committed;
             m_pendingChanges.remove(Change::ContentsBuffer);
+#if ENABLE(DAMAGE_TRACKING) && USE(SUMMIT)
+            // The damage recorded with a new buffer is handed to the layer
+            // above, by rendering updates and scrolls only. A video frame
+            // comes on its own: without damage of its own the compositor
+            // drew it and nothing read it back, and the picture on screen
+            // stood still until the page around it changed.
+            if (tookVideoFrame) {
+                if (auto damage = contentsDamageHaiku())
+                    layer.setDamage(WTF::move(*damage));
+            }
+#endif
         }
+#if !(ENABLE(DAMAGE_TRACKING) && USE(SUMMIT))
+        UNUSED_VARIABLE(tookVideoFrame);
+#endif
 
         if (m_contentsBuffer.committed)
             layer.setContentsLayer(m_contentsBuffer.committed.get());

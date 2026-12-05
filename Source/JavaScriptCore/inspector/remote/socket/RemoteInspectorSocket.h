@@ -68,6 +68,9 @@ void init();
 JS_EXPORT_PRIVATE std::optional<PlatformSocketType> connect(UTF8CStringView serverAddress, uint16_t serverPort);
 JS_EXPORT_PRIVATE std::optional<PlatformSocketType> listen(UTF8CStringView address, uint16_t port);
 JS_EXPORT_PRIVATE std::optional<PlatformSocketType> accept(PlatformSocketType);
+// Whether the last accept() on this thread failed for a reason that leaves the listening socket
+// usable (the client gave up before it was accepted, a signal, a spurious wake-up, ...).
+JS_EXPORT_PRIVATE bool lastAcceptFailureIsTransient();
 JS_EXPORT_PRIVATE std::optional<std::array<PlatformSocketType, 2>> createPair();
 
 JS_EXPORT_PRIVATE bool setup(PlatformSocketType);

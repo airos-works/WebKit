@@ -28,6 +28,10 @@
 #include "config.h"
 #include "ProgressBarAdwaita.h"
 
+#if PLATFORM(HAIKU) && USE(SKIA)
+#include "ControlLookHaiku.h"
+#endif
+
 #include "GraphicsContextStateSaver.h"
 #include "ProgressBarPart.h"
 #include <wtf/MonotonicTime.h>
@@ -48,8 +52,18 @@ static double currentAnimationProgress(Seconds animationStartTime)
     return fmod((MonotonicTime::now().secondsSinceEpoch() - animationStartTime).seconds(), duration.seconds()) / duration.seconds();
 }
 
-void ProgressBarAdwaita::draw(GraphicsContext& graphicsContext, const FloatRoundedRect& borderRect, float /*deviceScaleFactor*/, const ControlStyle& style)
+void ProgressBarAdwaita::draw(GraphicsContext& graphicsContext, const FloatRoundedRect& borderRect, float deviceScaleFactor, const ControlStyle& style)
 {
+#if PLATFORM(HAIKU) && USE(SKIA)
+    // A determinate one as BStatusBar's (#114); Adwaita's animation shows an
+    // indeterminate one, and a vertical one stays Adwaita's.
+    if (Ref part = owningProgressBarPart(); part->position() >= 0 && !style.states.contains(ControlStyle::State::VerticalWritingMode)
+        && !style.states.contains(ControlStyle::State::InlineFlippedWritingMode)
+        && paintControlLookHaiku(graphicsContext, ControlLookPartHaiku::ProgressBar, borderRect.rect(), deviceScaleFactor, style, part->position()))
+        return;
+#else
+    UNUSED_PARAM(deviceScaleFactor);
+#endif
     GraphicsContextStateSaver stateSaver(graphicsContext);
 
     SRGBA<uint8_t> progressBarBackgroundColor;

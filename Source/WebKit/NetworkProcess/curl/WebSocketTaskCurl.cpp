@@ -31,7 +31,11 @@
 #include "NetworkSessionCurl.h"
 #include "NetworkSocketChannel.h"
 #include <WebCore/AuthenticationChallenge.h>
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+#include <WebCore/CurlSSLVerifier.h>
+#endif
 #include <WebCore/ClientOrigin.h>
+#include <WebCore/CookieUtil.h>
 #include <WebCore/CurlStreamScheduler.h>
 #include <WebCore/WebSocketHandshake.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -40,14 +44,16 @@
 namespace WebKit {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(WebSocketTask);
 
-Ref<WebSocketTask> WebSocketTask::create(NetworkSocketChannel& channel, WebPageProxyIdentifier webProxyPageID, const WebCore::ResourceRequest& request, const String& protocol, const WebCore::ClientOrigin& clientOrigin)
+Ref<WebSocketTask> WebSocketTask::create(NetworkSocketChannel& channel, WebPageProxyIdentifier webProxyPageID, std::optional<WebCore::FrameIdentifier> frameID, const WebCore::ResourceRequest& request, const String& protocol, const WebCore::ClientOrigin& clientOrigin, WebCore::IsInitiatedByWorker isInitiatedByWorker)
 {
-    return adoptRef(*new WebSocketTask(channel, webProxyPageID, request, protocol, clientOrigin));
+    return adoptRef(*new WebSocketTask(channel, webProxyPageID, frameID, request, protocol, clientOrigin, isInitiatedByWorker));
 }
 
-WebSocketTask::WebSocketTask(NetworkSocketChannel& channel, WebPageProxyIdentifier webProxyPageID, const WebCore::ResourceRequest& request, const String& protocol, const WebCore::ClientOrigin& clientOrigin)
+WebSocketTask::WebSocketTask(NetworkSocketChannel& channel, WebPageProxyIdentifier webProxyPageID, std::optional<WebCore::FrameIdentifier> frameID, const WebCore::ResourceRequest& request, const String& protocol, const WebCore::ClientOrigin& clientOrigin, WebCore::IsInitiatedByWorker isInitiatedByWorker)
     : m_channel(channel)
     , m_webProxyPageID(webProxyPageID)
+    , m_frameID(frameID)
+    , m_isInitiatedByWorker(isInitiatedByWorker == WebCore::IsInitiatedByWorker::Yes)
     , m_request(request.isolatedCopy())
     , m_protocol(protocol)
     , m_scheduler(WebCore::CurlContext::singleton().streamScheduler())
@@ -61,8 +67,44 @@ WebSocketTask::WebSocketTask(NetworkSocketChannel& channel, WebPageProxyIdentifi
     if (networkSession() && protect(NetworkProcess::singleton())->localhostAliasesForTesting().contains<StringViewHashTranslator>(m_request.url().host()))
         localhostAlias = WebCore::CurlStream::LocalhostAlias::Enable;
 
-    m_streamID = m_scheduler.createStream(request.url(), *this, WebCore::CurlStream::ServerTrustEvaluation::Enable, localhostAlias);
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // Sec-GPC on the handshake (#325); the session's proxy, DNS and partition.
+    if (RefPtr settings = networkSettingsHaiku(); settings && settings->sendsGlobalPrivacyControl())
+        m_request.setHTTPHeaderField(WebCore::HTTPHeaderName::SecGPC, "1"_s);
+#endif
+    m_streamID = m_scheduler.createStream(request.url(), *this, WebCore::CurlStream::ServerTrustEvaluation::Enable, localhostAlias, streamNetworkHaiku(clientOrigin));
 }
+
+WebCore::CurlStream::NetworkHaiku WebSocketTask::streamNetworkHaiku([[maybe_unused]] const WebCore::ClientOrigin& clientOrigin)
+{
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    RefPtr settings = networkSettingsHaiku();
+    if (!settings) {
+        // A private or Tor session fails closed (#413).
+        WebCore::CurlStream::NetworkHaiku refused { };
+        refused.refused = networkSession() && networkSession()->sessionID().isEphemeral();
+        return refused;
+    }
+    if (!clientOrigin.topOrigin.isNull())
+        m_partitionHaiku = settings->partitionFor(m_request.url(), clientOrigin.topOrigin.toURL());
+    String topSite;
+    if (settings->isTorHaiku())
+        topSite = WebCore::CurlNetworkSettingsHaiku::isolationSiteFor(m_request.url(), clientOrigin.topOrigin.isNull() ? URL() : clientOrigin.topOrigin.toURL());
+    m_topSiteHaiku = topSite;
+    return { WTF::move(settings), m_partitionHaiku, WTF::move(topSite) };
+#else
+    return { };
+#endif
+}
+
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+RefPtr<WebCore::CurlNetworkSettingsHaiku> WebSocketTask::networkSettingsHaiku()
+{
+    if (auto* session = networkSession())
+        return NetworkProcess::singleton().networkSettingsHaiku(session->sessionID());
+    return nullptr;
+}
+#endif
 
 WebSocketTask::~WebSocketTask()
 {
@@ -122,6 +164,14 @@ void WebSocketTask::didOpen(WebCore::CurlStreamID)
 
     m_state = State::Handshaking;
 
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // No onion address in the handshake to another host (#331).
+    {
+        auto headers = m_request.httpHeaderFields();
+        WebCore::stripOnionReferrerHaiku(headers, m_request.url());
+        m_request.setHTTPHeaderFields(WTF::move(headers));
+    }
+#endif
     m_handshake = makeUnique<WebCore::WebSocketHandshake>(m_request.url(), m_protocol, m_request.httpUserAgent(), m_request.httpHeaderField(WebCore::HTTPHeaderName::Origin), m_request.allowCookies(), false);
     m_handshake->reset();
     m_handshake->addExtensionProcessor(m_deflateFramer.createExtensionProcessor());
@@ -131,7 +181,19 @@ void WebSocketTask::didOpen(WebCore::CurlStreamID)
     if (m_request.allowCookies()) {
         if (CheckedPtr storageSession = networkSession() ? networkSession()->networkStorageSession() : nullptr) {
             auto includeSecureCookies = m_request.url().protocolIs("wss"_s) ? WebCore::IncludeSecureCookies::Yes : WebCore::IncludeSecureCookies::No;
-            cookieHeaderField = storageSession->cookieRequestHeaderFieldValue(m_request.firstPartyForCookies(), WebCore::SameSiteInfo::create(m_request), m_request.url(), std::nullopt, std::nullopt, includeSecureCookies, WebCore::ApplyTrackingPrevention::Yes, WebCore::ShouldRelaxThirdPartyCookieBlocking::No, WebCore::IsKnownCrossSiteTracker::No).first;
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+            if (WebCore::CurlNetworkSettingsHaiku::isOnionHost(m_request.url().host()))
+                includeSecureCookies = WebCore::IncludeSecureCookies::Yes;
+#endif
+// Tracking prevention: a blocked cross-site socket sends and stores
+            // only its partitioned cookies. The storage access of the frame
+            // that opens the socket lifts the block, as it does for the
+            // frame's other requests; a dedicated worker does not inherit it.
+            auto shouldRelaxThirdPartyCookieBlocking = NetworkProcess::singleton().shouldRelaxThirdPartyCookieBlockingForPage(m_webProxyPageID);
+            auto decision = storageSession->thirdPartyCookieBlockingDecisionForRequest(m_request, m_frameID, m_webProxyPageID, shouldRelaxThirdPartyCookieBlocking, WebCore::IsKnownCrossSiteTracker::No, m_isInitiatedByWorker);
+            m_blockingCookies = NetworkStorageSession::shouldBlockCookies(decision);
+            auto applyTrackingPrevention = m_blockingCookies ? WebCore::ApplyTrackingPrevention::Yes : WebCore::ApplyTrackingPrevention::No;
+            cookieHeaderField = storageSession->cookieRequestHeaderFieldValue(m_request.firstPartyForCookies(), WebCore::SameSiteInfo::create(m_request), m_request.url(), std::nullopt, std::nullopt, includeSecureCookies, applyTrackingPrevention, WebCore::ShouldRelaxThirdPartyCookieBlocking::No, WebCore::IsKnownCrossSiteTracker::No).first;
         }
     }
 
@@ -271,13 +333,36 @@ void WebSocketTask::didFail(WebCore::CurlStreamID, CURLcode errorCode, WebCore::
 
 void WebSocketTask::tryServerTrustEvaluation(WebCore::AuthenticationChallenge&& challenge, String&& errorReason)
 {
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+    // Only the certificate the user is shown is accepted on the new connection,
+    // and only once: a pinned connection that fails is not retried.
+    if (m_triedPinnedCertificateHaiku) {
+        didFail(WTF::move(errorReason));
+        return;
+    }
+    auto pinnedCertificate = WebCore::CurlSSLVerifier::leafSHA256Haiku(challenge.protectionSpace().certificateInfo());
+    networkSession()->didReceiveChallenge(*this, WTF::move(challenge), [this, errorReason = WTF::move(errorReason), pinnedCertificate = WTF::move(pinnedCertificate)](WebKit::AuthenticationChallengeDisposition disposition, const WebCore::Credential& credential) mutable {
+        if (disposition == AuthenticationChallengeDisposition::UseCredential && !credential.isEmpty() && !pinnedCertificate.isEmpty()) {
+#else
     networkSession()->didReceiveChallenge(*this, WTF::move(challenge), [this, errorReason = WTF::move(errorReason)](WebKit::AuthenticationChallengeDisposition disposition, const WebCore::Credential& credential) mutable {
         if (disposition == AuthenticationChallengeDisposition::UseCredential && !credential.isEmpty()) {
+#endif
             auto localhostAlias = WebCore::CurlStream::LocalhostAlias::Disable;
             if (networkSession() && protect(NetworkProcess::singleton())->localhostAliasesForTesting().contains<StringViewHashTranslator>(m_request.url().host()))
                 localhostAlias = WebCore::CurlStream::LocalhostAlias::Enable;
 
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+            WebCore::CurlStream::NetworkHaiku network { };
+            if (RefPtr settings = networkSettingsHaiku())
+                network = { WTF::move(settings), m_partitionHaiku, m_topSiteHaiku };
+            else
+                network.refused = networkSession() && networkSession()->sessionID().isEphemeral();
+            network.pinnedCertificate = WTF::move(pinnedCertificate);
+            m_triedPinnedCertificateHaiku = true;
+            m_streamID = m_scheduler.createStream(m_request.url(), *this, WebCore::CurlStream::ServerTrustEvaluation::Enable, localhostAlias, WTF::move(network));
+#else
             m_streamID = m_scheduler.createStream(m_request.url(), *this, WebCore::CurlStream::ServerTrustEvaluation::Disable, localhostAlias);
+#endif
         } else
             didFail(WTF::move(errorReason));
     });
@@ -326,6 +411,13 @@ std::expected<bool, String> WebSocketTask::validateOpeningHandshake()
     }
 
     auto serverSetCookie = m_handshake->serverSetCookie();
+#if PLATFORM(HAIKU)
+    if (m_blockingCookies && !serverSetCookie.isEmpty()) {
+        bool partitioned = false;
+        if (!WebCore::CookieUtil::parseCookieHeader(serverSetCookie, &partitioned) || !partitioned)
+            serverSetCookie = { };
+    }
+#endif
     if (!serverSetCookie.isEmpty()) {
         if (CheckedPtr storageSession = networkSession() ? networkSession()->networkStorageSession() : nullptr)
             storageSession->setCookiesFromHTTPResponse(m_request.firstPartyForCookies(), m_request.url(), serverSetCookie);

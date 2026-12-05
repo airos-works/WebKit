@@ -29,6 +29,9 @@
 
 #include "JSWebExtensionAPIExtensionTypes.h"
 #include "WebExtensionAPIObject.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include <wtf/JSONValues.h>
+#endif
 
 namespace WebKit {
 
@@ -40,6 +43,12 @@ public:
     static JSValueRef executionWorld(JSContextRef);
     static JSValueRef imageFormat(JSContextRef);
     static JSValueRef runAt(JSContextRef);
+
+#if USE(SUMMIT_EXTENSIONS)
+    // Enum objects of Chrome's types and Firefox's schemas that upstream lacks (WebExtensionAPIEnumsSummit.cpp).
+    RefPtr<JSON::Object> enumFrameType();
+    RefPtr<JSON::Object> enumDocumentLifecycle();
+#endif
 };
 
 } // namespace WebKit

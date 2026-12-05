@@ -174,6 +174,14 @@ messages -> NetworkConnectionToWebProcess WantsDispatchMessage {
     ShouldOffloadIFrameForHost(String host) -> (bool wasGranted)
 #endif
 
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    // Firefox's StreamFilter (webRequest.filterResponseData, #383): the
+    // extension's WebProcess answers its filter's chunks.
+    StreamFilterWriteHaiku(uint64_t filterIdentifier, IPC::SharedBufferReference data)
+    StreamFilterCommandHaiku(uint64_t filterIdentifier, uint8_t command)
+    StreamFilterAcknowledgeHaiku(uint64_t filterIdentifier, uint64_t bytes)
+#endif
+
 #if ENABLE(IPC_TESTING_API)
     TakeInvalidMessageStringForTesting() -> (String error) Synchronous
     AddSyntheticParkedLoaderForTesting(WebKit::NetworkResourceLoadIdentifier identifier, WebCore::ProcessIdentifier destination) -> (bool added) Synchronous

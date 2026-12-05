@@ -145,6 +145,10 @@ public:
     bool isInitiatedByWorker() const { return m_isInitiatedByWorker; }
 
     virtual String description() const;
+#if PLATFORM(HAIKU)
+    // The server's address once the response arrived (webRequest ip, #371).
+    virtual String remoteIPHaiku() const { return { }; }
+#endif
     virtual void setH2PingCallback(const URL&, CompletionHandler<void(std::expected<WTF::Seconds, WebCore::ResourceError>&&)>&&);
 
     virtual void setPriority(WebCore::ResourceLoadPriority) { }

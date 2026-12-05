@@ -1,0 +1,26 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+[
+    Conditional=WK_WEB_EXTENSIONS,
+    MainWorldOnly,
+    ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI
+] interface WebExtensionAPINotificationsHaiku {
+
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumTemplateType] readonly attribute any TemplateType;
+    [Platform=SUMMIT, ImplementedAs=enumPermissionLevel] readonly attribute any PermissionLevel;
+    [RaisesStringException, ImplementedAs=createNotification] void create([Optional] DOMString identifier, [JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void update(DOMString identifier, [JSONValue] any options, [Optional, CallbackHandler] function callback);
+    void clear(DOMString identifier, [Optional, CallbackHandler] function callback);
+    void getAll([Optional, CallbackHandler] function callback);
+    void getPermissionLevel([Optional, CallbackHandler] function callback);
+
+    readonly attribute WebExtensionAPIEvent onButtonClicked;
+    readonly attribute WebExtensionAPIEvent onClicked;
+    readonly attribute WebExtensionAPIEvent onClosed;
+    readonly attribute WebExtensionAPIEvent onShown;
+    readonly attribute WebExtensionAPIEvent onPermissionLevelChanged;
+    // Chrome's, deprecated: never fired (there is no settings link).
+    readonly attribute WebExtensionAPIEvent onShowSettings;
+};

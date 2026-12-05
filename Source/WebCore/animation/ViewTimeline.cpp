@@ -203,10 +203,8 @@ float StickinessAdjustmentData::rangeEndAdjustment() const
     return rangeEndAdjustment;
 }
 
-void ViewTimeline::cacheCurrentTime()
+bool ViewTimeline::cacheCurrentTime(CachePolicy policy)
 {
-    auto previousCurrentTimeData = m_cachedCurrentTimeData;
-
     auto pointForLocalToContainer = [](const ScrollableArea& area) -> FloatPoint {
         // For subscrollers we need to ajust the point fed into localToContainerPoint as
         // the returned value can be outside of the scroller.
@@ -215,7 +213,7 @@ void ViewTimeline::cacheCurrentTime()
         return { };
     };
 
-    m_cachedCurrentTimeData = [&] -> CurrentTimeData {
+    auto data = [&] -> CurrentTimeData {
         auto subject = m_subject.styleable();
         if (!subject)
             return { };
@@ -305,16 +303,19 @@ void ViewTimeline::cacheCurrentTime()
         };
     }();
 
-    auto metricsChanged = previousCurrentTimeData.maxScrollOffset != m_cachedCurrentTimeData.maxScrollOffset
-        || previousCurrentTimeData.scrollContainerSize != m_cachedCurrentTimeData.scrollContainerSize
-        || previousCurrentTimeData.subjectOffset != m_cachedCurrentTimeData.subjectOffset
-        || previousCurrentTimeData.subjectSize != m_cachedCurrentTimeData.subjectSize
-        || previousCurrentTimeData.insetStart != m_cachedCurrentTimeData.insetStart
-        || previousCurrentTimeData.insetEnd != m_cachedCurrentTimeData.insetEnd
-        || previousCurrentTimeData.stickinessData != m_cachedCurrentTimeData.stickinessData;
+    auto metricsChanged = data.maxScrollOffset != m_cachedCurrentTimeData.maxScrollOffset
+        || data.scrollContainerSize != m_cachedCurrentTimeData.scrollContainerSize
+        || data.subjectOffset != m_cachedCurrentTimeData.subjectOffset
+        || data.subjectSize != m_cachedCurrentTimeData.subjectSize
+        || data.insetStart != m_cachedCurrentTimeData.insetStart
+        || data.insetEnd != m_cachedCurrentTimeData.insetEnd
+        || data.stickinessData != m_cachedCurrentTimeData.stickinessData;
 
+    if (policy == CachePolicy::Always || metricsChanged)
+        m_cachedCurrentTimeData = data;
     if (metricsChanged)
         sourceMetricsDidChange();
+    return metricsChanged;
 }
 
 WebAnimationTime ViewTimeline::epsilon() const

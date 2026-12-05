@@ -1226,6 +1226,11 @@ public:
         virtual void forceContextLost() = 0;
         virtual void addDebugMessage(GCGLenum, GCGLenum, GCGLenum, std::span<const char8_t> message) = 0;
         virtual void didChangeMemoryCost() = 0;
+#if USE(SUMMIT)
+        // A frame that WebGL's thread presented after the layer was last
+        // updated (#405): the layer should display again.
+        virtual void displayBufferReadySummit() { }
+#endif
     };
 
     WEBCORE_EXPORT GraphicsContextGL(GraphicsContextGLAttributes);

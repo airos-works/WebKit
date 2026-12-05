@@ -26,7 +26,10 @@
     ExceptionForEnabledBy
 ]
 messages -> AcceleratedBackingStore {
+#if !PLATFORM(HAIKU)
     DidCreateDMABufBuffer(WebKit::RendererBufferIdentifier id, WebCore::DMABufBufferAttributes dmaBufAttributes, WebKit::RendererBufferFormat::Usage usage)
+#endif
+
     DidCreateSHMBuffer(WebKit::RendererBufferIdentifier id, WebCore::ShareableBitmapHandle handle)
 
 #if OS(ANDROID)
@@ -35,6 +38,10 @@ messages -> AcceleratedBackingStore {
 
     DidDestroyBuffer(WebKit::RendererBufferIdentifier id)
     Frame(WebKit::RendererBufferIdentifier id, Vector<WebCore::IntRect, 1> damage, UnixFileDescriptor syncFD)
+#if PLATFORM(HAIKU)
+    DirectFrame(std::optional<WebKit::RendererBufferIdentifier> id)
+    DidCreateSharedTargetHaiku(WebKit::RendererBufferIdentifier id, int32_t area, uint32_t offset, WebCore::IntSize size, uint32_t bytesPerRow)
+#endif
 
 #if ENABLE(WPE_PLATFORM)
     DidChangeBufferConfiguration(uint32_t bufferCount);

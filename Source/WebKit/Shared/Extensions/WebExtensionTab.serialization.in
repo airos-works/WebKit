@@ -32,7 +32,7 @@ struct WebKit::WebExtensionTabParameters {
 
     std::optional<WebKit::WebExtensionWindowIdentifier> windowIdentifier;
     std::optional<uint64_t> index;
-#if PLATFORM(COCOA)
+#if PLATFORM(COCOA) || USE(SUMMIT_EXTENSIONS)
     std::optional<WebCore::DoubleSize> size;
 #endif
 
@@ -42,11 +42,29 @@ struct WebKit::WebExtensionTabParameters {
     std::optional<bool> selected;
     std::optional<bool> pinned;
     std::optional<bool> audible;
+    std::optional<bool> discarded;
     std::optional<bool> muted;
     std::optional<bool> loading;
     std::optional<bool> privateBrowsing;
     std::optional<bool> readerModeAvailable;
     std::optional<bool> showingReaderMode;
+#if USE(SUMMIT_EXTENSIONS)
+    std::optional<String> cookieStoreIdentifier;
+    std::optional<int32_t> groupIdentifier;
+    std::optional<String> favIconURL;
+    std::optional<double> lastAccessed;
+    std::optional<bool> autoDiscardable;
+    std::optional<URL> pendingURL;
+    std::optional<String> mutedReason;
+    std::optional<String> mutedExtensionIdentifier;
+    std::optional<double> successorTabIdentifier;
+    std::optional<bool> hidden;
+    std::optional<bool> attention;
+    std::optional<uint8_t> sharingState;
+    std::optional<bool> frozen;
+    std::optional<int32_t> splitViewIdentifier;
+    std::optional<bool> loadReplace;
+#endif
 }
 
 struct WebKit::WebExtensionTabQueryParameters {
@@ -61,6 +79,7 @@ struct WebKit::WebExtensionTabQueryParameters {
 
     std::optional<bool> active;
     std::optional<bool> audible;
+    std::optional<bool> discarded;
     std::optional<bool> hidden;
     std::optional<bool> loading;
     std::optional<bool> muted;

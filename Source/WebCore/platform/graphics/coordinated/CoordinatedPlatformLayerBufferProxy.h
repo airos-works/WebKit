@@ -26,10 +26,14 @@
 #pragma once
 
 #if USE(COORDINATED_GRAPHICS)
+#include <wtf/Function.h>
+#include <wtf/Lock.h>
 #include <wtf/MainThread.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/RefPtr.h>
 #include <wtf/RunLoop.h>
 #include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/Vector.h>
 
 #if !USE(TEXTURE_MAPPER)
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
@@ -49,11 +53,40 @@ public:
     ~CoordinatedPlatformLayerBufferProxy();
 
     void invalidate();
+#if USE(SUMMIT)
+    // invalidate() for a layer that is going away with its GraphicsLayer;
+    // see acceptsDisplayBufferHaiku(). A layer the page keeps without the
+    // video (setContentsToMediaPlayer(nullptr)) must not get frames again.
+    void invalidateKeepingLayerHaiku();
+#endif
     bool isValid() const { return !!m_layer; }
 
     std::unique_ptr<CoordinatedPlatformLayerBuffer> takePendingBuffer();
     void setInitialDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&);
     void setDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&);
+#if USE(SUMMIT)
+    // As setDisplayBuffer(); true when it replaced a buffer the compositor
+    // never showed, while it was showing this layer's buffers.
+    bool setDisplayBufferHaiku(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&);
+    // The page replaced the video's layer (YouTube does, two or three times
+    // as a video starts). The compositor goes on showing the old layer until
+    // the page's next rendering update brings in the new one, which a busy
+    // page holds back for 250 ms and more: the picture stood still that long.
+    // A proxy that took over from the previous one hands each frame to the
+    // old layers too (makeBuffer() is called again for each) until the
+    // compositor took a frame from the new layer, for 2 s at most. All of
+    // them: YouTube replaces the layer again before the first replacement
+    // is shown, and which of them a rendering update brings in can't be
+    // told beforehand (a layer not taking frames may not be in yet, or no
+    // longer). SUMMIT_VIDEO_LAYER_HANDOVER=0 turns this off.
+    // An invalidated proxy (the page removed its layer and has not made the
+    // next one yet: that comes with a rendering update, 500 ms later on
+    // YouTube) goes on handing frames to its old layer, which the compositor
+    // shows until that update, for 2 s at most.
+    bool acceptsDisplayBufferHaiku() const;
+    void takeOverFromHaiku(CoordinatedPlatformLayerBufferProxy& previous);
+    bool setDisplayBufferHaiku(const Function<std::unique_ptr<CoordinatedPlatformLayerBuffer>()>& makeBuffer);
+#endif
 
 #if ENABLE(VIDEO) && USE(GSTREAMER_GL)
     enum class ShouldWait : bool { No, Yes };
@@ -68,6 +101,15 @@ private:
     explicit CoordinatedPlatformLayerBufferProxy(Ref<CoordinatedPlatformLayer>&&);
 
     RefPtr<CoordinatedPlatformLayer> m_layer;
+#if USE(SUMMIT)
+    mutable Lock m_handoverLockHaiku;
+    // The layer this proxy had before invalidate(), for a successor to take over.
+    RefPtr<CoordinatedPlatformLayer> m_invalidatedLayerHaiku WTF_GUARDED_BY_LOCK(m_handoverLockHaiku);
+    MonotonicTime m_invalidatedAtHaiku WTF_GUARDED_BY_LOCK(m_handoverLockHaiku);
+    Vector<Ref<CoordinatedPlatformLayer>, 2> m_predecessorLayersHaiku WTF_GUARDED_BY_LOCK(m_handoverLockHaiku);
+    MonotonicTime m_tookOverAtHaiku WTF_GUARDED_BY_LOCK(m_handoverLockHaiku);
+    unsigned m_framesSinceTakeOverHaiku WTF_GUARDED_BY_LOCK(m_handoverLockHaiku) { 0 };
+#endif
     std::unique_ptr<CoordinatedPlatformLayerBuffer> m_pendingBuffer WTF_GUARDED_BY_CAPABILITY(mainThread);
 #if ENABLE(VIDEO) && USE(GSTREAMER)
     RefPtr<RunLoop> m_compositingRunLoop;

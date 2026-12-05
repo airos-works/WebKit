@@ -40,6 +40,10 @@
 #include "VideoEncoderGStreamer.h"
 #endif
 
+#if ENABLE(WEB_CODECS) && USE(LIBWEBRTC) && PLATFORM(HAIKU)
+#include "WebCodecsHaiku.h"
+#endif
+
 namespace WebCore {
 
 VideoEncoder::CreatorFunction VideoEncoder::s_customCreator = nullptr;
@@ -107,6 +111,9 @@ void VideoEncoder::createLocalEncoder(const String& codecName, const Config& con
     }
 #elif USE(GSTREAMER)
     GStreamerVideoEncoder::create(codecName, config, WTF::move(callback), WTF::move(descriptionCallback), WTF::move(outputCallback));
+    return;
+#elif ENABLE(WEB_CODECS) && USE(LIBWEBRTC) && PLATFORM(HAIKU)
+    createLibWebRTCVideoEncoderHaiku(codecName, config, WTF::move(callback), WTF::move(descriptionCallback), WTF::move(outputCallback));
     return;
 #else
     UNUSED_PARAM(codecName);

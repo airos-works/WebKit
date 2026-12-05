@@ -38,6 +38,7 @@
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
 #include <wtf/RunLoop.h>
 #include <wtf/Seconds.h>
+#include <wtf/Variant.h>
 #include <wtf/Vector.h>
 #include <wtf/text/WTFString.h>
 
@@ -194,6 +195,7 @@ public:
 
     void run(std::optional<WebCore::FrameIdentifier>, Vector<SimulatedInputKeyFrame>&& keyFrames, const HashMap<String, Ref<SimulatedInputSource>>& inputSources, SimulatedInputRunOptions, AutomationCompletionHandler&&);
     void cancel(AutomationCommandError);
+    Vector<SimulatedInputKeyFrame> keyFramesForRelease() const;
 
     NODELETE bool isActive() const;
 
@@ -206,7 +208,7 @@ private:
     void transitionToNextInputSourceState();
     void transitionInputSourceToState(SimulatedInputSource&, SimulatedInputSourceState& newState, AutomationCompletionHandler&&);
 #if ENABLE(WEBDRIVER_KEYBOARD_INTERACTIONS)
-    void dispatchKeyboardInteractions(Vector<KeyboardInteractionSpec>&&, size_t nextIndex, AutomationCompletionHandler&&);
+    void dispatchKeyboardInteractions(SimulatedInputSource&, Vector<KeyboardInteractionSpec>&&, size_t nextIndex, AutomationCompletionHandler&&);
 #endif
     void finishDispatching(std::optional<AutomationCommandError>);
 
@@ -298,6 +300,11 @@ private:
     bool m_isDispatchingWheelInteraction { false };
 #endif
 
+    using PressedInput = Variant<MouseButton, VirtualKey, CharKey>;
+    using HeldInput = std::pair<Ref<SimulatedInputSource>, PressedInput>;
+    AutomationCompletionHandler recordInputTransition(SimulatedInputSource&, PressedInput, bool pressed, AutomationCompletionHandler&&);
+
+    Vector<HeldInput> m_heldInputs;
     Vector<SimulatedInputKeyFrame> m_keyframes;
     uint64_t m_runCompletionCount { 0 };
 

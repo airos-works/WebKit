@@ -25,6 +25,10 @@
 
 #include "config.h"
 #include "WebExtensionContextProxy.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include "InjectedBundleScriptWorld.h"
+#include "WebExtensionMenuClickHandlerStore.h"
+#endif
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 
@@ -41,6 +45,10 @@
 #include "WebFrame.h"
 #include "WebPage.h"
 #include "WebProcess.h"
+#if USE(SUMMIT_EXTENSIONS)
+#include <WebCore/Document.h>
+#include <WebCore/LocalFrameInlines.h>
+#endif
 #include <WebCore/Page.h>
 #include <wtf/Borrow.h>
 #include <wtf/HashMap.h>
@@ -86,6 +94,11 @@ Ref<WebExtensionContextProxy> WebExtensionContextProxy::getOrCreate(const WebExt
         context.m_extensionControllerProxy = extensionControllerProxy;
         context.m_baseURL = parameters.baseURL;
         context.m_uniqueIdentifier = parameters.uniqueIdentifier;
+#if USE(SUMMIT_EXTENSIONS)
+        if (context.m_contentScriptWorldIdentifier != parameters.contentScriptWorldIdentifier)
+            context.m_contentScriptWorld = nullptr;
+        context.m_contentScriptWorldIdentifier = parameters.contentScriptWorldIdentifier;
+#endif
         context.m_unsupportedAPIs = parameters.unsupportedAPIs;
         context.m_grantedPermissions = parameters.grantedPermissions;
         context.m_localization = parseLocalization(parameters.localizationJSON, parameters.baseURL);
@@ -96,8 +109,14 @@ Ref<WebExtensionContextProxy> WebExtensionContextProxy::getOrCreate(const WebExt
         context.m_storageAccessLevels = parameters.storageAccessLevels;
         context.m_defaultSessionID = parameters.defaultSessionID;
 
-        if (parameters.privilegedIdentifier)
+        if (parameters.privilegedIdentifier) {
+#if USE(SUMMIT_EXTENSIONS)
+            // Clear old callbacks while listener removals still address their old load.
+            if (context.m_privilegedIdentifier != parameters.privilegedIdentifier)
+                context.clearMenusClickHandlerStores();
+#endif
             context.m_privilegedIdentifier = parameters.privilegedIdentifier;
+        }
 
         if (parameters.backgroundPageIdentifier) {
             if (newPage && parameters.backgroundPageIdentifier.value() == newPage->identifier())
@@ -119,9 +138,14 @@ Ref<WebExtensionContextProxy> WebExtensionContextProxy::getOrCreate(const WebExt
             }
         };
 
-#if ENABLE(INSPECTOR_EXTENSIONS)
+#if ENABLE(INSPECTOR_EXTENSIONS) || USE(SUMMIT_EXTENSIONS)
         processPageIdentifiers(parameters.inspectorBackgroundPageIdentifiers, [](auto& context, auto& page, auto& tabIdentifier, auto& windowIdentifier) {
             context.addInspectorBackgroundPage(page, tabIdentifier, windowIdentifier);
+        });
+#endif
+#if USE(SUMMIT_EXTENSIONS)
+        processPageIdentifiers(parameters.inspectorPageIdentifiers, [](auto& context, auto& page, auto& tabIdentifier, auto& windowIdentifier) {
+            context.addInspectorPage(page, tabIdentifier, windowIdentifier);
         });
 #endif
 
@@ -216,7 +240,7 @@ std::optional<WebExtensionTabIdentifier> WebExtensionContextProxy::tabIdentifier
     if (m_tabPageMap.contains(page))
         return std::get<std::optional<WebExtensionTabIdentifier>>(m_tabPageMap.get(page));
 
-#if ENABLE(INSPECTOR_EXTENSIONS)
+#if ENABLE(INSPECTOR_EXTENSIONS) || USE(SUMMIT_EXTENSIONS)
     if (m_inspectorPageMap.contains(page))
         return std::get<std::optional<WebExtensionTabIdentifier>>(m_inspectorPageMap.get(page));
 
@@ -254,7 +278,7 @@ bool WebExtensionContextProxy::isOffscreenPage(WebPage& page) const
 }
 #endif
 
-#if ENABLE(INSPECTOR_EXTENSIONS)
+#if ENABLE(INSPECTOR_EXTENSIONS) || USE(SUMMIT_EXTENSIONS)
 void WebExtensionContextProxy::addInspectorPage(WebPage& page, std::optional<WebExtensionTabIdentifier> tabIdentifier, std::optional<WebExtensionWindowIdentifier> windowIdentifier)
 {
     m_inspectorPageMap.set(page, TabWindowIdentifierPair { tabIdentifier, windowIdentifier });
@@ -281,7 +305,14 @@ bool WebExtensionContextProxy::isInspectorBackgroundPage(WebPage& page) const
 {
     return m_inspectorBackgroundPageMap.contains(page);
 }
-#endif // ENABLE(INSPECTOR_EXTENSIONS)
+#endif // ENABLE(INSPECTOR_EXTENSIONS) || USE(SUMMIT_EXTENSIONS)
+
+#if USE(SUMMIT_EXTENSIONS)
+bool WebExtensionContextProxy::isInspectorPage(WebPage& page) const
+{
+    return m_inspectorPageMap.contains(page);
+}
+#endif
 
 Vector<Ref<WebPage>> WebExtensionContextProxy::popupPages(std::optional<WebExtensionTabIdentifier> tabIdentifier, std::optional<WebExtensionWindowIdentifier> windowIdentifier) const
 {
@@ -365,12 +396,34 @@ void WebExtensionContextProxy::setContentScriptWorld(WebCore::DOMWrapperWorld& w
     world.setAllowsJSHandleCreation();
 }
 
+#if USE(SUMMIT_EXTENSIONS)
+bool WebExtensionContextProxy::matchesContentScriptWorld(const WebCore::DOMWrapperWorld& world) const
+{
+    RefPtr scriptWorld = InjectedBundleScriptWorld::get(world);
+    return scriptWorld && m_contentScriptWorldIdentifier
+        && scriptWorld->identifier() == *m_contentScriptWorldIdentifier;
+}
+#endif
+
 void WebExtensionContextProxy::enumerateFramesAndNamespaceObjects(NOESCAPE const Function<void(WebFrame&, WebExtensionAPINamespace&)>& function, Ref<DOMWrapperWorld>&& world)
 {
     m_extensionContentFrames.forEach([&](auto& frame) {
         RefPtr page = frame.page() ? frame.page()->corePage() : nullptr;
         if (!page)
             return;
+
+#if USE(SUMMIT_EXTENSIONS)
+        // A cached child frame can retain its page and extension namespace
+        // after navigation. Keep it registered for restoration, but never
+        // invoke extension listeners in an inactive document.
+        if (!page->isServiceWorkerPage()) {
+            RefPtr coreFrame = frame.coreLocalFrame();
+            RefPtr document = coreFrame ? coreFrame->document() : nullptr;
+            if (!document || !document->isFullyActive()
+                || document->backForwardCacheState() != Document::NotInBackForwardCache)
+                return;
+        }
+#endif
 
         // We only support calling jsContextForServiceWorkerWorld() for the normal world.
         if (page->isServiceWorkerPage() && !world->isNormal())

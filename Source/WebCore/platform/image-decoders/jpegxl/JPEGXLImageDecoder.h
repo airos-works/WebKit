@@ -34,6 +34,9 @@
 
 #if USE(LCMS)
 #include "LCMSUniquePtr.h"
+#if PLATFORM(HAIKU)
+#include "ImageDecoderICCHaiku.h"
+#endif
 #elif USE(CG)
 #include <CoreGraphics/CoreGraphics.h>
 #include <wtf/RetainPtr.h>
@@ -93,6 +96,9 @@ private:
     void maybePerformColorSpaceConversion(std::span<uint8_t> inputBuffer, std::span<uint8_t> outputBuffer, unsigned numberOfPixels);
 #if USE(LCMS)
     LCMSProfilePtr tryDecodeICCColorProfile();
+#if PLATFORM(HAIKU)
+    Vector<uint8_t> iccProfileBytesHaiku();
+#endif
 #elif USE(CG)
     RetainPtr<CGColorSpaceRef> tryDecodeICCColorProfile();
 #endif
@@ -107,7 +113,9 @@ private:
 
     bool m_isLastFrameHeaderReceived { false }; // If this is true, we know we don't need to update m_frameCount.
 
-#if USE(LCMS)
+#if USE(LCMS) && PLATFORM(HAIKU)
+    RefPtr<SharedLCMSTransformHaiku> m_iccTransform;
+#elif USE(LCMS)
     LCMSTransformPtr m_iccTransform;
 #elif USE(CG)
     RetainPtr<CGColorSpaceRef> m_profile;

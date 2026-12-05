@@ -89,6 +89,8 @@ public:
     void setActive(bool);
 
     Ref<MediaPromise> append(Ref<SharedBuffer>&&);
+    virtual bool requiresParserFlush() const { return false; }
+    Ref<MediaPromise> finishParsing();
 
     NODELETE void abort();
     // Overrides must call the base class.
@@ -113,6 +115,7 @@ public:
     WEBCORE_EXPORT virtual size_t platformEvictionThreshold() const;
     NODELETE WEBCORE_EXPORT uint64_t contentSize() const;
     void resetTimestampOffsetInTrackBuffers();
+    void resetParserTimestampOffset();
     virtual void startChangingType();
     NODELETE void setTimestampOffset(const MediaTime&);
     NODELETE WEBCORE_EXPORT MediaTime timestampOffset() const;
@@ -195,8 +198,11 @@ protected:
     WEBCORE_EXPORT void didReceiveSample(Ref<MediaSample>&&);
 
     virtual Ref<MediaPromise> appendInternal(Ref<SharedBuffer>&&) = 0;
+    virtual Ref<MediaPromise> finishParsingInternal() { return MediaPromise::createAndResolve(); }
     virtual void resetParserStateInternal() = 0;
+    virtual void resetParserTimestampOffsetInternal() { }
     virtual void flush(TrackID) { }
+    virtual MediaTime decoderPrerollForTrackID(TrackID) const { return MediaTime::zeroTime(); }
     virtual void enqueueSample(Ref<MediaSample>&&, TrackID) { }
     virtual void allSamplesInTrackEnqueued(TrackID) { }
     virtual bool isReadyForMoreSamples(TrackID) { return false; }
@@ -232,6 +238,7 @@ protected:
 
     mutable Lock m_lock;
     MediaTime m_timestampOffset WTF_GUARDED_BY_LOCK(m_lock);
+    uint64_t m_timestampOffsetVersion WTF_GUARDED_BY_LOCK(m_lock) { 0 };
     std::atomic<size_t> m_maximumBufferSize { 0 };
 
 #if ASSERT_ENABLED
@@ -239,6 +246,15 @@ protected:
 #endif
 
 private:
+    struct AppendSettings {
+        MediaTime timestampOffset;
+        uint64_t timestampOffsetVersion { 0 };
+        std::pair<MediaTime, MediaTime> window;
+    };
+    AppendSettings m_appendSettings;
+    void enqueueSettingsChange(Function<void(SourceBufferPrivate&)>&&);
+    void setTimestampOffsetForCodedFrame(const MediaTime&);
+    Ref<MediaPromise> appendOrFinish(RefPtr<SharedBuffer>&&);
     MediaTime minimumBufferedTime() const;
     MediaTime maximumBufferedTime() const;
     Ref<MediaPromise> updateBuffered();

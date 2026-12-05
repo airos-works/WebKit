@@ -38,6 +38,12 @@ struct WebKit::WebExtensionScriptInjectionParameters {
 
     WebKit::WebExtensionContentWorldType world;
     WebCore::UserStyleLevel styleLevel;
+#if USE(SUMMIT_EXTENSIONS)
+    bool matchAboutBlank;
+    std::optional<uint8_t> runAt;
+    std::optional<Vector<std::pair<String, String>>> userScriptSources;
+    std::optional<String> userScriptWorldIdentifier;
+#endif
 }
 
 struct WebKit::WebExtensionScriptInjectionResultParameters {
@@ -65,6 +71,14 @@ struct WebKit::WebExtensionRegisteredScriptParameters {
 
     std::optional<WebKit::WebExtensionContentWorldType> world;
     std::optional<WebCore::UserStyleLevel> styleLevel;
+
+#if USE(SUMMIT_EXTENSIONS)
+    std::optional<Vector<std::pair<String, String>>> userScriptSources;
+    std::optional<Vector<String>> includeGlobs;
+    std::optional<Vector<String>> excludeGlobs;
+    std::optional<Vector<String>> cookieStoreIdentifiers;
+    std::optional<String> userScriptWorldIdentifier;
+#endif
 }
 
 [Nested] enum class WebKit::WebExtension::InjectionTime : uint8_t {

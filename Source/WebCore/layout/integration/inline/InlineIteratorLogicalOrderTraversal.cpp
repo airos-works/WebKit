@@ -68,12 +68,12 @@ static void updateTextLogicalOrderCacheIfNeeded(const TextBoxIterator& textBox, 
     }
 }
 
-std::pair<TextBoxIterator, TextLogicalOrderCache> firstTextBoxInLogicalOrderFor(const RenderText& text)
+std::pair<TextBoxIterator, TextLogicalOrderCache> firstTextBoxInLogicalOrderFor(const RenderText& text, unsigned startOffset)
 {
     if (auto cache = makeTextLogicalOrderCacheIfNeeded(text))
         return { cache->boxes.first(), WTF::move(cache) };
 
-    return { lineLeftmostTextBoxFor(text), nullptr };
+    return { textBoxForTextOffset(text, startOffset), nullptr };
 }
 
 TextBoxIterator nextTextBoxInLogicalOrder(const TextBoxIterator& textBox, TextLogicalOrderCache& cache)

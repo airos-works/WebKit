@@ -28,8 +28,11 @@
 #if ENABLE(WK_WEB_EXTENSIONS)
 
 #include "WebExtensionFrameIdentifier.h"
+#include <wtf/Markable.h>
 #include <wtf/URL.h>
 #include <wtf/UUID.h>
+#include <wtf/Vector.h>
+#include <wtf/text/WTFString.h>
 
 namespace WebKit {
 
@@ -39,6 +42,18 @@ struct WebExtensionFrameParameters {
     WebKit::WebExtensionFrameIdentifier parentFrameIdentifier;
     std::optional<WebKit::WebExtensionFrameIdentifier> frameIdentifier;
     Markable<WTF::UUID> documentIdentifier;
+#if USE(SUMMIT_EXTENSIONS)
+    // #375: Chrome's frame details (parentDocumentId, processId) and the
+    // navigation fields of onCommitted / onHistoryStateUpdated /
+    // onReferenceFragmentUpdated (transitionType, transitionQualifiers) and
+    // onErrorOccurred (error, Chrome's net::ERR_* name; Firefox packages get
+    // Firefox's form in the extension's process).
+    Markable<WTF::UUID> parentDocumentIdentifier;
+    std::optional<int64_t> processIdentifier;
+    String transitionType;
+    Vector<String> transitionQualifiers;
+    String error;
+#endif
 };
 
 } // namespace WebKit

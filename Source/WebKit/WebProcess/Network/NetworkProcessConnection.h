@@ -38,6 +38,10 @@
 #include <wtf/RefCounted.h>
 #include <wtf/text/WTFString.h>
 
+namespace IPC {
+class SharedBufferReference;
+}
+
 namespace WebCore {
 class RegistrableDomain;
 class Report;
@@ -98,6 +102,9 @@ public:
     void allCookiesDeleted();
 #endif
     void updateCachedCookiesEnabled();
+#if ENABLE(WK_WEB_EXTENSIONS) && USE(SUMMIT_EXTENSIONS)
+    void streamFilterEventHaiku(uint64_t filterIdentifier, uint8_t event, IPC::SharedBufferReference&&, String&& error);
+#endif
     void loadCancelledDownloadRedirectRequestInFrame(WebCore::ResourceRequest&&, WebCore::FrameIdentifier, WebCore::PageIdentifier);
 private:
     NetworkProcessConnection(IPC::Connection::Identifier&&, WebCore::HTTPCookieAcceptPolicy);

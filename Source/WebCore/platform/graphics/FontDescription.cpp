@@ -65,7 +65,14 @@ FontDescription::FontDescription()
     , m_variantEastAsianRuby(std::to_underlying(FontVariantEastAsianRuby::Normal))
     , m_variantEmoji(std::to_underlying(FontVariantEmoji::Normal))
     , m_opticalSizing(std::to_underlying(FontOpticalSizing::Auto))
+#if USE(SUMMIT) && (PLATFORM(HAIKU) || OS(ANDROID))
+    // On Haiku and Android the flag is fingerprinting protection's (Summit
+    // #323, #350): No limits a page to the fonts every Summit has. Nothing
+    // else sets it.
+    , m_shouldAllowUserInstalledFonts(std::to_underlying(AllowUserInstalledFonts::Yes))
+#else
     , m_shouldAllowUserInstalledFonts(std::to_underlying(AllowUserInstalledFonts::No))
+#endif
     , m_shouldDisableLigaturesForSpacing(false)
 {
 }

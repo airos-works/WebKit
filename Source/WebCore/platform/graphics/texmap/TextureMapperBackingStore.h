@@ -33,6 +33,20 @@ public:
 
     void paintToTextureMapper(TextureMapper&, const FloatRect&, const TransformationMatrix&, float) override = 0;
     virtual void drawRepaintCounter(TextureMapper&, int, const Color&, const FloatRect&, const TransformationMatrix&) { }
+#if USE(SUMMIT)
+    // Whether paintToTextureMapper() with these arguments covers all of the
+    // layer that the texture mapper's clip shows with opaque pixels.
+    virtual bool coversOpaquelyHaiku(TextureMapper&, const FloatRect&, const TransformationMatrix&, float) const { return false; }
+    // A number that changes whenever what paintToTextureMapper() draws may
+    // change, and whether all of it can be drawn now; 0 and false where that
+    // is not known (TextureMapperLayer's filter cache).
+    virtual uint64_t contentVersionHaiku() const { return 0; }
+    virtual bool isCompleteHaiku() const { return false; }
+    // Appends the rectangles (in the target's coordinates, through the
+    // arguments paintToTextureMapper() would get) that it would fill with
+    // opaque pixels if drawn now, for occlusion (TextureMapperLayer).
+    virtual void appendOpaqueRectsHaiku(const FloatRect&, const TransformationMatrix&, Vector<FloatRect>&) const { }
+#endif
 
 protected:
     WEBCORE_EXPORT static bool allTileEdgesExposed(const FloatRect& totalRect, const FloatRect& tileRect);

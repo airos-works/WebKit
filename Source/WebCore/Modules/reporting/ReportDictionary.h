@@ -30,7 +30,7 @@
 namespace WebCore {
 
 struct ReportDictionary {
-    using Body = Variant<Report::COEPInheritenceViolationReportBody, Report::CORPViolationReportBody, Report::CSPViolationReportBody, Report::DeprecationReportBody, Report::IntegrityViolationReportBody, Report::TestReportBody>;
+    using Body = Variant<Report::COEPInheritenceViolationReportBody, Report::CORPViolationReportBody, Report::CSPViolationReportBody, Report::DeprecationReportBody, Report::IntegrityViolationReportBody, Report::PermissionsPolicyViolationReportBody, Report::TestReportBody>;
 
     String type;
     String url;

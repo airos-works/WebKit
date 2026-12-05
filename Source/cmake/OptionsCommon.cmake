@@ -165,8 +165,13 @@ if (LD_SUPPORTS_DISABLE_NEW_DTAGS)
     add_link_options("LINKER:--disable-new-dtags")
 endif ()
 
+# Haiku's runtime_loader does not apply DT_RELR relocations: a library linked with them calls its unrelocated
+# init_array entries and crashes before main(). Off there whatever a build tree has cached.
+if (CMAKE_SYSTEM_NAME STREQUAL "Haiku")
+    set(LD_SUPPORTS_PACK_RELATIVE_RELOCS FALSE)
+endif ()
 option(LD_PACK_RELATIVE_RELOCS "Pack relative relocations using DT_RELR" ${LD_SUPPORTS_PACK_RELATIVE_RELOCS})
-if (LD_PACK_RELATIVE_RELOCS)
+if (LD_PACK_RELATIVE_RELOCS AND NOT CMAKE_SYSTEM_NAME STREQUAL "Haiku")
     add_link_options("LINKER:-z,pack-relative-relocs")
 endif ()
 
@@ -343,7 +348,13 @@ endif ()
 
 # GTK and WPE use the GNU installation directories as defaults.
 if (NOT PORT STREQUAL "GTK" AND NOT PORT STREQUAL "WPE")
-    set(LIB_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}/lib" CACHE PATH "Absolute path to library installation directory")
+    IF(HAIKU)
+        set(LIB_SUFFIX "/${CMAKE_HAIKU_SECONDARY_ARCH}" CACHE STRING
+            "Define suffix of directory name (x86/x86_gcc2)")
+    ELSE()
+        set(LIB_SUFFIX "" CACHE STRING "Define suffix of directory name (32/64)")
+    ENDIF()
+    set(LIB_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}/lib${LIB_SUFFIX}" CACHE PATH "Absolute path to library installation directory")
     set(EXEC_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}/bin" CACHE PATH "Absolute path to executable installation directory")
     set(LIBEXEC_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}/bin" CACHE PATH "Absolute path to install executables executed by the library")
 endif ()

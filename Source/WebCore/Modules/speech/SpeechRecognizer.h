@@ -43,6 +43,9 @@ namespace WebCore {
 
 class SpeechRecognitionRequest;
 class SpeechRecognitionUpdate;
+#if PLATFORM(HAIKU) && ENABLE(MEDIA_STREAM)
+class SpeechRecognitionTaskHaiku;
+#endif
 
 class SpeechRecognizer final : public CanMakeWeakPtr<SpeechRecognizer>, public CanMakeCheckedPtr<SpeechRecognizer> {
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(SpeechRecognizer, WEBCORE_EXPORT);
@@ -63,6 +66,12 @@ public:
     SpeechRecognitionCaptureSource* source() LIFETIME_BOUND { return m_source.get(); }
 
     void setInactive() { m_state = State::Inactive; }
+
+#if PLATFORM(HAIKU) && ENABLE(MEDIA_STREAM)
+    // Whether this system has a recogniser (Summit #159): the Neural Kit's,
+    // reached through libsummitspeech.so. Says nothing about models.
+    WEBCORE_EXPORT static bool platformRecognizerAvailable();
+#endif
 
 private:
     enum class State {
@@ -89,6 +98,13 @@ private:
 #if HAVE(SPEECHRECOGNIZER)
     RetainPtr<WebSpeechRecognizerTask> m_task;
     CMTime m_currentAudioSampleTime;
+#endif
+
+#if PLATFORM(HAIKU) && ENABLE(MEDIA_STREAM)
+    // The system's recogniser at work (haiku/SpeechRecognizerHaiku.cpp), and
+    // why it could not be started.
+    RefPtr<SpeechRecognitionTaskHaiku> m_task;
+    std::optional<SpeechRecognitionError> m_startError;
 #endif
 };
 

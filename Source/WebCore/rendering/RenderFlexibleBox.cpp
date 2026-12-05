@@ -60,6 +60,13 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/TypeCasts.h>
 
+#if USE(SUMMIT)
+namespace WebCore {
+// In RenderBlock.cpp.
+void summitNoteItemChildMovedHaiku(const RenderElement&);
+}
+#endif
+
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderFlexibleBox);
@@ -220,6 +227,11 @@ void RenderFlexibleBox::repaintFlexItemsDuringLayoutIfMoved(const FlexItemBorder
         // If the child moved, we have to repaint it as well as any floating/positioned
         // descendants. An exception is if we need a layout. In this case, we know we're going to
         // repaint ourselves (and the child) anyway.
+#if USE(SUMMIT)
+        // A flex box laid out only because its container asked repaints whole after all (summitSetNeedsLayoutByContainer()).
+        if (selfNeedsLayout() && oldFlexItemRects[index].location() != flexItem.borderBoxRectInContainer().location())
+            summitNoteItemChildMovedHaiku(*this);
+#endif
         if (!selfNeedsLayout() && flexItem.checkForRepaintDuringLayout())
             flexItem.repaintDuringLayoutIfMoved(oldFlexItemRects[index]);
         ++index;

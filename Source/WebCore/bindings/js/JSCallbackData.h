@@ -29,6 +29,7 @@
 #pragma once
 
 #include "ScriptExecutionContext.h"
+#include <JavaScriptCore/Identifier.h>
 #include <JavaScriptCore/PropertyName.h>
 #include <JavaScriptCore/Weak.h>
 #include <JavaScriptCore/WeakHandleOwner.h>
@@ -69,8 +70,18 @@ public:
     static JSC::JSValue invokeCallback(JSDOMGlobalObject&, JSC::JSObject* callback, JSC::JSValue thisValue, JSC::MarkedArgumentBuffer&, CallbackType, JSC::PropertyName functionName, NakedPtr<JSC::Exception>& returnedException);
 
     JSC::JSValue invokeCallback(JSC::JSValue thisValue, JSC::MarkedArgumentBuffer&, CallbackType, JSC::PropertyName functionName, NakedPtr<JSC::Exception>&);
+    // The generated callback interfaces' path: the operation's name becomes an
+    // Identifier only when the callback is an object whose method must be
+    // looked up, once per callback (#292). A TreeWalker's function filter
+    // never needs it; an object filter used to intern "acceptNode" per node.
+    JSC::JSValue invokeCallback(JSC::JSValue thisValue, JSC::MarkedArgumentBuffer&, CallbackType, ASCIILiteral functionName, NakedPtr<JSC::Exception>&);
 
 private:
+    template<typename FunctionName>
+    static JSC::JSValue invokeCallbackInternal(JSDOMGlobalObject&, JSC::JSObject* callback, JSC::JSValue thisValue, JSC::MarkedArgumentBuffer&, CallbackType, const FunctionName&, NakedPtr<JSC::Exception>& returnedException);
+
+    ASCIILiteral m_functionNameLiteral;
+    JSC::Identifier m_functionName;
     JSC::Weak<JSDOMGlobalObject> m_globalObject;
 
     class WEBCORE_EXPORT WeakOwner : public JSC::WeakHandleOwner {

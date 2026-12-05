@@ -35,17 +35,26 @@ dictionary WebExtensionWebNavigationGetAllFramesDetails {
 
 [
     Conditional=WK_WEB_EXTENSIONS,
+    UseCPPAPI,
     MainWorldOnly,
     ReturnsPromiseWhenCallbackIsOmitted,
 ] interface WebExtensionAPIWebNavigation {
+
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumTransitionType] readonly attribute any TransitionType;
+    [Platform=SUMMIT, ImplementedAs=enumTransitionQualifier] readonly attribute any TransitionQualifier;
 
     readonly attribute WebExtensionAPIWebNavigationEvent onBeforeNavigate;
     readonly attribute WebExtensionAPIWebNavigationEvent onCommitted;
     readonly attribute WebExtensionAPIWebNavigationEvent onDOMContentLoaded;
     readonly attribute WebExtensionAPIWebNavigationEvent onCompleted;
     readonly attribute WebExtensionAPIWebNavigationEvent onErrorOccurred;
+    [Platform=SUMMIT] readonly attribute WebExtensionAPIWebNavigationEvent onCreatedNavigationTarget;
+    [Platform=SUMMIT] readonly attribute WebExtensionAPIWebNavigationEvent onHistoryStateUpdated;
+    [Platform=SUMMIT] readonly attribute WebExtensionAPIWebNavigationEvent onReferenceFragmentUpdated;
+    [Platform=SUMMIT] readonly attribute WebExtensionAPIWebNavigationEvent onTabReplaced;
 
-    [RaisesException] void getFrame([NSDictionary] any details, [Optional, CallbackHandler] function callback);
-    [RaisesException] void getAllFrames([NSDictionary] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getFrame([JSONValue] any details, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getAllFrames([JSONValue] any details, [Optional, CallbackHandler] function callback);
 
 };

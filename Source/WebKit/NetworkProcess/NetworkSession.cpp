@@ -86,12 +86,22 @@
 #if USE(CURL)
 #include "NetworkSessionCurl.h"
 #endif
+
+#if PLATFORM(HAIKU)
+#include "haiku/WebPushServiceHaiku.h"
+#endif
 #if ENABLE(CONTENT_EXTENSIONS)
 #include <WebCore/ResourceMonitorThrottlerHolder.h>
 #endif
 
 namespace WebKit {
 using namespace WebCore;
+
+#if PLATFORM(HAIKU)
+// NetworkStorageSession.cpp: the sites whose pages may give cross-site
+// cookies to the third parties they embed (Summit #141).
+void setCrossSiteCookieExceptionsHaiku(PAL::SessionID, const HashSet<RegistrableDomain>&);
+#endif
 
 constexpr Seconds cachedNetworkResourceLoaderLifetime { 30_s };
 
@@ -304,6 +314,12 @@ NetworkSession::NetworkSession(const NetworkSessionCreationParameters& parameter
 
     m_isStaleWhileRevalidateEnabled = parameters.staleWhileRevalidateEnabled;
 
+#if PLATFORM(HAIKU)
+    // The host's persisted sites are its cross-site cookie exceptions.
+    setCrossSiteCookieExceptionsHaiku(m_sessionID, m_persistedDomains);
+    // Web Push: the session's subscriptions, kept with its service workers.
+    WebPushServiceHaiku::sessionCreated(NetworkProcess::singleton(), m_sessionID, parameters.serviceWorkerRegistrationDirectory);
+#endif
     setTrackingPreventionEnabled(parameters.resourceLoadStatisticsParameters.enabled);
     setExemptAllowlistedCookiesFromITP(parameters.resourceLoadStatisticsParameters.exemptAllowlistedCookiesFromITP);
 
@@ -329,6 +345,10 @@ NetworkSession::NetworkSession(const NetworkSessionCreationParameters& parameter
 NetworkSession::~NetworkSession()
 {
     destroyResourceLoadStatistics([] { });
+#if PLATFORM(HAIKU)
+    setCrossSiteCookieExceptionsHaiku(m_sessionID, { });
+    WebPushServiceHaiku::sessionDestroyed(m_sessionID);
+#endif
     for (auto& loader : std::exchange(m_keptAliveLoads, { }))
         loader->abort();
 }
@@ -1204,6 +1224,9 @@ void NetworkSession::setInspectionForServiceWorkersAllowed(bool inspectable)
 void NetworkSession::setPersistedDomains(HashSet<WebCore::RegistrableDomain>&& domains)
 {
     m_persistedDomains = WTF::move(domains);
+#if PLATFORM(HAIKU)
+    setCrossSiteCookieExceptionsHaiku(m_sessionID, m_persistedDomains);
+#endif
 
     if (RefPtr resourceLoadStatistics = m_resourceLoadStatistics)
         resourceLoadStatistics->setPersistedDomains(m_persistedDomains);

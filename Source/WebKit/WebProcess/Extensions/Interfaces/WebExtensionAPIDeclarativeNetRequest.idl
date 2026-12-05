@@ -47,30 +47,64 @@ dictionary WebExtensionDNRTabUpdateOptions {
     Conditional=WK_WEB_EXTENSIONS,
     MainWorldOnly,
     ReturnsPromiseWhenCallbackIsOmitted,
+    UseCPPAPI,
 ] interface WebExtensionAPIDeclarativeNetRequest {
 
-    [RaisesException] void updateEnabledRulesets([NSDictionary] any options, [Optional, CallbackHandler] function callback);
+    // Enum objects and constants of Chrome's types and Firefox's schemas (WebExtensionAPIEnumsSummit.cpp).
+    [Platform=SUMMIT, ImplementedAs=enumRuleConditionKeys] readonly attribute any RuleConditionKeys;
+    [Platform=SUMMIT, ImplementedAs=constantMaxNumberOfUnsafeDynamicRules] readonly attribute double MAX_NUMBER_OF_UNSAFE_DYNAMIC_RULES;
+    [Platform=SUMMIT, ImplementedAs=constantMaxNumberOfUnsafeSessionRules] readonly attribute double MAX_NUMBER_OF_UNSAFE_SESSION_RULES;
+    [Platform=SUMMIT, ImplementedAs=constantGetmatchedrulesQuotaInterval] readonly attribute double GETMATCHEDRULES_QUOTA_INTERVAL;
+    [Platform=SUMMIT, ImplementedAs=constantMaxGetmatchedrulesCallsPerInterval] readonly attribute double MAX_GETMATCHEDRULES_CALLS_PER_INTERVAL;
+    [Platform=SUMMIT, ImplementedAs=constantMaxNumberOfDisabledStaticRules] readonly attribute double MAX_NUMBER_OF_DISABLED_STATIC_RULES;
+
+    // Argument types are validated here; rule contents are validated by the UI process, which rejects the promise.
+    [RaisesStringException] void updateEnabledRulesets([JSONValue] any options, [Optional, CallbackHandler] function callback);
     void getEnabledRulesets([Optional, CallbackHandler] function callback);
 
-    [RaisesException] void updateDynamicRules([NSDictionary] any options, [Optional, CallbackHandler] function callback);
-    void getDynamicRules([Optional, NSDictionary] any filter, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void updateDynamicRules([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getDynamicRules([Optional, JSONValue] any filter, [Optional, CallbackHandler] function callback);
 
-    [RaisesException] void updateSessionRules([NSDictionary] any options, [Optional, CallbackHandler] function callback);
-    void getSessionRules([Optional, NSDictionary] any filter, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void updateSessionRules([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getSessionRules([Optional, JSONValue] any filter, [Optional, CallbackHandler] function callback);
 
-    [RaisesException] void getMatchedRules([Optional, NSDictionary] any filter, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void getMatchedRules([Optional, JSONValue] any filter, [Optional, CallbackHandler] function callback);
+    // Firefox's second argument, {includeOtherExtensions} (#367).
+    [RaisesStringException] void testMatchOutcome([JSONValue] any request, [Optional, JSONValue] any options, [Optional, CallbackHandler] function callback);
 
-    [RaisesException] void isRegexSupported([NSDictionary] any regexOptions, [Optional, CallbackHandler] function callback);
-    [RaisesException] void setExtensionActionOptions([NSDictionary] any options, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void isRegexSupported([JSONValue] any regexOptions, [Optional, CallbackHandler] function callback);
+    [RaisesStringException] void setExtensionActionOptions([JSONValue] any options, [Optional, CallbackHandler] function callback);
 
-    [Dynamic, Conditional=DNR_ON_RULE_MATCHED_DEBUG] readonly attribute WebExtensionAPIEvent onRuleMatchedDebug;
+    [Platform=SUMMIT] void getAvailableStaticRuleCount([Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException] void updateStaticRules([JSONValue] any options, [Optional, CallbackHandler] function callback);
+    [Platform=SUMMIT, RaisesStringException] void getDisabledRuleIds([JSONValue] any options, [Optional, CallbackHandler] function callback);
+
+    [Dynamic, Platform=COCOA, Conditional=DNR_ON_RULE_MATCHED_DEBUG] readonly attribute WebExtensionAPIEvent onRuleMatchedDebug;
+    // Only with declarativeNetRequestFeedback, as in Chrome.
+    [Dynamic, Platform=SUMMIT] readonly attribute WebExtensionAPIEvent onRuleMatchedDebug;
 
     [ImplementedAs=maxNumberOfStaticRulesets] readonly attribute double MAX_NUMBER_OF_STATIC_RULESETS;
     [ImplementedAs=maxNumberOfEnabledRulesets] readonly attribute double MAX_NUMBER_OF_ENABLED_STATIC_RULESETS;
     [ImplementedAs=maxNumberOfDynamicAndSessionRules] readonly attribute double MAX_NUMBER_OF_DYNAMIC_AND_SESSION_RULES;
 
-    [ImplementedAs=resourceType] readonly attribute any ResourceType;
-    [ImplementedAs=unsupportedRegexReason] readonly attribute any UnsupportedRegexReason;
+    // Dynamic and session rules share MAX_NUMBER_OF_DYNAMIC_AND_SESSION_RULES; the per-kind values report that shared limit.
+    [Platform=SUMMIT, ImplementedAs=maxNumberOfDynamicRules] readonly attribute double MAX_NUMBER_OF_DYNAMIC_RULES;
+    [Platform=SUMMIT, ImplementedAs=maxNumberOfSessionRules] readonly attribute double MAX_NUMBER_OF_SESSION_RULES;
+    [Platform=SUMMIT, ImplementedAs=maxNumberOfRegexRules] readonly attribute double MAX_NUMBER_OF_REGEX_RULES;
+    [Platform=SUMMIT, ImplementedAs=guaranteedMinimumStaticRules] readonly attribute double GUARANTEED_MINIMUM_STATIC_RULES;
+    [Platform=SUMMIT, ImplementedAs=dynamicRulesetIdentifier] readonly attribute DOMString DYNAMIC_RULESET_ID;
+    [Platform=SUMMIT, ImplementedAs=sessionRulesetIdentifier] readonly attribute DOMString SESSION_RULESET_ID;
+
+    // Chrome's enum objects (rule.action.type === chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS).
+    [Platform=SUMMIT, ImplementedAs=ruleActionTypes] readonly attribute any RuleActionType;
+    [Platform=SUMMIT, ImplementedAs=headerOperations] readonly attribute any HeaderOperation;
+    [Platform=SUMMIT, ImplementedAs=resourceTypes] readonly attribute any ResourceType;
+    [Platform=SUMMIT, ImplementedAs=requestMethods] readonly attribute any RequestMethod;
+    [Platform=SUMMIT, ImplementedAs=domainTypes] readonly attribute any DomainType;
+    [Platform=SUMMIT, ImplementedAs=unsupportedRegexReasons] readonly attribute any UnsupportedRegexReason;
+
+    [Platform=COCOA, ImplementedAs=resourceType] readonly attribute any ResourceType;
+    [Platform=COCOA, ImplementedAs=unsupportedRegexReason] readonly attribute any UnsupportedRegexReason;
 
     // FIXME: <rdar://71865986> Define MAX_NUMBER_OF_RULES.
     // FIXME: <rdar://71868241> Define other constants.

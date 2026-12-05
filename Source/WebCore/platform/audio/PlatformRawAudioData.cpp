@@ -26,7 +26,8 @@
 
 namespace WebCore {
 
-#if !USE(GSTREAMER) && !USE(AVFOUNDATION)
+// Haiku: platform/audio/haiku/WebCodecsAudioHaiku.cpp.
+#if !USE(GSTREAMER) && !USE(AVFOUNDATION) && !(PLATFORM(HAIKU) && USE(LIBWEBRTC))
 RefPtr<PlatformRawAudioData> PlatformRawAudioData::create(Ref<SharedBuffer>&&, AudioSampleFormat, float, int64_t, size_t, size_t)
 {
     notImplemented();

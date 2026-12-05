@@ -1,0 +1,8 @@
+/* Copyright (C) 2026 KunanyiOS contributors. SPDX-License-Identifier: BSD-2-Clause */
+
+// https://w3c.github.io/sensors/#dictdef-sensoroptions
+[
+    Conditional=GENERIC_SENSORS
+] dictionary SensorOptions {
+    double frequency;
+};

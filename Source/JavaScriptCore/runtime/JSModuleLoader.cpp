@@ -50,6 +50,12 @@
 #include "TopExceptionScope.h"
 #include "VMTrapsInlines.h"
 #include <wtf/text/MakeString.h>
+#if USE(SUMMIT)
+#include <cstdlib>
+#include <cstring>
+#include <wtf/MainThread.h>
+#include <wtf/NeverDestroyed.h>
+#endif
 
 namespace JSC {
 
@@ -1105,6 +1111,105 @@ JSValue JSModuleLoader::ModuleReferrer::toJSValue() const
     return std::get<JSGlobalObject*>(*this);
 }
 
+#if USE(SUMMIT)
+// A module's record (what it imports and exports) comes from parsing its
+// whole source, again for every document that imports it. Extensions' content
+// scripts import the same large module into every frame of every page:
+// 1Password's 449 KB inline/injected.js cost each frame 5 ms of parsing on a
+// laptop before any of it ran. The analysis depends only on the source text,
+// so the main thread keeps the last few large modules' results and builds the
+// record from them when the same text comes again. Workers (their own VMs
+// and identifier tables) always parse. SUMMIT_MODULE_ANALYSIS_CACHE=0 turns
+// it off.
+namespace {
+
+struct ModuleAnalysisHaiku {
+    VM* vm { nullptr };
+    String source;
+    unsigned hash { 0 };
+    CodeFeatures features { NoFeatures };
+    bool hasTLA { false };
+    Vector<AbstractModuleRecord::ModuleRequest> requestedModules;
+    Vector<AbstractModuleRecord::ImportEntry> importEntries;
+    Vector<AbstractModuleRecord::ExportEntry> exportEntries;
+    Vector<AbstractModuleRecord::StarExportEntry> starExportEntries;
+};
+
+constexpr unsigned moduleAnalysisMinimumLengthHaiku = 64 * 1024;
+constexpr size_t moduleAnalysisEntriesHaiku = 6;
+
+bool moduleAnalysisCacheEnabledHaiku(VM&, const SourceCode& sourceCode)
+{
+    static const bool enabled = [] {
+        const char* value = getenv("SUMMIT_MODULE_ANALYSIS_CACHE");
+        return !value || strcmp(value, "0");
+    }();
+    return enabled && isMainThread() && sourceCode.length() >= moduleAnalysisMinimumLengthHaiku
+        && sourceCode.provider()->sourceType() == SourceProviderSourceType::Module;
+}
+
+Vector<ModuleAnalysisHaiku>& moduleAnalysesHaiku()
+{
+    ASSERT(isMainThread());
+    static NeverDestroyed<Vector<ModuleAnalysisHaiku>> analyses;
+    return analyses.get();
+}
+
+JSModuleRecord* cachedModuleRecordHaiku(JSGlobalObject* globalObject, const Identifier& moduleKey, const SourceCode& sourceCode)
+{
+    VM& vm = globalObject->vm();
+    auto view = sourceCode.view();
+    unsigned hash = sourceCode.provider()->hash();
+    auto& analyses = moduleAnalysesHaiku();
+    for (size_t i = 0; i < analyses.size(); ++i) {
+        auto& analysis = analyses[i];
+        if (analysis.vm != &vm || analysis.hash != hash || analysis.source.length() != view.length() || StringView(analysis.source) != view)
+            continue;
+        auto* record = JSModuleRecord::create(globalObject, vm, globalObject->moduleRecordStructure(), moduleKey, sourceCode, analysis.features);
+        for (auto& request : analysis.requestedModules)
+            record->appendRequestedModule(request.m_specifier, RefPtr { request.m_attributes }, request.m_phase);
+        for (auto& entry : analysis.importEntries)
+            record->addImportEntry(entry);
+        for (auto& entry : analysis.exportEntries)
+            record->addExportEntry(entry);
+        for (auto& entry : analysis.starExportEntries)
+            record->addStarExportEntry(Identifier::fromUid(vm, entry.first.get()), entry.second);
+        record->setHasTLA(analysis.hasTLA);
+        // Most recently used first.
+        if (i) {
+            auto used = WTF::move(analyses[i]);
+            analyses.removeAt(i);
+            analyses.insert(0, WTF::move(used));
+        }
+        return record;
+    }
+    return nullptr;
+}
+
+void rememberModuleRecordHaiku(VM& vm, const SourceCode& sourceCode, CodeFeatures features, JSModuleRecord& record)
+{
+    ModuleAnalysisHaiku analysis;
+    analysis.vm = &vm;
+    analysis.source = sourceCode.view().toString();
+    analysis.hash = sourceCode.provider()->hash();
+    analysis.features = features;
+    analysis.hasTLA = record.hasTLA();
+    analysis.requestedModules = record.requestedModules();
+    for (auto& entry : record.importEntries())
+        analysis.importEntries.append(entry.value);
+    for (auto& entry : record.exportEntries())
+        analysis.exportEntries.append(entry.value);
+    for (auto& entry : record.starExportEntries())
+        analysis.starExportEntries.append(entry);
+    auto& analyses = moduleAnalysesHaiku();
+    if (analyses.size() >= moduleAnalysisEntriesHaiku)
+        analyses.removeLast();
+    analyses.insert(0, WTF::move(analysis));
+}
+
+} // namespace
+#endif
+
 JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identifier& moduleKey, JSValue moduleData)
 {
     VM& vm = globalObject->vm();
@@ -1152,6 +1257,17 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
         break;
     }
 
+#if USE(SUMMIT)
+    bool cacheAnalysis = moduleAnalysisCacheEnabledHaiku(vm, sourceCode);
+    if (cacheAnalysis) {
+        if (auto* moduleRecord = cachedModuleRecordHaiku(globalObject, moduleKey, sourceCode)) {
+            RETURN_IF_EXCEPTION(scope, nullptr);
+            promise->fulfill(vm, moduleRecord);
+            RELEASE_AND_RETURN(scope, promise);
+        }
+    }
+#endif
+
     ParserError error;
     std::unique_ptr<ModuleProgramNode> moduleProgramNode = parseRootNode<ModuleProgramNode>(
         vm, sourceCode, ImplementationVisibility::Public, JSParserBuiltinMode::NotBuiltin,
@@ -1175,6 +1291,10 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
         promise->reject(vm, errorInstance);
         RELEASE_AND_RETURN(scope, promise);
     }
+#if USE(SUMMIT)
+    if (cacheAnalysis)
+        rememberModuleRecordHaiku(vm, sourceCode, moduleProgramNode->features(), *result.value());
+#endif
 
     promise->fulfill(vm, result.value());
     RELEASE_AND_RETURN(scope, promise);

@@ -267,7 +267,7 @@ void TrackBuffer::updateMinimumUpcomingPresentationTime()
         m_minimumEnqueuedPresentationTime = MediaTime::invalidTime();
 }
 
-bool TrackBuffer::reenqueueMediaForTime(const MediaTime& time, bool isEnded)
+bool TrackBuffer::reenqueueMediaForTime(const MediaTime& time, bool isEnded, const MediaTime& decoderPreroll)
 {
     clearDecodeQueue();
     m_lastEnqueueDecodeEnd = time;
@@ -306,7 +306,20 @@ bool TrackBuffer::reenqueueMediaForTime(const MediaTime& time, bool isEnded)
     RELEASE_ASSERT(currentSampleDTSIterator != m_samples.decodeOrder().end());
 
     auto reverseCurrentSampleIter = --DecodeOrderSampleMap::reverse_iterator(currentSampleDTSIterator);
-    auto reverseLastSyncSampleIter = m_samples.decodeOrder().findSyncSamplePriorToDecodeIterator(reverseCurrentSampleIter);
+    auto reverseDecodeStartIter = reverseCurrentSampleIter;
+    // Independently framed audio may still require prior decoded samples to
+    // warm up the codec (Opus SeekPreRoll, Vorbis overlap). Decode those as
+    // non-displaying samples without moving the requested seek time.
+    if (decoderPreroll > MediaTime::zeroTime()) {
+        auto prerollStart = sample->presentationTime() - decoderPreroll;
+        while (Ref { reverseDecodeStartIter->second }->presentationTime() > prerollStart) {
+            auto earlier = std::next(reverseDecodeStartIter);
+            if (earlier == m_samples.decodeOrder().rend())
+                break;
+            reverseDecodeStartIter = earlier;
+        }
+    }
+    auto reverseLastSyncSampleIter = m_samples.decodeOrder().findSyncSamplePriorToDecodeIterator(reverseDecodeStartIter);
     if (reverseLastSyncSampleIter == m_samples.decodeOrder().rend())
         return false;
 

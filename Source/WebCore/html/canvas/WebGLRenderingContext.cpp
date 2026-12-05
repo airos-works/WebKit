@@ -143,6 +143,10 @@ std::optional<WebGLExtensionAny> WebGLRenderingContext::getExtension(const Strin
 {
     if (isContextLost())
         return std::nullopt;
+#if USE(SUMMIT)
+    if (hidesExtensionForFingerprintingProtection(name))
+        return std::nullopt;
+#endif
 
     // When adding extensions that use enableDraftExtensions, add them to the webgl-draft-extensions-flag.js test.
     RefPtr executionContext = scriptExecutionContext();
@@ -259,6 +263,9 @@ std::optional<Vector<String>> WebGLRenderingContext::getSupportedExtensions()
     APPEND_IF_SUPPORTED("WEBGL_multi_draw", WebGLMultiDraw::supported(*graphicsContext))
     APPEND_IF_SUPPORTED("WEBGL_polygon_mode", WebGLPolygonMode::supported(*graphicsContext))
 
+#if USE(SUMMIT)
+    removeHiddenExtensions(result);
+#endif
     return result;
 }
 

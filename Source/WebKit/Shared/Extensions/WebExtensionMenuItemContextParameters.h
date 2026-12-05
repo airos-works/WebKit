@@ -48,6 +48,17 @@ struct WebExtensionMenuItemContextParameters {
 
     String selectionString;
     bool editable { false };
+
+#if USE(SUMMIT_EXTENSIONS)
+    // OnClickData's pageUrl (also for a click in a subframe), and Firefox's
+    // modifiers, button, targetElementId, viewType and bookmarkId.
+    URL pageURL;
+    Vector<String> modifiers;
+    std::optional<int32_t> button;
+    std::optional<uint64_t> targetElementIdentifier;
+    String viewType;
+    String bookmarkIdentifier;
+#endif
 };
 
 } // namespace WebKit

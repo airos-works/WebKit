@@ -351,6 +351,14 @@ class RTC_EXPORT IceTransportInternal : public PacketTransportInternal {
     candidate_pair_change_callback_ = std::move(callback);
   }
 
+  void AddRoleChangedCallback(const void* tag,
+                              absl::AnyInvocable<void(IceRole)> callback) {
+    role_changed_callbacks_.AddReceiver(tag, std::move(callback));
+  }
+  void RemoveRoleChangedCallback(const void* tag) {
+    role_changed_callbacks_.RemoveReceivers(tag);
+  }
+
   // Invoked when there is conflict in the ICE role between local and remote
   // agents.
   void NotifyRoleConflict(IceTransportInternal* transport) {
@@ -396,6 +404,7 @@ class RTC_EXPORT IceTransportInternal : public PacketTransportInternal {
       DtlsStunPiggybackCallbacks&& callbacks) {}
 
  protected:
+  void SendRoleChanged(IceRole role) { role_changed_callbacks_.Send(role); }
   void SendGatheringStateEvent() { gathering_state_callback_list_.Send(this); }
 
   CallbackList<IceTransportInternal*,
@@ -421,6 +430,7 @@ class RTC_EXPORT IceTransportInternal : public PacketTransportInternal {
       candidate_gathered_callbacks_;
   CallbackList<IceTransportInternal*> role_conflict_callbacks_;
   CallbackList<IceTransportInternal*> ice_transport_state_changed_callbacks_;
+  CallbackList<IceRole> role_changed_callbacks_;
 };
 
 }  //  namespace webrtc

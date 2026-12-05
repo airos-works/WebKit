@@ -36,6 +36,7 @@
 #include "FrameLoader.h"
 
 #include "AXObjectCache.h"
+#include "AdvancedPrivacyProtections.h"
 #include "BackForwardCache.h"
 #include "BackForwardController.h"
 #include "BeforeUnloadEvent.h"
@@ -163,6 +164,8 @@
 #include <wtf/Borrow.h>
 #include <wtf/CheckedPtr.h>
 #include <wtf/CompletionHandler.h>
+#include <wtf/Language.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/Ref.h>
 #include <wtf/SetForScope.h>
 #include <wtf/StdLibExtras.h>
@@ -3753,6 +3756,24 @@ URL FrameLoader::partitionedFirstPartyForCookiesForSubframeNavigation(const Docu
     return document.firstPartyForCookies();
 }
 
+#if USE(SUMMIT)
+const String& FrameLoader::fingerprintingProtectionAcceptLanguage()
+{
+    // The first of the user's languages and its base language, as
+    // navigator.languages has it: "en-AU,en;q=0.9", not the whole list.
+    static NeverDestroyed<String> value = [] {
+        auto language = defaultLanguage();
+        if (language.isEmpty())
+            return "en"_str;
+        auto dash = language.find('-');
+        if (dash == notFound || !dash)
+            return language;
+        return makeString(language, ","_s, language.left(dash), ";q=0.9"_s);
+    }();
+    return value.get();
+}
+#endif
+
 void FrameLoader::updateRequestAndAddExtraFields(Frame& targetFrame, ResourceRequest& request, IsMainResource mainResource, FrameLoadType loadType, ShouldUpdateAppInitiatedValue shouldUpdate, IsServiceWorkerNavigationLoad isServiceWorkerNavigationLoad, WillOpenInNewWindow willOpenInNewWindow, Document* initiator)
 {
     ASSERT(isServiceWorkerNavigationLoad == IsServiceWorkerNavigationLoad::No || mainResource != IsMainResource::Yes);
@@ -3832,6 +3853,15 @@ void FrameLoader::updateRequestAndAddExtraFields(Frame& targetFrame, ResourceReq
     addHTTPOriginIfNeeded(request, String());
 
     applyUserAgentIfNeeded(request);
+
+#if USE(SUMMIT)
+    // Fingerprinting protection (Summit #323): subresources ask for the
+    // first of the user's languages only. A navigation's own request gets
+    // it in DocumentLoader::loadMainResource, once its protection is known.
+    if (!isMainResource && page && page->advancedPrivacyProtections().contains(AdvancedPrivacyProtections::FingerprintingProtections)
+        && !request.hasHTTPHeaderField(HTTPHeaderName::AcceptLanguage))
+        request.setHTTPHeaderField(HTTPHeaderName::AcceptLanguage, fingerprintingProtectionAcceptLanguage());
+#endif
 
     if (isMainResource)
         request.setHTTPHeaderField(HTTPHeaderName::Accept, CachedResourceRequest::acceptHeaderValueFromType(CachedResource::Type::MainResource, request.url().protocolIsSecure()));
@@ -4569,8 +4599,17 @@ void FrameLoader::continueLoadAfterNavigationPolicy(const ResourceRequest& reque
 #endif
 
     if (auto pendingDispatchNavigateEvent = m_policyDocumentLoader ? m_policyDocumentLoader->triggeringAction().takePendingDispatchNavigateEvent() : NavigationAction::DispatchNavigateEventFunction { }) {
-        if (pendingDispatchNavigateEvent().isNotCompleted())
+        if (pendingDispatchNavigateEvent().isNotCompleted()) {
+            // The navigate event cancelled or intercepted this load. Drop its policy loader (unless the
+            // event started a newer navigation) and let the frame's and its parents' loads complete:
+            // a subframe navigation cancelled from the parent's load event otherwise left the page
+            // loading for good (and WebDriver waiting for it).
+            if (m_policyDocumentLoader == policyDocumentLoader)
+                setPolicyDocumentLoader(nullptr);
+            checkCompleted();
+            checkLoadComplete();
             return;
+        }
     }
 
     FrameLoadType type = policyChecker().loadType();

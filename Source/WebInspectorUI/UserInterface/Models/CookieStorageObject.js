@@ -134,6 +134,16 @@ WI.CookieStorageObject = class CookieStorageObject
             return WI.backendTarget.StorageAgent.deleteCookies.invoke({filter, partition: {type: "context"}});
         }
 
+        // The legacy delete command has no partition key. Expire the exact
+        // structured cookie instead, preserving same-name cookies in other jars.
+        if (cookie.partitionKey) {
+            let payload = cookie.toProtocol();
+            if (!payload)
+                return Promise.reject(new Error("Invalid partitioned cookie"));
+            payload.session = false;
+            payload.expires = 0;
+            return WI.assumingMainTarget().PageAgent.setCookie.invoke({cookie: payload});
+        }
         return WI.assumingMainTarget().PageAgent.deleteCookie(cookie.name, cookie.url);
     }
 

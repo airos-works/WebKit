@@ -47,6 +47,10 @@ bool WebExtensionAPIStorage::isPropertyAllowed(const ASCIILiteral& propertyName,
     if (isForTrustedContext())
         return true;
 
+    // Chrome exposes the (policy-provided, read-only) managed area to content scripts as well.
+    if (propertyName == "managed"_s)
+        return true;
+
     return extensionContext().isStorageAllowedInUntrustedContexts(toWebExtensionDataType(propertyName));
 }
 
@@ -78,6 +82,17 @@ WebExtensionAPIStorageArea& WebExtensionAPIStorage::sync() LIFETIME_BOUND
         lazyInitialize(m_sync, WebExtensionAPIStorageArea::create(*this, WebExtensionDataType::Sync));
 
     return *m_sync;
+}
+
+WebExtensionAPIStorageArea& WebExtensionAPIStorage::managed() LIFETIME_BOUND
+{
+    // Documentation: https://developer.chrome.com/docs/extensions/reference/api/storage#property-managed
+    // Grammarly calls storage.managed.get() unguarded during first start; the missing
+    // area made that handler throw before it enabled itself in open tabs.
+    if (!m_managed)
+        lazyInitialize(m_managed, WebExtensionAPIStorageArea::create(*this, WebExtensionDataType::Local, WebExtensionAPIStorageArea::Managed::Yes));
+
+    return *m_managed;
 }
 
 WebExtensionAPIStorageArea& WebExtensionAPIStorage::storageAreaForType(WebExtensionDataType storageType) LIFETIME_BOUND

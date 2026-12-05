@@ -35,6 +35,9 @@
 #include "RenderText.h"
 #include "RenderView.h"
 #include "Settings.h"
+#if USE(SUMMIT)
+#include <cstdlib>
+#endif
 #include <pal/Logging.h>
 #include <wtf/text/TextStream.h>
 
@@ -92,6 +95,26 @@ enum class GridAvoidanceReason : uint8_t {
     NotAGrid,
     GridFormattingContextIntegrationDisabled,
 };
+
+#if USE(SUMMIT)
+static bool summitExtendedGridIntegrationEnabled()
+{
+    static bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_EXTENDED_GRID_INTEGRATION");
+        return !value || value[0] != '0' || value[1] != '\0';
+    }();
+    return enabled;
+}
+
+static bool summitPageUpdateTraceEnabled()
+{
+    static bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_PAGE_UPDATE_TRACE");
+        return value && value[0] == '1' && !value[1];
+    }();
+    return enabled;
+}
+#endif
 
 #if ASSERT_ENABLED
 static bool avoidanceReasonIsColumnPlacementRelated(GridAvoidanceReason gridAvoidanceReason)
@@ -198,6 +221,10 @@ static bool gridItemHasValidWidth(const Style::PreferredSize& width)
 {
     if (width.isStretchFunction())
         return false;
+#if USE(SUMMIT)
+    if (summitExtendedGridIntegrationEnabled() && width.isPercent())
+        return true;
+#endif
     return WTF::switchOn(width,
         [&](const CSS::Keyword::Auto&) {
             return true;
@@ -277,6 +304,12 @@ static bool isSupportedContentAlignment(const StyleContentAlignmentData& usedCon
     case ContentDistribution::Stretch:
         break;
     case ContentDistribution::SpaceBetween:
+#if USE(SUMMIT)
+        // GFC distributes space-between (GridFormattingContext's computeUsedTrackPositions).
+        if (summitExtendedGridIntegrationEnabled())
+            break;
+#endif
+        return false;
     case ContentDistribution::SpaceAround:
     case ContentDistribution::SpaceEvenly:
         return false;
@@ -411,8 +444,15 @@ static EnumSet<GridAvoidanceReason> gridLayoutAvoidanceReason(const RenderGrid& 
             ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasUnsupportedInlineAxisAlignment, reasons, reasonCollectionMode);
 
         auto& gridItemWidth = gridItemStyle->width();
-        if (!gridItemHasValidWidth(gridItemWidth))
+        if (!gridItemHasValidWidth(gridItemWidth)) {
+#if USE(SUMMIT)
+            if (summitPageUpdateTraceEnabled())
+                WTFLogAlways("Summit legacy grid item width: grid=%p item=%p percent=%u calculated=%u minContent=%u maxContent=%u fitContent=%u stretch=%u\n",
+                    &renderGrid, gridItem.ptr(), gridItemWidth.isPercent(), gridItemWidth.isCalculated(), gridItemWidth.isMinContent(),
+                    gridItemWidth.isMaxContent(), gridItemWidth.isFitContent(), gridItemWidth.isStretch());
+#endif
             ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasUnsupportedWidthValue, reasons, reasonCollectionMode);
+        }
 
         auto usedAlignSelf = gridItemStyle->alignSelf().resolve(renderGridStyle.ptr());
 
@@ -525,8 +565,23 @@ static EnumSet<GridAvoidanceReason> gridLayoutAvoidanceReason(const RenderGrid& 
         if (gridItemStyle->aspectRatio().hasRatio())
             ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasAspectRatio, reasons, reasonCollectionMode);
 
-        if (!gridItemStyle->isOverflowVisible())
+        auto hasSupportedExperimentalOverflow = [&] {
+#if USE(SUMMIT)
+            return summitExtendedGridIntegrationEnabled()
+                && gridItemStyle->overflowX() == Overflow::Hidden
+                && gridItemStyle->overflowY() == Overflow::Auto;
+#else
+            return false;
+#endif
+        };
+        if (!gridItemStyle->isOverflowVisible() && !hasSupportedExperimentalOverflow()) {
+#if USE(SUMMIT)
+            if (summitPageUpdateTraceEnabled())
+                WTFLogAlways("Summit legacy grid item overflow: grid=%p item=%p x=%u y=%u\n", &renderGrid, gridItem.ptr(),
+                    static_cast<unsigned>(gridItemStyle->overflowX()), static_cast<unsigned>(gridItemStyle->overflowY()));
+#endif
             ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasNonVisibleOverflow, reasons, reasonCollectionMode);
+        }
 
         if (gridItemStyle->usedContain().contains(Style::ContainValue::Size))
             ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasContainsSize, reasons, reasonCollectionMode);
@@ -763,6 +818,45 @@ bool canUseForGridLayout(const RenderGrid& renderGrid)
     });
 #endif
     auto reasons = gridLayoutAvoidanceReason(renderGrid, ReasonCollectionMode::FirstOnly);
+#if USE(SUMMIT)
+    if (summitPageUpdateTraceEnabled() && !reasons.isEmpty())
+        WTFLogAlways("Summit legacy grid: grid=%p firstReason=%u\n", &renderGrid, static_cast<unsigned>(*reasons.begin()));
+    if (summitPageUpdateTraceEnabled() && reasons.contains(GridAvoidanceReason::GridHasUnsupportedJustifyContent)) {
+        auto justifyContent = renderGrid.style().justifyContent().resolve();
+        WTFLogAlways("Summit legacy grid justify-content: grid=%p position=%u distribution=%u overflow=%u\n", &renderGrid,
+            static_cast<unsigned>(justifyContent.position()), static_cast<unsigned>(justifyContent.distribution()), static_cast<unsigned>(justifyContent.overflow()));
+    }
+    if (summitPageUpdateTraceEnabled() && reasons.contains(GridAvoidanceReason::GridHasUnsupportedAlignContent)) {
+        auto alignContent = renderGrid.style().alignContent().resolve();
+        WTFLogAlways("Summit legacy grid align-content: grid=%p position=%u distribution=%u overflow=%u\n", &renderGrid,
+            static_cast<unsigned>(alignContent.position()), static_cast<unsigned>(alignContent.distribution()), static_cast<unsigned>(alignContent.overflow()));
+    }
+    if (summitPageUpdateTraceEnabled() && reasons.contains(GridAvoidanceReason::GridHasUnsupportedGridTemplateColumns)) {
+        auto& columns = renderGrid.style().gridTemplateColumns().list;
+        if (columns.isEmpty())
+            WTFLogAlways("Summit legacy grid columns: grid=%p detail=empty\n", &renderGrid);
+        else {
+            for (auto& entry : columns) {
+                const char* detail = WTF::switchOn(entry,
+                    [](const Style::GridTrackSize& trackSize) -> const char* {
+                        if (trackSize.isMinMax())
+                            return "minmax";
+                        if (trackSize.isFitContent())
+                            return "fitContent";
+                        return nullptr;
+                    },
+                    [](const Style::GridLineNames& names) -> const char* { return names.isEmpty() ? nullptr : "lineNames"; },
+                    [](const Style::GridTrackEntryRepeat&) -> const char* { return "repeat"; },
+                    [](const Style::GridTrackEntryAutoRepeat&) -> const char* { return "autoRepeat"; },
+                    [](const Style::GridTrackEntrySubgrid&) -> const char* { return "subgrid"; });
+                if (detail) {
+                    WTFLogAlways("Summit legacy grid columns: grid=%p detail=%s\n", &renderGrid, detail);
+                    break;
+                }
+            }
+        }
+    }
+#endif
     return reasons.isEmpty();
 }
 

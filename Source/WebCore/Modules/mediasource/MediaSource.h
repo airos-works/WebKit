@@ -99,6 +99,7 @@ public:
     virtual void monitorSourceBuffers();
     bool isClosed() const;
     bool isEnded() const;
+    bool isPlaybackEnded() const;
     void sourceBufferDidChangeActiveState(SourceBuffer&, bool);
     MediaTime duration() const;
     PlatformTimeRanges buffered() const;
@@ -213,6 +214,7 @@ private:
     RegistrableType registrableType() const final { return RegistrableType::MediaSource; }
 
     void setReadyState(ReadyState);
+    void completeEndOfStream(std::optional<EndOfStreamError>);
     void onReadyStateChange(ReadyState oldState, ReadyState newState);
 
     Vector<PlatformTimeRanges> activeRanges() const;
@@ -228,6 +230,8 @@ private:
     const Ref<SourceBufferList> m_activeSourceBuffers;
     bool m_openDeferred { false };
     bool m_sourceopenPending { false };
+    bool m_finalizingParsers { false };
+    uint64_t m_endOfStreamGeneration { 0 };
     bool m_isAttached { false };
     std::optional<ReadyState> m_readyStateBeforeDetached;
 #if ENABLE(MEDIA_SOURCE_IN_WORKERS)

@@ -31,6 +31,9 @@
 #include "NetworkSessionCurl.h"
 #include "NetworkStorageSession.h"
 #include <WebCore/CurlContext.h>
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+#include <WebCore/CurlCloakedTrackersHaiku.h>
+#endif
 #include <WebCore/NotImplemented.h>
 #include <wtf/CallbackAggregator.h>
 
@@ -68,5 +71,32 @@ void NetworkProcess::setNetworkProxySettings(PAL::SessionID sessionID, WebCore::
     else
         ASSERT_NOT_REACHED();
 }
+
+#if PLATFORM(HAIKU) && USE(SUMMIT)
+void NetworkProcess::setCloakedTrackerHostsHaiku(Vector<String>&& hosts)
+{
+    WebCore::CloakedTrackersHaiku::setHosts(WTF::move(hosts));
+}
+
+void NetworkProcess::setNetworkSettingsHaiku(PAL::SessionID sessionID, String&& json)
+{
+    if (json.isEmpty())
+        m_networkSettingsHaiku.remove(sessionID);
+    else
+        m_networkSettingsHaiku.set(sessionID, WebCore::CurlNetworkSettingsHaiku::create(sessionID.toUInt64(), sessionID == PAL::SessionID::defaultSessionID(), json));
+    // DNS prefetch and push subscriptions follow the profile's session (the
+    // application marks it: Summit's profile is not WebKit's default session).
+    if (auto settings = networkSettingsHaiku(sessionID); settings && settings->isProcessDefaultHaiku())
+        WebCore::CurlNetworkSettingsHaiku::setProcessDefaultHaiku(WTF::move(settings));
+    // Connections, TLS tickets and lookups made under the old settings (a
+    // proxy, the system resolver) are not reused under the new ones.
+    WebCore::CurlPartitionShareHaiku::forgetSession(sessionID.toUInt64());
+    WebCore::CurlContext::singleton().forgetHttp3OriginsHaiku(sessionID.toUInt64());
+    bool partitions = false;
+    for (auto& settings : m_networkSettingsHaiku.values())
+        partitions |= settings && settings->partitionsNetworkState();
+    WebCore::CurlNetworkSettingsHaiku::setAnyPartitioningHaiku(partitions);
+}
+#endif
 
 } // namespace WebKit

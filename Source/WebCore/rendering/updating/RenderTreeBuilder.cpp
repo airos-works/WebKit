@@ -86,6 +86,11 @@
 #include "StyleComputedStyle+GettersInlines.h"
 #include <wtf/SetForScope.h>
 
+#if USE(SUMMIT)
+#include "FontCascadeInlines.h"
+#include <cstdlib>
+#endif
+
 namespace WebCore {
 
 RenderTreeBuilder* RenderTreeBuilder::s_current;
@@ -1147,15 +1152,76 @@ void RenderTreeBuilder::attachToRenderGrid(RenderGrid& parent, RenderPtr<RenderO
     blockBuilder().attach(parent, WTF::move(child), beforeChild);
 }
 
+#if USE(SUMMIT)
+// Text whose web font is still loading is drawn in a fallback font when the face has no block period
+// (font-display: swap), once a short one has passed (fallback, optional) or once any face's block
+// period has timed out. WebKit counted none of it towards "visually non-empty", so a page set in such
+// faces stayed hidden (its layer tree frozen, nothing painted, no paint timing) until its fonts arrived,
+// other content counted or the load completed: on The Guardian, whose 29 faces all swap, 7,000-17,700
+// characters on screen in Georgia did not count, and the page waited for a few hundred characters in
+// other fonts. Chrome and Firefox paint such text at once. It now counts when the face it waits for is
+// drawn visibly in the meantime; text in a face still in its block period is invisible and is left out
+// as before. SUMMIT_FALLBACK_TEXT_SHOWN=0 turns this off.
+static bool summitCountsVisibleFallbackText()
+{
+    static bool enabled = [] {
+        const char* value = std::getenv("SUMMIT_FALLBACK_TEXT_SHOWN");
+        return !value || strcmp(value, "0");
+    }();
+    return enabled;
+}
+
+// For SUMMIT_FIRST_SHOWN_TRACE: characters of the root frame's text that waited for a web font, counted
+// because their fallback is visible, or left out because it is not (block period). Reset for a new view.
+static const LocalFrameView* s_summitFallbackTextView;
+static unsigned s_summitFallbackTextCounted;
+static unsigned s_summitFallbackTextHidden;
+
+void summitFallbackTextCounts(const LocalFrameView&, unsigned& counted, unsigned& hidden);
+void summitFallbackTextCounts(const LocalFrameView& view, unsigned& counted, unsigned& hidden)
+{
+    bool same = s_summitFallbackTextView == &view;
+    counted = same ? s_summitFallbackTextCounted : 0;
+    hidden = same ? s_summitFallbackTextHidden : 0;
+}
+
+static void summitNoteFallbackText(const LocalFrameView& view, const String& text, bool counted)
+{
+    if (!view.frame().isRootFrame())
+        return;
+    if (s_summitFallbackTextView != &view) {
+        s_summitFallbackTextView = &view;
+        s_summitFallbackTextCounted = 0;
+        s_summitFallbackTextHidden = 0;
+    }
+    unsigned length = text.length();
+    (counted ? s_summitFallbackTextCounted : s_summitFallbackTextHidden) += length;
+}
+#endif
+
 void RenderTreeBuilder::reportVisuallyNonEmptyContent(const RenderElement& parent, const RenderObject& child)
 {
     if (m_view->frameView().hasEnoughContentForVisualMilestones())
         return;
 
-    if (is<RenderText>(child)) {
+    if (auto* textRenderer = dynamicDowncast<RenderText>(child)) {
+#if USE(SUMMIT)
+        if (parent.usedStyle().visibility() != UsedVisibility::Visible)
+            return;
+        auto& style = parent.style();
+        if (style.fontCascade().isLoadingCustomFonts()) {
+            // FIXME: Text hidden in a face's block period is not counted when the font arrives.
+            bool shown = summitCountsVisibleFallbackText() && style.fontCascade().primaryFont().visibility() == Font::Visibility::Visible;
+            summitNoteFallbackText(m_view->frameView(), textRenderer->text(), shown);
+            if (!shown)
+                return;
+        }
+        m_view->frameView().incrementVisuallyNonEmptyCharacterCount(textRenderer->text());
+#else
         // FIXME: Find out how to increment the visually non empty character count when the font becomes available.
         if (parent.usedStyle().visibility() == UsedVisibility::Visible && !parent.style().fontCascade().isLoadingCustomFonts())
-            m_view->frameView().incrementVisuallyNonEmptyCharacterCount(downcast<RenderText>(child).text());
+            m_view->frameView().incrementVisuallyNonEmptyCharacterCount(textRenderer->text());
+#endif
         return;
     }
     if (isAnyOf<RenderHTMLCanvas, RenderEmbeddedObject>(child)) {

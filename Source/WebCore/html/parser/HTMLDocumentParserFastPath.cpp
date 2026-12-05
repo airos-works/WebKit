@@ -46,6 +46,8 @@
 #include "HTMLLIElement.h"
 #include "HTMLLabelElement.h"
 #include "HTMLNameCache.h"
+#include "HTMLOptionElement.h"
+#include "TypedElementDescendantIteratorInlines.h"
 #include "HTMLNames.h"
 #include "HTMLOListElement.h"
 #include "HTMLParagraphElement.h"
@@ -96,7 +98,10 @@ private:
 
 namespace WebCore {
 
-static constexpr unsigned s_maxCachedStringSize = 40000;
+// Summit (#284): TodoMVC-jQuery's 100-item list is about 45,000 code units with its template's
+// indentation, just over the old 40,000 limit, so it was never cached. The cache keeps a reference
+// to the page's own string (no copy), so the cost is one string per document.
+static constexpr unsigned s_maxCachedStringSize = 262144;
 
 NODELETE unsigned maxCachedSetInnerHTMLStringSize()
 {
@@ -112,6 +117,78 @@ enum class FragmentReuseResult : uint8_t {
     CannotReuse,
     ParseFailure
 };
+
+// Summit (#284): where each top-level child of a fast-parsed string ends, so that a later
+// string sharing a leading part can clone the children inside that part instead of reparsing
+// them. Records are keyed by the source buffer; a cached string is always fast-parsed right
+// before it is cached, so the record for its buffer is current while the cache holds it.
+struct TopLevelChildEnd {
+    unsigned offset;
+    bool isElement;
+};
+
+struct RecordedFastParse {
+    const void* data { nullptr };
+    size_t length { 0 };
+    Vector<TopLevelChildEnd> childEnds;
+};
+
+static std::array<RecordedFastParse, 4>& recordedFastParses()
+{
+    static MainThreadNeverDestroyed<std::array<RecordedFastParse, 4>> records;
+    return records.get();
+}
+
+static const RecordedFastParse* NODELETE findRecordedFastParse(const void* data, size_t length)
+{
+    for (auto& record : recordedFastParses()) {
+        if (record.data == data && record.length == length)
+            return &record;
+    }
+    return nullptr;
+}
+
+static void forgetRecordedFastParse(const void* data)
+{
+    for (auto& record : recordedFastParses()) {
+        if (record.data == data) {
+            record.data = nullptr;
+            record.childEnds.clear();
+        }
+    }
+}
+
+static void storeRecordedFastParse(const void* data, size_t length, Vector<TopLevelChildEnd>&& childEnds)
+{
+    auto& records = recordedFastParses();
+    forgetRecordedFastParse(data);
+    // Most recent first.
+    for (size_t i = records.size() - 1; i > 0; --i)
+        records[i] = WTF::move(records[i - 1]);
+    records[0] = RecordedFastParse { data, length, WTF::move(childEnds) };
+}
+
+// Cloning copies control state that markup does not express; such children are reparsed.
+static bool NODELETE subtreeHasOnlyMarkupState(Node& node)
+{
+    auto hasOnlyMarkupState = [](Element& element) {
+        if (auto* input = dynamicDowncast<HTMLInputElement>(element))
+            return !input->hasDirtyValue() && !input->dirtyCheckedness() && !input->isFileUpload();
+        return !is<HTMLSelectElement>(element) && !is<HTMLOptionElement>(element);
+    };
+    RefPtr element = dynamicDowncast<Element>(node);
+    if (!element)
+        return true;
+    if (!hasOnlyMarkupState(*element))
+        return false;
+    for (Ref descendant : descendantsOfType<Element>(*element)) {
+        if (!hasOnlyMarkupState(descendant))
+            return false;
+    }
+    return true;
+}
+
+static constexpr unsigned s_minimumReusedLeadingLength = 512;
 
 ALWAYS_INLINE static bool isCachedSubtreeValid(Node& cachedContainer)
 {
@@ -144,7 +221,30 @@ NODELETE static bool isCachedPrefixMatch(const CachedSetInnerHTML& cache, std::s
 }
 
 template<typename CharacterType>
-static FragmentReuseResult tryAvoidParsingByCloningExistingSubtree(std::span<const CharacterType> source, ContainerNode& destinationParent, Element& contextElement)
+static FragmentReuseResult cloneCachedPrefixAndParseSuffix(std::span<const CharacterType> unparsedSuffix, ContainerNode& destinationParent, Element& contextElement, Node* cachedContainer, Vector<TopLevelChildEnd>* childEnds, unsigned suffixOffset, std::optional<unsigned> childLimit = std::nullopt);
+template<typename CharacterType>
+static FragmentReuseResult tryCloningCachedLeadingChildren(std::span<const CharacterType> source, ContainerNode& destinationParent, Element& contextElement, const CachedSetInnerHTML&, ContainerNode& cachedContainer, Vector<TopLevelChildEnd>& childEnds, bool& haveChildEnds);
+
+template<typename CharacterType>
+static std::span<const CharacterType> cachedSourceSpan(const String& source)
+{
+    StringView view(source);
+    if constexpr (std::is_same_v<CharacterType, Latin1Character>)
+        return view.is8Bit() ? view.span8() : std::span<const CharacterType> { };
+    else
+        return view.is8Bit() ? std::span<const CharacterType> { } : view.span16();
+}
+
+static unsigned NODELETE childCount(const ContainerNode& container)
+{
+    unsigned count = 0;
+    for (auto* child = container.firstChild(); child; child = child->nextSibling())
+        ++count;
+    return count;
+}
+
+template<typename CharacterType>
+static FragmentReuseResult tryAvoidParsingByCloningExistingSubtree(std::span<const CharacterType> source, ContainerNode& destinationParent, Element& contextElement, Vector<TopLevelChildEnd>& childEnds, bool& haveChildEnds)
 {
     Ref destinationParentDocument = destinationParent.document();
     auto& cache = destinationParentDocument->cachedSetInnerHTML();
@@ -157,7 +257,7 @@ static FragmentReuseResult tryAvoidParsingByCloningExistingSubtree(std::span<con
     }
 
     if (!isCachedPrefixMatch<CharacterType>(cache, source, contextElement.elementName()))
-        return FragmentReuseResult::CannotReuse;
+        return tryCloningCachedLeadingChildren(source, destinationParent, contextElement, cache, *cachedContainer, childEnds, haveChildEnds);
 
     // Only allow prefix reuse if cached string ends with '>' or whitespace to avoid splitting text/entities.
     // Example: "<br>&apos", then "<br>&apos;" would incorrectly split the entity into "&apos" and ";".
@@ -167,17 +267,25 @@ static FragmentReuseResult tryAvoidParsingByCloningExistingSubtree(std::span<con
             return FragmentReuseResult::CannotReuse;
     }
 
+    // The cloned children are all of the cached container's; their ends come from the cached string's record.
+    auto cachedSpan = cachedSourceSpan<CharacterType>(cache.source);
+    if (auto* record = findRecordedFastParse(cachedSpan.data(), cachedSpan.size()); record && record->childEnds.size() == childCount(*cachedContainer)) {
+        childEnds.appendVector(record->childEnds);
+        haveChildEnds = true;
+    }
+
     auto unparsedSuffix = source.subspan(cache.source.length());
-    return cloneCachedPrefixAndParseSuffix(unparsedSuffix, destinationParent, contextElement, cachedContainer.get());
+    return cloneCachedPrefixAndParseSuffix(unparsedSuffix, destinationParent, contextElement, cachedContainer.get(), haveChildEnds ? &childEnds : nullptr, cache.source.length());
 }
 
 template<typename CharacterType>
-static FragmentReuseResult cloneCachedPrefixAndParseSuffix(std::span<const CharacterType> unparsedSuffix, ContainerNode& destinationParent, Element& contextElement, Node* cachedContainer)
+static FragmentReuseResult cloneCachedPrefixAndParseSuffix(std::span<const CharacterType> unparsedSuffix, ContainerNode& destinationParent, Element& contextElement, Node* cachedContainer, Vector<TopLevelChildEnd>* childEnds, unsigned suffixOffset, std::optional<unsigned> childLimit)
 {
 
     ASSERT(cachedContainer->hasChildNodes());
 
-    for (RefPtr nodeToClone = cachedContainer->firstChild(); nodeToClone; nodeToClone = nodeToClone->nextSibling()) {
+    unsigned cloned = 0;
+    for (RefPtr nodeToClone = cachedContainer->firstChild(); nodeToClone && (!childLimit || cloned < *childLimit); nodeToClone = nodeToClone->nextSibling(), ++cloned) {
         Ref<Node> clonedChild = nodeToClone->cloneNodeInternal(protect(destinationParent.document()), Node::CloningOperation::SelfWithShadowTree, nullptr);
         if (RefPtr nodeToCloneAsContainer = dynamicDowncast<ContainerNode>(*nodeToClone))
             nodeToCloneAsContainer->cloneSubtreeForFastParser(protect(destinationParent.document()), nullptr, downcast<ContainerNode>(clonedChild.get()), 0);
@@ -188,9 +296,53 @@ static FragmentReuseResult cloneCachedPrefixAndParseSuffix(std::span<const Chara
         return FragmentReuseResult::Success;
 
     HTMLFastPathParser<CharacterType> parser { unparsedSuffix, destinationParent.document(), destinationParent };
+    if (childEnds)
+        parser.recordTopLevelChildEnds(*childEnds, suffixOffset);
     if (!parser.parse(contextElement))
         return FragmentReuseResult::ParseFailure;
     return FragmentReuseResult::Success;
+}
+
+// Summit (#284): the new string differs from the cached one partway (one list item changed). Clone
+// the cached container's children that lie entirely in the common leading part, ending at an
+// element boundary, and parse only the rest. Text and entities never straddle the reused part,
+// and the suffix starts at top level, so the result equals a parse of the whole string.
+template<typename CharacterType>
+static FragmentReuseResult tryCloningCachedLeadingChildren(std::span<const CharacterType> source, ContainerNode& destinationParent, Element& contextElement, const CachedSetInnerHTML& cache, ContainerNode& cachedContainer, Vector<TopLevelChildEnd>& childEnds, bool& haveChildEnds)
+{
+    if (cache.contextElementName != contextElement.elementName())
+        return FragmentReuseResult::CannotReuse;
+    auto cachedSpan = cachedSourceSpan<CharacterType>(cache.source);
+    if (cachedSpan.size() < s_minimumReusedLeadingLength || source.size() < s_minimumReusedLeadingLength)
+        return FragmentReuseResult::CannotReuse;
+    auto* record = findRecordedFastParse(cachedSpan.data(), cachedSpan.size());
+    if (!record || record->childEnds.size() != childCount(cachedContainer))
+        return FragmentReuseResult::CannotReuse;
+
+    auto limit = std::min(cachedSpan.size(), source.size());
+    auto mismatch = std::mismatch(cachedSpan.begin(), cachedSpan.begin() + limit, source.begin());
+    size_t commonLength = mismatch.first - cachedSpan.begin();
+    if (commonLength < s_minimumReusedLeadingLength)
+        return FragmentReuseResult::CannotReuse;
+
+    unsigned reusedChildren = 0;
+    unsigned reusedLength = 0;
+    unsigned index = 0;
+    for (RefPtr child = cachedContainer.firstChild(); child; child = child->nextSibling(), ++index) {
+        auto& end = record->childEnds[index];
+        if (end.offset > commonLength || !subtreeHasOnlyMarkupState(*child))
+            break;
+        if (end.isElement) {
+            reusedChildren = index + 1;
+            reusedLength = end.offset;
+        }
+    }
+    if (reusedLength < s_minimumReusedLeadingLength)
+        return FragmentReuseResult::CannotReuse;
+
+    childEnds.append(record->childEnds.span().first(reusedChildren));
+    haveChildEnds = true;
+    return cloneCachedPrefixAndParseSuffix(source.subspan(reusedLength), destinationParent, contextElement, &cachedContainer, &childEnds, reusedLength, reusedChildren);
 }
 
 // Captures the potential outcomes for fast path html parser.
@@ -353,7 +505,24 @@ public:
 
     NODELETE HTMLFastPathResult parseResult() const { return m_parseResult; }
 
+    void recordTopLevelChildEnds(Vector<TopLevelChildEnd>& childEnds, unsigned offsetBase)
+    {
+        m_childEnds = &childEnds;
+        m_childEndOffsetBase = offsetBase;
+        m_sourceStart = m_parsingBuffer.position();
+    }
+
 private:
+    Vector<TopLevelChildEnd>* m_childEnds { nullptr };
+    unsigned m_childEndOffsetBase { 0 };
+    const CharacterType* m_sourceStart { nullptr };
+
+    void recordChildEnd(ContainerNode& parent, bool isElement)
+    {
+        if (m_childEnds && &parent == m_destinationParent.ptr()) [[unlikely]]
+            m_childEnds->append({ m_childEndOffsetBase + static_cast<unsigned>(m_parsingBuffer.position() - m_sourceStart), isElement });
+    }
+
     const Ref<Document> m_document;
     const Ref<ContainerNode> m_destinationParent;
 
@@ -914,10 +1083,13 @@ private:
             if (parsingFailed())
                 return;
 
-            if (!result.text.empty())
+            if (!result.text.empty()) {
                 parent.parserAppendChildIntoIsolatedTree(Text::create(m_document, result.tryUseWhitespaceCache()));
-            else if (!result.escapedText.isEmpty())
+                recordChildEnd(parent, false);
+            } else if (!result.escapedText.isEmpty()) {
                 parent.parserAppendChildIntoIsolatedTree(Text::create(m_document, WTF::move(result.escapedText)));
+                recordChildEnd(parent, false);
+            }
 
             if (m_parsingBuffer.atEnd())
                 return;
@@ -934,8 +1106,34 @@ private:
             if (parsingFailed())
                 return;
             ASSERT(child);
+            recordChildEnd(parent, true);
         }
     }
+
+#if USE(SUMMIT)
+    // Whether a start tag repeats an attribute (the first one wins). Nearly
+    // every tag has zero to three, so compare with the names kept so far, as
+    // pointers (local names are atoms, lowercased by the scanner); a sorted
+    // side vector, kept for every name, only pays from a few dozen. Past the
+    // cutoff, fill it once from the kept names and go on with it (#299).
+    static constexpr size_t attributeCountForSortedNames = 8;
+    bool isDuplicateAttribute(AtomStringImpl* name)
+    {
+        if (m_attributeBuffer.size() < attributeCountForSortedNames) {
+            for (auto& attribute : m_attributeBuffer) {
+                if (attribute.localName().impl() == name)
+                    return true;
+            }
+            return false;
+        }
+        if (m_attributeNames.isEmpty()) {
+            for (auto& attribute : m_attributeBuffer)
+                m_attributeNames.append(attribute.localName().impl());
+            std::ranges::sort(m_attributeNames);
+        }
+        return !insertInUniquedSortedVector(m_attributeNames, name);
+    }
+#endif
 
     void parseAttributes(HTMLElement& parent)
     {
@@ -970,7 +1168,11 @@ private:
                 skipWhile<isASCIIWhitespace>(m_parsingBuffer);
             } else
                 attributeValue = emptyAtom();
+#if USE(SUMMIT)
+            if (isDuplicateAttribute(attributeName.localName().impl())) [[unlikely]] {
+#else
             if (!insertInUniquedSortedVector(m_attributeNames, attributeName.localName().impl())) [[unlikely]] {
+#endif
                 hasDuplicateAttributes = true;
                 continue;
             }
@@ -1125,14 +1327,30 @@ static bool canUseFastPath(Element& contextElement, OptionSet<ParserContentPolic
 template<typename CharacterType>
 static bool tryFastParsingHTMLFragmentImpl(std::span<const CharacterType> source, Document& document, ContainerNode& destinationParent, Element& contextElement)
 {
-    auto reuseResult = tryAvoidParsingByCloningExistingSubtree(source, destinationParent, contextElement);
-    if (reuseResult == FragmentReuseResult::Success)
+    Vector<TopLevelChildEnd> childEnds;
+    bool haveChildEnds = false;
+    auto reuseResult = tryAvoidParsingByCloningExistingSubtree(source, destinationParent, contextElement, childEnds, haveChildEnds);
+    if (reuseResult == FragmentReuseResult::Success) {
+        if (haveChildEnds)
+            storeRecordedFastParse(source.data(), source.size(), WTF::move(childEnds));
+        else
+            forgetRecordedFastParse(source.data());
         return true;
-    if (reuseResult == FragmentReuseResult::ParseFailure)
+    }
+    if (reuseResult == FragmentReuseResult::ParseFailure) {
+        forgetRecordedFastParse(source.data());
         return false;
+    }
 
+    childEnds.clear();
     HTMLFastPathParser parser { source, document, destinationParent };
-    return parser.parse(contextElement);
+    parser.recordTopLevelChildEnds(childEnds, 0);
+    if (!parser.parse(contextElement)) {
+        forgetRecordedFastParse(source.data());
+        return false;
+    }
+    storeRecordedFastParse(source.data(), source.size(), WTF::move(childEnds));
+    return true;
 }
 
 bool tryFastParsingHTMLFragment(StringView source, Document& document, ContainerNode& destinationParent, Element& contextElement, OptionSet<ParserContentPolicy> policy)

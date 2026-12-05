@@ -29,6 +29,9 @@
 #if USE(THEME_ADWAITA)
 
 #include "AdwaitaScrollbarPainter.h"
+#if PLATFORM(HAIKU) && USE(SKIA)
+#include "ControlLookHaiku.h"
+#endif
 #include "Color.h"
 #include "FloatRoundedRect.h"
 #include "GraphicsContext.h"
@@ -62,7 +65,16 @@ bool ScrollbarThemeAdwaita::usesOverlayScrollbars() const
     if (!g_strcmp0(g_getenv("GTK_OVERLAY_SCROLLING"), "0"))
         return false;
 #endif
-#if PLATFORM(GTK) || PLATFORM(WPE)
+#if USE(SUMMIT)
+    // SUMMIT_OVERLAY_SCROLLBARS=0: classic scroll bars that take layout space
+    // and never fade, like GTK_OVERLAY_SCROLLING=0. Reftests whose reference is
+    // captured while the scroll bar still shows from a scroll need it (#195).
+    static const bool overlay = [] {
+        const char* value = getenv("SUMMIT_OVERLAY_SCROLLBARS");
+        return !value || strcmp(value, "0");
+    }();
+    return overlay;
+#elif PLATFORM(GTK) || PLATFORM(WPE)
     return SystemSettings::singleton().overlayScrolling().value_or(true);
 #else
     return true;
@@ -73,6 +85,10 @@ int ScrollbarThemeAdwaita::scrollbarThickness(ScrollbarStyle scrollbarStyle, Scr
 {
     if (scrollbarWidth == ScrollbarWidth::None || (scrollbarStyle == ScrollbarStyle::Overlay && overlayRelevancy == OverlayScrollbarSizeRelevancy::IgnoreOverlayScrollbarSize))
         return 0;
+#if PLATFORM(HAIKU) && USE(SKIA)
+    if (!usesOverlayScrollbars())
+        return classicScrollbarThicknessHaiku(scrollbarSize);
+#endif
     return scrollbarSize;
 }
 
@@ -106,11 +122,20 @@ IntRect ScrollbarThemeAdwaita::trackRect(Scrollbar& scrollbar, bool)
     return scrollbar.frameRect();
 }
 
-bool ScrollbarThemeAdwaita::paint(Scrollbar& scrollbar, GraphicsContext& graphicsContext, const IntRect& damageRect, OptionSet<ScrollbarPaintBehavior>)
+bool ScrollbarThemeAdwaita::paint(Scrollbar& scrollbar, GraphicsContext& graphicsContext, const IntRect& damageRect, OptionSet<ScrollbarPaintBehavior> paintBehavior)
 {
+#if !USE(SUMMIT)
+    UNUSED_PARAM(paintBehavior);
+#endif
 #if USE(COORDINATED_GRAPHICS_ASYNC_SCROLLBAR)
     if (auto scrollableArea = protect(scrollbar.scrollableArea())) {
-        if (scrollableArea->usesCompositedScrolling()) {
+        if (scrollableArea->usesCompositedScrolling()
+#if USE(SUMMIT)
+            // A snapshot (a view transition's picture of the scroller, #195)
+            // has no scrolling thread to draw them: paint them here.
+            && !paintBehavior.contains(ScrollbarPaintBehavior::Snapshot)
+#endif
+            ) {
             // Painting is done by ScrollerCoordinated in the scrolling thread.
             return true;
         }
@@ -143,7 +168,11 @@ bool ScrollbarThemeAdwaita::paint(Scrollbar& scrollbar, GraphicsContext& graphic
 
 void ScrollbarThemeAdwaita::paintScrollCorner(ScrollableArea& scrollableArea, GraphicsContext& graphicsContext, const IntRect& cornerRect)
 {
-    if (graphicsContext.paintingDisabled())
+    // No corner (scroll bars hidden, as with scrollbar-width: none): the
+    // border square below was still painted at the empty rectangle's origin,
+    // a grey dot on the frame's top-left content pixel (#195,
+    // css-scroll-snap/scroll-target-align-001).
+    if (graphicsContext.paintingDisabled() || cornerRect.isEmpty())
         return;
 
     Color scrollbarBackgroundColor;

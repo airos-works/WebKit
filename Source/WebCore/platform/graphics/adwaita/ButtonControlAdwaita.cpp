@@ -28,6 +28,10 @@
 #include "config.h"
 #include "ButtonControlAdwaita.h"
 
+#if PLATFORM(HAIKU) && USE(SKIA)
+#include "ControlLookHaiku.h"
+#endif
+
 #include "GraphicsContextStateSaver.h"
 
 #if USE(THEME_ADWAITA)
@@ -42,6 +46,11 @@ ButtonControlAdwaita::ButtonControlAdwaita(ControlPart& part, ControlFactoryAdwa
 
 void ButtonControlAdwaita::draw(GraphicsContext& graphicsContext, const FloatRoundedRect& borderRect, float deviceScaleFactor, const ControlStyle& style)
 {
+#if PLATFORM(HAIKU) && USE(SKIA)
+    // As Haiku applications draw them (#114).
+    if (paintControlLookHaiku(graphicsContext, ControlLookPartHaiku::Button, borderRect.rect(), deviceScaleFactor, style))
+        return;
+#endif
     drawButton(graphicsContext, borderRect, deviceScaleFactor, style);
 }
 

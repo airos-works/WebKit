@@ -322,12 +322,15 @@ auto ScrollTimeline::computeCurrentTimeData() const -> CurrentTimeData
     return { scrollOffset, maxScrollOffset };
 }
 
-void ScrollTimeline::cacheCurrentTime()
+bool ScrollTimeline::cacheCurrentTime(CachePolicy policy)
 {
-    auto previousMaxScrollOffset = m_cachedCurrentTimeData.maxScrollOffset;
-    m_cachedCurrentTimeData = computeCurrentTimeData();
-    if (previousMaxScrollOffset != m_cachedCurrentTimeData.maxScrollOffset)
+    auto data = computeCurrentTimeData();
+    bool rangeChanged = data.maxScrollOffset != m_cachedCurrentTimeData.maxScrollOffset;
+    if (policy == CachePolicy::Always || rangeChanged)
+        m_cachedCurrentTimeData = data;
+    if (rangeChanged)
         sourceMetricsDidChange();
+    return rangeChanged;
 }
 
 void ScrollTimeline::sourceMetricsDidChange()
@@ -349,7 +352,7 @@ AnimationTimeline::ShouldUpdateAnimationsAndSendEvents ScrollTimeline::documentW
     return AnimationTimeline::ShouldUpdateAnimationsAndSendEvents::No;
 }
 
-void ScrollTimeline::updateCurrentTimeIfStale()
+bool ScrollTimeline::updateCurrentTimeIfStale()
 {
     // https://drafts.csswg.org/scroll-animations-1/#event-loop
     // We must update timelines that became stale in the process of updating the page rendering.
@@ -357,25 +360,26 @@ void ScrollTimeline::updateCurrentTimeIfStale()
     // updated, requestAnimationFrame callbacks have been serviced, styles have been updated
     // and resize observers have been run.
     // See https://github.com/w3c/csswg-drafts/issues/12120 about clarifying this.
-    auto source = m_source.styleable();
-    if (!source || m_animations.isEmpty())
-        return;
-
-    auto previousMaxScrollOffset = m_cachedCurrentTimeData.maxScrollOffset;
-    cacheCurrentTime();
-    if (previousMaxScrollOffset == m_cachedCurrentTimeData.maxScrollOffset)
-        return;
+    if (!cacheCurrentTime(CachePolicy::IfRangeChanged))
+        return false;
 
     bool needsStyleUpdate = false;
+    bool hasPendingAnimation = false;
     for (auto& animation : m_animations) {
+        animation->autoAlignStartTime();
+        hasPendingAnimation |= animation->pending();
         if (RefPtr effect = animation->keyframeEffect()) {
             effect->invalidate();
             needsStyleUpdate = true;
         }
     }
 
-    if (needsStyleUpdate)
-        protect(source->element->document())->updateStyleIfNeeded();
+    // A newly active timeline can now run its pending play or pause task.
+    if (hasPendingAnimation && currentTime()) {
+        if (CheckedPtr timelinesController = controller())
+            timelinesController->scheduleAnimationUpdate();
+    }
+    return needsStyleUpdate;
 }
 
 void ScrollTimeline::setScopeElement(const Element& element)
